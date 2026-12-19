@@ -2583,8 +2583,12 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  private platformHeadBump(gravity:number,scroll=0){
   const p=this.player,v=p.vy+gravity;if(v>=0)return;
   for(const platform of this.area.platforms??[]){
-   const prior=this.platformContactPosition(platform,this.platformFrame-1,scroll);
-   if(nativePlatformHeadBump(Math.floor(p.y),p.size>0&&!p.duck,p.x,prior,this.platformWidth(platform),p.size>0,nativePlatformBoxBottom(platform,this.platformMotion.context))){p.vy=v-Math.floor(v)+1;this.headBumped=true;return;}
+   const prior=this.platformContactPosition(platform,this.platformFrame-1,scroll),small=nativeSmallPlatform(platform,this.platformMotion.context),width=this.platformWidth(platform),bottom=nativePlatformBoxBottom(platform,this.platformMotion.context);
+   for(const offset of small?[0,128]:[0]){
+    const surface={x:prior.x,y:small?(Math.floor(prior.y)+offset)&255:prior.y};
+    if(small&&surface.y<32)continue;
+    if(nativePlatformHeadBump(Math.floor(p.y),p.size>0&&!p.duck,p.x,surface,width,p.size>0,bottom)){p.vy=v-Math.floor(v)+1;this.headBumped=true;return;}
+   }
   }
  }
  platformWidth(platform:PlatformSpec){return nativeLargePlatformWidth(nativePlatformObject(platform,this.platformMotion.context)?.nativeId,this.area.theme==='castle',this.secondaryHardMode,platform.width);}

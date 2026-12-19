@@ -134,7 +134,13 @@ export class World{
    case 'ground':{const above=kindOf(s.tiles.get(`${col},${row-1}`)??0);put(GRASS_THEMES.has(theme)&&!SOLIDISH.has(above)?'block_ground_top':'block_ground',col+0.5,14.5-row);break;}
    // Item bricks (85-89) are the brick picture in 2D (nothing gives their contents away): drawn with the brick model, bumping like a brick.
    case 'wall':if(id>=85&&id<=89){this.pool('block_wall',theme,palette,undefined,1,'block_brick').add(this.m.makeTranslation(col+0.5,14.5-row+bump,0));break;}put('block_wall',col+0.5,14.5-row);break;
-   case 'brick':put('block_brick',col+0.5,14.5-row+bump);break;
+   case 'brick':{
+    // The solid brick right beside an end-of-level castle doorway (row 12, under castle wall 71, right of doorway arch 74) is part of the recessed castle facade.
+    if(id===82&&s.tiles.get(`${col},${row-1}`)===71&&s.tiles.get(`${col-1},${row-1}`)===74){
+     const c=this.camera,k=(c.z-CASTLE_BACK)/c.z,x=c.x+(col+0.5-c.x)*k,y=c.y+(14.5-row-c.y)*k;
+     this.pool('castle_brick',theme,palette).add(this.m.makeScale(k,k,k).setPosition(x,y,CASTLE_BACK));break;
+    }
+    put('block_brick',col+0.5,14.5-row+bump);break;}
    case 'question':put('block_question',col+0.5,14.5-row+bump);break;
    case 'used':{
     // A block write-back keeps its cell's original palette group (grey in 1-4 / 6-4, teal in the 6-2 bonus room), as in the 2D picture.

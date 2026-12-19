@@ -41120,15 +41120,6 @@
         ],
         "generators": [],
         "cannons": [],
-        "solidRects": [
-          {
-            "x": 2096,
-            "y": 48,
-            "width": 16,
-            "height": 16,
-            "id": 105
-          }
-        ],
         "autoWalk": false,
         "mazes": [],
         "vines": [],
@@ -51519,6 +51510,26 @@
             89,
             4,
             64
+          ],
+          [
+            86,
+            3,
+            64
+          ],
+          [
+            86,
+            4,
+            64
+          ],
+          [
+            86,
+            5,
+            64
+          ],
+          [
+            89,
+            5,
+            64
           ]
         ],
         "enemies": [
@@ -51639,30 +51650,6 @@
         "freeTiles": [],
         "decorations": [],
         "patternOverrides": [
-          [
-            172,
-            11,
-            162,
-            "background-tiles-0f-30-00-10.png"
-          ],
-          [
-            173,
-            11,
-            163,
-            "background-tiles-0f-30-00-10.png"
-          ],
-          [
-            178,
-            11,
-            162,
-            "background-tiles-0f-30-00-10.png"
-          ],
-          [
-            179,
-            11,
-            163,
-            "background-tiles-0f-30-00-10.png"
-          ],
           [
             304,
             27,
@@ -92983,18 +92970,6 @@
             "background-tiles-0f-36-17-0f.png"
           ],
           [
-            42,
-            19,
-            186,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            43,
-            19,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
             66,
             19,
             186,
@@ -93019,18 +92994,6 @@
             "background-tiles-0f-36-17-0f.png"
           ],
           [
-            104,
-            18,
-            117,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            105,
-            18,
-            118,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
             143,
             18,
             67,
@@ -93038,84 +93001,6 @@
           ],
           [
             153,
-            18,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            201,
-            25,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            201,
-            26,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            201,
-            27,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            201,
-            28,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            201,
-            29,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            213,
-            23,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            213,
-            24,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            213,
-            25,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            213,
-            26,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            213,
-            27,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            213,
-            28,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            213,
-            29,
-            67,
-            "background-tiles-0f-36-17-0f.png"
-          ],
-          [
-            237,
             18,
             67,
             "background-tiles-0f-36-17-0f.png"
@@ -98470,79 +98355,14 @@
             "background-tiles-0f-30-10-00.png"
           ],
           [
-            348,
-            21,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            349,
-            21,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            350,
-            21,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            351,
-            21,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            368,
-            27,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
             369,
             26,
             93,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            369,
-            27,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            370,
-            27,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            371,
-            27,
-            94,
             "background-tiles-0f-30-10-00.png"
           ]
         ],
         "generators": [],
         "cannons": [],
-        "solidRects": [
-          {
-            "x": 2784,
-            "y": 32,
-            "width": 8,
-            "height": 8,
-            "id": 98,
-            "evidence": "Repeat-observed exact castle-wall patterns93/94 from solid supplied descriptor98; artwork extent exact, underside collision inferred rather than measured."
-          },
-          {
-            "x": 2800,
-            "y": 160,
-            "width": 16,
-            "height": 16,
-            "id": 98
-          }
-        ],
         "autoWalk": false,
         "mazes": [
           {
@@ -103854,12 +103674,6 @@
             7,
             37,
             "background-tiles-0f-30-00-10.png"
-          ],
-          [
-            128,
-            24,
-            128,
-            "background-tiles-22-36-17-0f.png"
           ],
           [
             128,
@@ -109827,42 +109641,6 @@
           ],
           [
             335,
-            23,
-            189,
-            "background-tiles-22-30-00-10.png"
-          ],
-          [
-            48,
-            22,
-            184,
-            "background-tiles-22-30-00-10.png"
-          ],
-          [
-            48,
-            23,
-            188,
-            "background-tiles-22-30-00-10.png"
-          ],
-          [
-            49,
-            23,
-            189,
-            "background-tiles-22-30-00-10.png"
-          ],
-          [
-            234,
-            21,
-            37,
-            "background-tiles-0f-30-00-10.png"
-          ],
-          [
-            234,
-            23,
-            188,
-            "background-tiles-22-30-00-10.png"
-          ],
-          [
-            235,
             23,
             189,
             "background-tiles-22-30-00-10.png"
@@ -116058,6 +115836,11 @@
             48,
             12,
             133
+          ],
+          [
+            68,
+            14,
+            76
           ]
         ],
         "enemies": [
@@ -116217,40 +116000,14 @@
             "palette": 0
           },
           {
-            "x": 1088,
-            "y": 224,
-            "id": 76,
-            "palette": 0
-          },
-          {
             "x": 1696,
             "y": 176,
             "id": 76,
             "palette": 0
           },
           {
-            "x": 1728,
-            "y": 208,
-            "id": 76,
-            "palette": 0
-          },
-          {
             "x": 1888,
             "y": 176,
-            "id": 76,
-            "palette": 0
-          }
-        ],
-        "hiddenFreeTiles": [
-          {
-            "x": 1088,
-            "y": 224,
-            "id": 76,
-            "palette": 0
-          },
-          {
-            "x": 1728,
-            "y": 208,
             "id": 76,
             "palette": 0
           }
@@ -116353,13 +116110,6 @@
             "palette": 0
           },
           {
-            "x": 1088,
-            "y": 224,
-            "id": 76,
-            "palette": 0,
-            "aboveFreeTiles": true
-          },
-          {
             "x": 1728,
             "y": 208,
             "id": 76,
@@ -116387,18 +116137,6 @@
             "background-tiles-0f-30-00-10.png"
           ],
           [
-            62,
-            29,
-            163,
-            "background-tiles-22-17-12-0f.png"
-          ],
-          [
-            211,
-            23,
-            82,
-            "background-tiles-0f-07-17-0f.png"
-          ],
-          [
             247,
             23,
             82,
@@ -116409,12 +116147,6 @@
             22,
             54,
             "background-tiles-22-30-21-0f.png"
-          ],
-          [
-            250,
-            23,
-            37,
-            "background-tiles-0f-30-00-10.png"
           ],
           [
             251,
@@ -120982,6 +120714,11 @@
             86,
             14,
             64
+          ],
+          [
+            86,
+            12,
+            64
           ]
         ],
         "enemies": [
@@ -121215,39 +120952,9 @@
             "background-tiles-0f-30-10-00.png"
           ],
           [
-            172,
-            29,
-            36,
-            "background-tiles-0f-07-17-00.png"
-          ],
-          [
-            304,
-            27,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
             305,
             26,
             93,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            305,
-            27,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            306,
-            27,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            307,
-            27,
-            94,
             "background-tiles-0f-30-10-00.png"
           ]
         ],
@@ -125523,12 +125230,6 @@
             "background-tiles-0f-29-1a-0f.png"
           ],
           [
-            33,
-            25,
-            38,
-            "background-tiles-0f-29-1a-09.png"
-          ],
-          [
             50,
             24,
             36,
@@ -125577,46 +125278,10 @@
             "background-tiles-0f-07-17-00.png"
           ],
           [
-            122,
-            25,
-            37,
-            "background-tiles-0f-29-1a-09.png"
-          ],
-          [
-            123,
-            25,
-            37,
-            "background-tiles-0f-29-1a-09.png"
-          ],
-          [
-            130,
-            25,
-            38,
-            "background-tiles-0f-29-1a-09.png"
-          ],
-          [
-            131,
-            25,
-            38,
-            "background-tiles-0f-29-1a-09.png"
-          ],
-          [
             214,
             24,
             36,
             "background-tiles-0f-07-17-00.png"
-          ],
-          [
-            216,
-            25,
-            37,
-            "background-tiles-0f-29-1a-09.png"
-          ],
-          [
-            218,
-            25,
-            37,
-            "background-tiles-0f-29-1a-09.png"
           ]
         ],
         "generators": [],
@@ -137703,44 +137368,6 @@
         ],
         "freeTiles": [],
         "decorations": [],
-        "patternOverrides": [
-          [
-            164,
-            16,
-            162,
-            "background-tiles-0f-30-00-10.png"
-          ],
-          [
-            165,
-            16,
-            163,
-            "background-tiles-0f-30-00-10.png"
-          ],
-          [
-            254,
-            10,
-            162,
-            "background-tiles-0f-30-00-10.png"
-          ],
-          [
-            255,
-            10,
-            163,
-            "background-tiles-0f-30-00-10.png"
-          ],
-          [
-            164,
-            16,
-            162,
-            "background-tiles-0f-30-00-10.png"
-          ],
-          [
-            165,
-            16,
-            163,
-            "background-tiles-0f-30-00-10.png"
-          ]
-        ],
         "generators": [
           {
             "kind": "bullet",
@@ -143375,18 +143002,6 @@
           ],
           [
             305,
-            27,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            306,
-            27,
-            94,
-            "background-tiles-0f-30-10-00.png"
-          ],
-          [
-            307,
             27,
             94,
             "background-tiles-0f-30-10-00.png"
@@ -173828,30 +173443,6 @@
         "decorations": [],
         "patternOverrides": [
           [
-            36,
-            15,
-            255,
-            "background-tiles-22-27-16-0f.png"
-          ],
-          [
-            37,
-            15,
-            255,
-            "background-tiles-22-27-16-0f.png"
-          ],
-          [
-            38,
-            15,
-            255,
-            "background-tiles-22-27-16-0f.png"
-          ],
-          [
-            39,
-            15,
-            255,
-            "background-tiles-22-27-16-0f.png"
-          ],
-          [
             432,
             27,
             94,
@@ -181964,12 +181555,6 @@
             507,
             25,
             191,
-            "background-tiles-22-36-17-0f.png"
-          ],
-          [
-            412,
-            25,
-            160,
             "background-tiles-22-36-17-0f.png"
           ],
           [
@@ -194670,7 +194255,7 @@
           [
             223,
             12,
-            71
+            82
           ],
           [
             224,
@@ -194775,7 +194360,7 @@
           [
             225,
             12,
-            71
+            82
           ],
           [
             226,
@@ -196315,36 +195900,6 @@
             "background-tiles-0f-07-17-0f.png"
           ],
           [
-            292,
-            22,
-            71,
-            "background-tiles-0f-07-17-0f.png"
-          ],
-          [
-            292,
-            23,
-            71,
-            "background-tiles-0f-07-17-0f.png"
-          ],
-          [
-            292,
-            24,
-            71,
-            "background-tiles-0f-07-17-0f.png"
-          ],
-          [
-            292,
-            25,
-            71,
-            "background-tiles-0f-07-17-0f.png"
-          ],
-          [
-            293,
-            22,
-            71,
-            "background-tiles-0f-07-17-0f.png"
-          ],
-          [
             293,
             25,
             71,
@@ -196535,29 +196090,6 @@
             ],
             "nativeColumn": 1376,
             "nativeOffset": 40
-          }
-        ],
-        "solidRects": [
-          {
-            "x": 3424,
-            "y": 192,
-            "width": 16,
-            "height": 16,
-            "id": 97
-          },
-          {
-            "x": 3568,
-            "y": 192,
-            "width": 16,
-            "height": 16,
-            "id": 82
-          },
-          {
-            "x": 3600,
-            "y": 192,
-            "width": 16,
-            "height": 16,
-            "id": 82
           }
         ],
         "autoWalk": false,
@@ -201766,6 +201298,21 @@
             63,
             14,
             98
+          ],
+          [
+            19,
+            2,
+            98
+          ],
+          [
+            24,
+            2,
+            98
+          ],
+          [
+            63,
+            2,
+            98
           ]
         ],
         "enemies": [
@@ -206560,6 +206107,86 @@
             71,
             2,
             98
+          ],
+          [
+            16,
+            3,
+            98
+          ],
+          [
+            16,
+            4,
+            98
+          ],
+          [
+            16,
+            5,
+            98
+          ],
+          [
+            17,
+            3,
+            98
+          ],
+          [
+            17,
+            4,
+            98
+          ],
+          [
+            17,
+            5,
+            98
+          ],
+          [
+            41,
+            3,
+            98
+          ],
+          [
+            41,
+            4,
+            98
+          ],
+          [
+            41,
+            5,
+            98
+          ],
+          [
+            42,
+            3,
+            98
+          ],
+          [
+            42,
+            4,
+            98
+          ],
+          [
+            42,
+            5,
+            98
+          ],
+          [
+            20,
+            2,
+            98
+          ],
+          [
+            47,
+            2,
+            98
+          ],
+          [
+            21,
+            7,
+            10
+          ],
+          [
+            59,
+            8,
+            10
           ]
         ],
         "enemies": [
@@ -208024,6 +207651,21 @@
             44,
             10,
             137
+          ],
+          [
+            61,
+            2,
+            98
+          ],
+          [
+            62,
+            2,
+            98
+          ],
+          [
+            63,
+            2,
+            98
           ]
         ],
         "enemies": [
@@ -208293,16 +207935,6 @@
         ],
         "generators": [],
         "cannons": [],
-        "solidRects": [
-          {
-            "x": 736,
-            "y": 32,
-            "width": 8,
-            "height": 8,
-            "id": 98,
-            "evidence": "Repeat-observed exact castle-wall patterns93/94 from solid supplied descriptor98; artwork extent exact, underside collision inferred rather than measured."
-          }
-        ],
         "autoWalk": false,
         "mazes": [],
         "vines": [],

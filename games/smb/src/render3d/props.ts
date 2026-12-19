@@ -30,17 +30,30 @@ function fireballGroup(){
  const group=new THREE.Group(),glow=new THREE.Sprite(fireGlow);glow.scale.set(0.85,0.85,1);
  group.add(new THREE.Mesh(new THREE.IcosahedronGeometry(0.21,4),fireBody),new THREE.Mesh(new THREE.SphereGeometry(0.09,16,12),fireCore),glow);return group;
 }
-/** Castle flag: a cloth pennant on a small pole, printed with the Nous Girl emblem (assets3d/flag, MIT, Nous Research). The cloth waves in the vertex
+/** Castle flag: a waving cloth banner on a small pole bearing the classic castle star emblem. The cloth waves in the vertex
  * shader from the simulation frame, so its geometry (and the bounding box the placement check measures) stays the flat 0.9 x 0.62 sheet. */
 const FLAG_TIME={value:0},FLAG_W=0.9,FLAG_H=0.62;
 let flagCloth:THREE.MeshPhysicalMaterial|undefined;
 function castleFlagGroup(){
  if(!flagCloth){
   const c=document.createElement('canvas');c.width=512;c.height=352;const g=c.getContext('2d')!;
-  const paint=(emblem?:HTMLImageElement)=>{g.fillStyle='#f4f1e8';g.fillRect(0,0,512,352);g.fillStyle='#c8202a';g.fillRect(0,0,512,14);g.fillRect(0,338,512,14);
-   if(emblem)g.drawImage(emblem,(512-300)/2+18,26,300,300);};
-  paint();const map=new THREE.CanvasTexture(c);map.colorSpace=THREE.SRGBColorSpace;map.anisotropy=8;
-  const img=new Image();img.onload=()=>{paint(img);map.needsUpdate=true;};img.src=import.meta.env.BASE_URL+'assets3d/flag/nous-girl.png';
+  // Warm cream cloth base with subtle hoist shading and crimson/gold kingdom trim.
+  const clothGrad=g.createLinearGradient(0,0,512,0);clothGrad.addColorStop(0,'#e8e1cf');clothGrad.addColorStop(0.1,'#f6f2e6');clothGrad.addColorStop(1,'#f2ecdc');
+  g.fillStyle=clothGrad;g.fillRect(0,0,512,352);
+  g.fillStyle='rgba(120,100,70,0.035)';for(let y=0;y<352;y+=6)g.fillRect(0,y,512,2);for(let x=0;x<512;x+=6)g.fillRect(x,0,2,352);
+  g.fillStyle='#c8202a';g.fillRect(0,0,512,18);g.fillRect(0,334,512,18);
+  g.fillStyle='#e5b53a';g.fillRect(0,18,512,5);g.fillRect(0,329,512,5);
+  // Classic 5-pointed Super Mario Bros. red castle star with stitched gold rim.
+  const cx=272,cy=176,outer=108,inner=46;
+  const starPath=(rOut:number,rIn:number)=>{g.beginPath();for(let i=0;i<10;i++){const a=-Math.PI/2+i*Math.PI/5,r=i%2===0?rOut:rIn,px=cx+Math.cos(a)*r,py=cy+Math.sin(a)*r;if(i===0)g.moveTo(px,py);else g.lineTo(px,py);}g.closePath();};
+  g.save();g.shadowColor='rgba(60,20,10,0.22)';g.shadowBlur=10;g.shadowOffsetY=4;
+  starPath(outer+8,inner+5);g.fillStyle='#e5b53a';g.fill();g.restore();
+  const starGrad=g.createLinearGradient(cx,cy-outer,cx,cy+outer);starGrad.addColorStop(0,'#e6322e');starGrad.addColorStop(0.55,'#c81e24');starGrad.addColorStop(1,'#9e1219');
+  starPath(outer,inner);g.fillStyle=starGrad;g.fill();
+  g.lineWidth=3;g.strokeStyle='#f5d470';g.stroke();
+  // Subtle inner highlight facet on the star.
+  starPath(outer*0.58,inner*0.58);g.fillStyle='rgba(255,230,170,0.16)';g.fill();
+  const map=new THREE.CanvasTexture(c);map.colorSpace=THREE.SRGBColorSpace;map.anisotropy=8;
   flagCloth=new THREE.MeshPhysicalMaterial({map,roughness:0.85,sheen:1,sheenRoughness:0.6,sheenColor:new THREE.Color(0xffffff),side:THREE.DoubleSide});
   // Travelling waves whose height grows away from the pole (uv.x = 0), plus a cross ripple; the normal is the analytic surface normal.
   const wave=`uniform float uFlagTime;
@@ -168,7 +181,7 @@ export class Props{
     const coil=new THREE.Mesh(new THREE.TorusGeometry(0.34,0.06,8,24),this.mats.spring);for(let i=0;i<4;i++){const k=coil.clone();k.rotation.x=Math.PI/2;k.position.y=0.2+i*0.3;k.name='coil';g.add(k);}
     const top=new THREE.Mesh(new THREE.CylinderGeometry(0.46,0.46,0.12,24),this.mats.springCap);top.name='top';top.position.y=1.44;g.add(top);const bot=top.clone();bot.position.y=0.06;g.add(bot);return g;});
    o.position.set((sp.x+8)/16,(239-sp.y)/16,0);o.scale.y=h/1.5;}
-  for(const v of s.vines)if(v.height>0){this.draw={offset:s.spriteShuffle.offsets[(s.specialSlot5.vineSlots[0]??5)+1],background:true};const h=v.height/16,o=this.take('vine',()=>{const g=new THREE.Group();const st=new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.05,1,8),this.mats.vine);st.position.y=0.5;g.add(st);
+  for(const v of s.vines)if(v.height>0&&!(v.erasedFrame!==undefined&&v.erasedFrame<s.frame)){this.draw={offset:s.spriteShuffle.offsets[(s.specialSlot5.vineSlots[0]??5)+1],background:true};const h=v.height/16,o=this.take('vine',()=>{const g=new THREE.Group();const st=new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.05,1,8),this.mats.vine);st.position.y=0.5;g.add(st);
     for(let i=0;i<6;i++){const l=new THREE.Mesh(new THREE.SphereGeometry(0.16,10,8),this.mats.leaf);l.scale.set(1.4,0.5,0.8);l.position.set(i%2?0.14:-0.14,(i+0.5)/6,0);g.add(l);}return g;});
    o.position.set((v.x+4)/16,(240-v.baseY)/16,0);o.scale.set(1,h,1);}
   const flag=s.castleFlag;if(flag){this.draw={offset:s.spriteShuffle.offsets[(s.nativeCastleFlag?.slot??5)+1],background:true};const o=this.take('castleFlag',castleFlagGroup);o.position.set((flag.x+8)/16,(232-flag.y)/16,-0.4);FLAG_TIME.value=s.frame*0.16;}
