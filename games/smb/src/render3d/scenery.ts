@@ -1,66 +1,332 @@
-// Procedural background scenery and the flagpole. Each tile cluster of the original (hill / bush / cloud) becomes ONE 3D object placed a little behind the
-// gameplay plane. The object is scaled about the camera line so it still occupies the same screen area when it is centred, and drifts naturally (parallax) otherwise.
+// Sculpted Blender Toybox Miniature Diorama foreground/midground scenery:
+// velvety micro-sheen eye-hills, Metaball sculpted bushes, sculpted round & snow-pine trees, seamless sculpted fluffy 3D clouds, chrome flagpole.
 import * as THREE from 'three';
 import type {Layout,Cluster} from './layout.js';
 import {DIST,TARGET_Y,PITCH} from './atmosphere.js';
 import type {Kit} from './kit.js';
-import {photoCluster} from './nature.js';
-const mat=(color:number,rough=0.8,extra:Partial<THREE.MeshStandardMaterialParameters>={})=>new THREE.MeshStandardMaterial({color,roughness:rough,...extra});
-function hillGeometry(w:number,h:number,depth:number){
- // Superellipse profile -> blunt dome with steep sides (closer to the original mound than a sphere); vertex colours brighten toward the crest.
- const p=2.6,pts:THREE.Vector2[]=[];for(let i=0;i<=40;i++){const t=i/40*Math.PI/2;pts.push(new THREE.Vector2(Math.pow(Math.cos(t),2/p)*w/2,Math.pow(Math.sin(t),2/p)*h));}
- const geo=new THREE.LatheGeometry(pts,64);geo.scale(1,1,depth/(w/2));
- // Gentle organic lumps so the mound does not read as a perfect primitive.
- const pp=geo.attributes.position;for(let i=0;i<pp.count;i++){const x=pp.getX(i),y=pp.getY(i),z=pp.getZ(i),k=0.018*Math.min(1,y*2)*(Math.sin(x*1.7+z*1.3)+Math.sin(z*2.1-x*0.9+y*1.4));pp.setXYZ(i,x*(1+k),y*(1+k*0.6),z*(1+k));}
- geo.computeVertexNormals();
- const pos=geo.attributes.position,col=new Float32Array(pos.count*3),lo=new THREE.Color(0x0f5a22),hi=new THREE.Color(0x4cae3a),c=new THREE.Color();
- for(let i=0;i<pos.count;i++){c.copy(lo).lerp(hi,Math.pow(Math.min(1,pos.getY(i)/h),1.6));col.set([c.r,c.g,c.b],i*3);}
- geo.setAttribute('color',new THREE.BufferAttribute(col,3));return geo;
+import {toyUniforms} from './toy-uniforms.js';
+import {getToyPbrSet} from './toy-materials.js';
+import {makeContactShadow,makeDioramaPropMesh} from './diorama-poc.js';
+
+const std=(color:number,rough=0.85,extra:Partial<THREE.MeshStandardMaterialParameters>={})=>
+ new THREE.MeshStandardMaterial({color,roughness:rough,...extra});
+
+/** Procedural world-space micro-velvet grain + soft Fresnel fuzz sheen (eliminates flat plastic look on hills & terrain!). */
+export function applyVelvetMicroShader(mat:THREE.Material,sheenColor=0xc8ff88,sheenAmt=0.22,scale=8.5){
+ const m=mat as THREE.MeshStandardMaterial;
+ const sc=new THREE.Color(sheenColor);
+ const prev=m.onBeforeCompile;
+ m.onBeforeCompile=(sh,r)=>{
+  prev?.(sh,r);
+  sh.vertexShader=sh.vertexShader
+   .replace('#include <common>','#include <common>\nvarying vec3 vVelW;')
+   .replace('#include <begin_vertex>',`#include <begin_vertex>
+   {
+    vec4 vw=vec4(transformed,1.0);
+    #ifdef USE_INSTANCING
+    vw=instanceMatrix*vw;
+    #endif
+    vVelW=(modelMatrix*vw).xyz;
+   }`);
+  sh.fragmentShader=sh.fragmentShader
+   .replace('#include <common>',`#include <common>
+   varying vec3 vVelW;
+   float velHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+   float velNoise(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f);return mix(mix(velHash(i),velHash(i+vec2(1,0)),u.x),mix(velHash(i+vec2(0,1)),velHash(i+vec2(1,1)),u.x),u.y);}`)
+   .replace('#include <color_fragment>',`#include <color_fragment>
+   float vn1=velNoise(vVelW.xz*${scale.toFixed(1)}+vVelW.y*3.0);
+   float vn2=velNoise(vVelW.xz*${(scale*3.4).toFixed(1)}+vVelW.y*7.0);
+   float micro=vn1*0.6+vn2*0.4;
+   diffuseColor.rgb*=0.90+0.20*micro;`)
+   .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+   roughnessFactor=clamp(roughnessFactor+(micro-0.5)*0.18,0.45,0.98);`)
+   .replace('#include <dithering_fragment>',`
+   {
+    float fres=pow(1.0-clamp(abs(dot(normalize(normal),normalize(vViewPosition))),0.0,1.0),2.4);
+    gl_FragColor.rgb+=vec3(${sc.r.toFixed(3)},${sc.g.toFixed(3)},${sc.b.toFixed(3)})*fres*${sheenAmt.toFixed(3)};
+   }
+   #include <dithering_fragment>`);
+ };
+ const prevKey=m.customProgramCacheKey?.bind(m);
+ m.customProgramCacheKey=()=>(prevKey?prevKey()+'|':'')+`velvet-${sheenColor}-${sheenAmt}-${scale}`;
+ return mat;
 }
-function hill(w:number,h:number){
- const g=new THREE.Group(),depth=Math.max(2.2,w*0.42);
- const body=new THREE.Mesh(hillGeometry(w,h,depth),new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.85}));body.castShadow=body.receiveShadow=true;g.add(body);
- // The two dark "eyes" of the classic hill, pressed onto the front surface.
- const eyeMat=mat(0x0a3a14,0.9);for(const dx of w>=4?[-0.17,0.17]:[-0.12,0.12]){
-  const ex=dx*w,ey=h*0.52,rel=Math.pow(Math.max(0,1-Math.pow(Math.abs(ex)/(w/2),2.6)),1/2.6),ez=depth*Math.pow(Math.max(0,1-Math.pow(ey/h,2.6)),1/2.6)*Math.max(0.2,rel)*0.98;
-  const eye=new THREE.Mesh(new THREE.SphereGeometry(1,20,14),eyeMat);eye.scale.set(w*0.035,h*0.12,0.05);eye.position.set(ex,ey,ez);eye.rotation.x=-0.25;g.add(eye);}
- return g;
+
+/** Inject gentle vertex-shader wind sway + soft backlit leaf translucency. */
+export function applyWindSway(mat:THREE.Material,amp=0.055,speed=1.7,subsurface=false){
+ const m=mat as THREE.MeshStandardMaterial;
+ const prev=m.onBeforeCompile;
+ m.onBeforeCompile=(sh,r)=>{
+  prev?.(sh,r);
+  sh.uniforms.uToyTime=toyUniforms.uToyTime;
+  sh.vertexShader=sh.vertexShader
+   .replace('#include <common>','#include <common>\nuniform float uToyTime;')
+   .replace('#include <begin_vertex>',`#include <begin_vertex>
+   {
+    vec4 wp=vec4(transformed,1.0);
+    #ifdef USE_INSTANCING
+    wp=instanceMatrix*wp;
+    #endif
+    wp=modelMatrix*wp;
+    float hFactor=clamp(position.y*0.45+0.15,0.0,1.6);
+    float sway=sin(uToyTime*${speed.toFixed(2)}+wp.x*0.55+wp.z*0.35)*${amp.toFixed(4)}*hFactor;
+    transformed.x+=sway;
+    transformed.z+=sway*0.4;
+   }`);
+  if(subsurface){
+   sh.fragmentShader=sh.fragmentShader.replace('#include <dithering_fragment>',`
+   {
+    float rim=pow(1.0-clamp(abs(dot(normalize(normal),normalize(vViewPosition))),0.0,1.0),2.6);
+    gl_FragColor.rgb+=vec3(0.24,0.42,0.10)*rim*0.32;
+   }
+   #include <dithering_fragment>`);
+  }
+ };
+ const prevKey=m.customProgramCacheKey?.bind(m);
+ m.customProgramCacheKey=()=>(prevKey?prevKey()+'|':'')+`toy-wind-${amp}-${speed}-${subsurface}`;
+ return mat;
 }
-function bush(w:number){
- const g=new THREE.Group(),m=mat(0x4fa31c,0.9),n=Math.max(2,Math.round(w*1.3));
- for(let i=0;i<n;i++){const t=n===1?0.5:i/(n-1),r=0.46+0.14*Math.sin(t*Math.PI),s=new THREE.Mesh(new THREE.SphereGeometry(1,28,18),m);
-  s.scale.set(r,r*0.85,r*1.15);s.position.set((t-0.5)*(w-0.6),r*0.7,0);s.castShadow=s.receiveShadow=true;g.add(s);}
- return g;
+
+/** Inject gentle cloud drift & creamy backlit translucency (zero harsh gray cloud shadows!). */
+export function applyCloudShader(mat:THREE.Material,theme:string){
+ const m=mat as THREE.MeshStandardMaterial;
+ const tint=theme==='dusk'?0xffe0c4:theme==='night'?0x8ba2d8:theme==='snowTwilight'?0xf8eaf0:0xffffff;
+ const em=theme==='dusk'?0xd88864:theme==='night'?0x3c528e:0x9cc8f2;
+ m.color.setHex(tint);
+ m.emissive.setHex(em);
+ m.emissiveIntensity=theme==='night'?0.26:0.22;
+ m.roughness=0.92;
+ m.onBeforeCompile=sh=>{
+  sh.uniforms.uToyTime=toyUniforms.uToyTime;
+  sh.vertexShader=sh.vertexShader
+   .replace('#include <common>','#include <common>\nuniform float uToyTime;')
+   .replace('#include <begin_vertex>',`#include <begin_vertex>
+   {
+    vec4 wp=vec4(0.0,0.0,0.0,1.0);
+    #ifdef USE_INSTANCING
+    wp=instanceMatrix*wp;
+    #endif
+    wp=modelMatrix*wp;
+    transformed.x+=sin(uToyTime*0.20+wp.x*0.17+wp.z*0.09)*0.48;
+    transformed.y+=sin(uToyTime*0.45+wp.x*0.29)*0.09;
+   }`);
+  sh.fragmentShader=sh.fragmentShader.replace('#include <dithering_fragment>',`
+  {
+   float rim=pow(1.0-clamp(abs(dot(normalize(normal),normalize(vViewPosition))),0.0,1.0),2.0);
+   gl_FragColor.rgb+=vec3(0.20,0.22,0.25)*rim*0.55;
+  }
+  #include <dithering_fragment>`);
+ };
+ m.customProgramCacheKey=()=>`toy-cloud-sss-${theme}`;
+ return mat;
 }
-function cloud(w:number,h:number){
- const g=new THREE.Group(),m=mat(0xffffff,0.95,{emissive:0x9ab4d8,emissiveIntensity:0.18}),n=Math.max(3,Math.round(w*1.8));
- for(let i=0;i<n;i++){const t=i/(n-1),r=(0.38+0.34*Math.sin(t*Math.PI))*Math.min(1,0.55+h*0.35),s=new THREE.Mesh(new THREE.SphereGeometry(1,28,18),m);
-  s.scale.set(r,r*0.9,r);s.position.set((t-0.5)*(w-0.9),r*0.8+(i%2)*0.06,((i*37)%5-2)*0.05);s.castShadow=true;g.add(s);}
- return g;
-}
-function tree(w:number,h:number){
- const g=new THREE.Group(),canopyH=Math.max(1,h-0.8),r=Math.min(w,1.6)/2;
- const trunk=new THREE.Mesh(new THREE.CylinderGeometry(0.1,0.14,h,10),mat(0x6a4222,0.9));trunk.position.y=h/2;g.add(trunk);
- const leaf=new THREE.Mesh(new THREE.SphereGeometry(1,28,20),mat(0x6cc83a,0.85));leaf.scale.set(r*1.05,canopyH/2,r*0.9);leaf.position.y=h-canopyH/2;g.add(leaf);
- g.traverse(o=>{(o as THREE.Mesh).castShadow=true;});return g;
-}
-const DEPTH:Record<Cluster['kind'],number>={hill:5,bush:1.6,cloud:11,tree:1.4};
-/** `kit` given = photoreal mode: clusters become scanned vegetation / grassy knolls and decorative clouds are left to the photographed sky. */
-export function buildStatics(layout:Layout,theme:string,kit?:Kit):THREE.Group{
- const root=new THREE.Group();
- for(const c of layout.clusters){
-  // Exact registration: extend the camera ray through the original on-plane base point back to depth d (camera centred on the object).
-  const w=c.col1-c.col0+1,h=c.row1-c.row0+1,x=c.col0+w/2,yBase=14-c.row1,d=DEPTH[c.kind],camY=TARGET_Y+DIST*Math.sin(PITCH),camZ=DIST*Math.cos(PITCH),k=(camZ+d)/camZ;
-  if(kit&&c.kind==='cloud')continue;
-  const obj=kit?photoCluster(kit,c,w,h,theme==='snow'):c.kind==='hill'?hill(w,h):c.kind==='bush'?bush(w):c.kind==='tree'?tree(w,h):cloud(w,h);
-  // Register about the camera line: keep the screen position of the original tile cluster, push it back in depth.
-  obj.scale.setScalar(k);obj.position.set(x,camY+(yBase-camY)*k,-d);root.add(obj);
+
+/** Build a Group of meshes from a Blender-sculpted Kit template (with cloned materials for theme customisation). */
+function buildFromKit(kit:Kit|undefined,name:string,onMat?:(m:THREE.MeshStandardMaterial)=>void):THREE.Group|undefined{
+ const parts=kit?.parts(name);if(!parts?.length)return undefined;
+ const g=new THREE.Group();
+ for(const p of parts){
+  const mat=(p.material as THREE.MeshStandardMaterial).clone();
+  onMat?.(mat);
+  const mesh=new THREE.Mesh(p.geometry,mat);
+  mesh.applyMatrix4(p.matrix);
+  mesh.castShadow=true;mesh.receiveShadow=true;
+  g.add(mesh);
  }
- const p=layout.pole;if(p){
-  const top=14.5-p.rowTop,bottom=14-p.rowBottom,metal=new THREE.MeshStandardMaterial({color:0xcfd6d8,roughness:0.25,metalness:0.9});
-  const pole=new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.07,top-bottom,20),metal);pole.position.set(p.col+0.5,(top+bottom)/2,0);pole.castShadow=true;root.add(pole);
-  const ball=new THREE.Mesh(new THREE.SphereGeometry(0.26,28,20),new THREE.MeshStandardMaterial({color:0x35d06a,roughness:0.2,metalness:0.4}));ball.position.set(p.col+0.5,top+0.05,0);ball.castShadow=true;root.add(ball);
+ return g;
+}
+
+interface HillPalette{lo:number;hi:number;stripe:number;eye:number;sheen:number;snowCap:boolean}
+function hillPalette(theme:string,snow:boolean):HillPalette{
+ if(snow||theme==='snow'||theme==='snowTwilight'){
+  const night=theme==='night';
+  return {lo:night?0x4c6890:0x8eb4d4,hi:night?0x84a4cc:0xcce2f2,stripe:night?0x6886b2:0xb2d2ea,eye:0x1b2b44,sheen:0xe4f4ff,snowCap:true};
+ }
+ if(theme==='night')return {lo:0x1e4456,hi:0x3c7280,stripe:0x2d5d6b,eye:0x0a1c28,sheen:0x66b8d8,snowCap:false};
+ if(theme==='dusk')return {lo:0x3c6236,hi:0x749848,stripe:0x5a7e3e,eye:0x152a16,sheen:0xffcc88,snowCap:false};
+ // Photo 1 exact warm sage-celadon striped Toybox eye-hills!
+ return {lo:0x528246,hi:0x8cb86a,stripe:0x72a256,eye:0x1f361c,sheen:0xdef2b2,snowCap:false};
+}
+
+export function toyHillGeometry(w:number,h:number,depth:number,pal:HillPalette){
+ const p=2.7,pts:THREE.Vector2[]=[];
+ for(let i=0;i<=36;i++){const t=i/36*Math.PI/2;pts.push(new THREE.Vector2(Math.pow(Math.cos(t),2/p)*w/2,Math.pow(Math.sin(t),2/p)*h));}
+ const geo=new THREE.LatheGeometry(pts,48);geo.scale(1,1,depth/(w/2));
+ const pos=geo.attributes.position,col=new Float32Array(pos.count*3);
+ const cl=new THREE.Color(pal.lo),ch=new THREE.Color(pal.hi),cs=new THREE.Color(pal.stripe),snowCol=new THREE.Color(0xf4f9ff),c=new THREE.Color();
+ for(let i=0;i<pos.count;i++){
+  const x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i);
+  const ny=Math.min(1,Math.max(0,y/h));
+  c.copy(cl).lerp(ch,Math.pow(ny,1.35));
+  const stripe=0.5+0.5*Math.sin((x*1.8-y*1.45));
+  c.lerp(cs,stripe*0.24*(1-ny*0.35));
+  if(pal.snowCap){
+   const capLine=0.65+0.045*Math.sin(x*3.1+z*2.2);
+   const capMix=Math.min(1,Math.max(0,(ny-capLine)/0.075));
+   c.lerp(snowCol,capMix);
+  }
+  col.set([c.r,c.g,c.b],i*3);
+ }
+ geo.computeVertexNormals();
+ geo.setAttribute('color',new THREE.BufferAttribute(col,3));
+ return geo;
+}
+
+export function toyHill(w:number,h:number,theme:string,snow:boolean):THREE.Group{
+ const pal=hillPalette(theme,snow),g=new THREE.Group(),depth=Math.max(2.2,w*0.45);
+ const pbr=getToyPbrSet(pal.snowCap?'snow_sparkle':'grass_felt',Math.max(2,Math.round(w*0.8)),Math.max(2,Math.round(h*0.8)));
+ const mat=applyVelvetMicroShader(new THREE.MeshStandardMaterial({
+  vertexColors:true,roughness:pal.snowCap?0.68:0.88,metalness:0,
+  normalMap:pbr?.normal,normalScale:new THREE.Vector2(pal.snowCap?0.45:0.62,pal.snowCap?0.45:0.62),
+  roughnessMap:pbr?.rough,
+ }),pal.sheen,0.16,6.5);
+ const body=new THREE.Mesh(toyHillGeometry(w,h,depth,pal),mat);
+ body.castShadow=body.receiveShadow=true;g.add(body);
+ // Glossy recessed-look classic oval Toybox eyes seated cleanly on the front surface (zRadius = depth)
+ const eyeMat=new THREE.MeshPhysicalMaterial({color:pal.eye,roughness:0.22,metalness:0.05,clearcoat:0.9});
+ const eyFrac=0.52,sinT=Math.pow(eyFrac,2.7/2),cosT=Math.sqrt(Math.max(0,1-sinT*sinT)),R=Math.pow(cosT,2/2.7);
+ for(const dx of w>=4?[-0.155,0.155]:[-0.135,0.135]){
+  const ex=dx*w,ey=h*eyFrac,nx=ex/(w/2);
+  const ez=depth*Math.sqrt(Math.max(0.05,R*R-nx*nx))+0.03;
+  const eye=new THREE.Mesh(new THREE.SphereGeometry(1,16,12),eyeMat);
+  eye.scale.set(Math.max(0.10,w*0.042),Math.max(0.22,h*0.145),0.09);
+  eye.position.set(ex,ey,ez);eye.rotation.x=-0.14;
+  g.add(eye);
+ }
+ return g;
+}
+
+function toyBush(w:number,theme:string,snow:boolean,kit?:Kit):THREE.Group{
+ const g=new THREE.Group();
+ const parts=kit?.parts(snow?'tb_bush_snow':'tb_bush');
+ if(parts?.length){
+  // Multi-tile bushes use overlapping plump shrubs (never stretched into a flat sausage!)
+  const count=w>=4?3:w>=2.5?2:1;
+  for(let i=0;i<count;i++){
+   const sub=buildFromKit(kit,snow?'tb_bush_snow':'tb_bush',m=>{
+    if(!snow&&theme==='night')m.color.setHex(0x528894);
+    else if(!snow&&theme==='dusk')m.color.setHex(0x96b86a);
+    applyWindSway(m,0.032,2.0,!snow);
+   })!;
+   const frac=count===1?0:(i/(count-1)-0.5);
+   const sc=count===1?Math.max(0.95,w*0.58):i===1&&count===3?1.18:0.96;
+   sub.scale.set(sc,sc*0.95,sc);
+   sub.position.set(frac*(w*0.55),0,(i%2)*0.12);
+   sub.rotation.y=(i*1.9)%6.28;
+   g.add(sub);
+  }
+  return g;
+ }
+ const mat=applyWindSway(std(snow?0x3a705a:0x4a8e34,0.84),0.035,2.0);
+ const s=new THREE.Mesh(new THREE.SphereGeometry(0.6,18,14),mat);s.scale.set(w*0.5,0.65,0.7);s.position.y=0.35;g.add(s);return g;
+}
+
+function toyCloud(w:number,h:number,theme:string,kit?:Kit):THREE.Group{
+ const sculpted=buildFromKit(kit,'tb_cloud',m=>{
+  applyCloudShader(m,theme);
+ });
+ if(sculpted){
+  sculpted.traverse(o=>{(o as THREE.Mesh).castShadow=false;});
+  // Keep iconic tall puffy cloud proportions (never squashed pancakes!)
+  const s=Math.max(0.95,Math.min(1.65,w*0.36));
+  sculpted.scale.set(s*1.05,Math.max(0.92,h*0.72),s*0.9);
+  return sculpted;
+ }
+ const g=new THREE.Group(),m=applyCloudShader(std(0xffffff,0.92),theme);
+ const s=new THREE.Mesh(new THREE.SphereGeometry(0.65,18,14),m);s.scale.set(w*0.5,0.6,0.7);s.position.y=0.4;g.add(s);return g;
+}
+
+export function toyTree(w:number,h:number,theme:string,snow:boolean,kit?:Kit):THREE.Group{
+ const isSnow=snow||theme==='snow'||theme==='snowTwilight';
+ const sculpted=buildFromKit(kit,isSnow?'tb_tree_pine_snow':'tb_tree_round',m=>{
+  if(m.name==='M_Foliage'){
+   if(theme==='night')m.color.setHex(0x4c8896);
+   else if(theme==='dusk')m.color.setHex(0x92bc64);
+   applyWindSway(m,0.045,1.8,true);
+  }else if(m.name==='M_PineNeedles'||m.name==='M_PineSnow'){
+   if(theme==='night'&&m.name==='M_PineNeedles')m.color.setHex(0x5a7e92);
+   applyWindSway(m,0.028,1.5,false);
+  }
+ });
+ if(sculpted){
+  const s=Math.max(0.75,h/2.85);
+  sculpted.scale.set(s*Math.min(1.2,Math.max(0.85,w*0.55)),s,s);
+  return sculpted;
+ }
+ const g=new THREE.Group();
+ const trunk=new THREE.Mesh(new THREE.CylinderGeometry(0.11,0.18,h*0.55,10),std(0x7c4e2c,0.88));trunk.position.y=h*0.275;g.add(trunk);
+ const crown=new THREE.Mesh(new THREE.SphereGeometry(0.7,16,12),std(0x4cc438,0.8));crown.position.y=h*0.72;g.add(crown);
+ return g;
+}
+
+const DEPTH:Record<Cluster['kind'],number>={hill:5.2,bush:1.7,cloud:11.5,tree:1.8};
+
+export function buildStatics(layout:Layout,theme:string,kit?:Kit,snow=false):THREE.Group{
+ const root=new THREE.Group();
+ const isW1Diorama=theme==='ground'&&!snow;
+ for(const c of layout.clusters){
+  const w=c.col1-c.col0+1,h=c.row1-c.row0+1,x=c.col0+w/2,yBase=14-c.row1,d=DEPTH[c.kind];
+  if(isW1Diorama){
+   // In our Hybrid 2.5D W1 Overworld POC, the seamless Pixar panorama already renders iconic striped eye-hills & clouds;
+   // foreground SMB bushes & trees render as crisp edge-decontaminated Pixar diorama props with soft contact shadows!
+   if(c.kind==='hill'||c.kind==='cloud')continue;
+   const grp=new THREE.Group();
+   const z=c.kind==='bush'?-0.76:-1.02;
+   if(c.kind==='bush'){
+    // Vary scale, horizontal flip, subtle leaf tint & organic spacing so bush clusters NEVER look like stamped clones!
+    const count=w>=4?3:w>=2.5?2:1;
+    const tints=[0xffffff,0xeef6e0,0xdcecd0];
+    for(let i=0;i<count;i++){
+     const seed=(Math.abs(Math.round(x*13)+i*37))%97;
+     const hVar=count===3?(i===1?1.24:i===0?0.94:0.86):(count===2?(i===0?1.12:0.90):1.02);
+     const bh=hVar*(0.94+(seed%13)*0.012);
+     const bw=bh*(1.22+(seed%7)*0.032);
+     const bx=(count===1?0:(i/(count-1)-0.5)*(w*0.52)+(i===1?0.06:-0.04));
+     const flip=((seed+i)&1)===1;
+     const prop=makeDioramaPropMesh('prop_w1_bush.png',bw,bh,0.028,1.8+(seed%5)*0.12,false,flip,tints[(seed+i)%tints.length]);
+     prop.position.set(bx,-0.02,(i%2)*0.16);
+     const sh=makeContactShadow(bw*0.92,0.72,0.82);
+     sh.position.set(bx+0.14,0.085,(i%2)*0.14);
+     grp.add(prop,sh);
+    }
+   }else{
+    const th=Math.max(2.6,h*1.12);
+    const tw=th*0.78;
+    const flip=(Math.abs(Math.round(x))&1)===1;
+    const prop=makeDioramaPropMesh('prop_w1_tree.png',tw,th,0.042,1.6,false,flip);
+    const sh=makeContactShadow(tw*0.95,1.05,0.84);
+    sh.position.set(0.18,0.085,0);
+    grp.add(prop,sh);
+   }
+   grp.position.set(x,yBase-0.04,z);
+   root.add(grp);
+   continue;
+  }
+  const camY=TARGET_Y+DIST*Math.sin(PITCH),camZ=DIST*Math.cos(PITCH),k=(camZ+d)/camZ;
+  const obj=c.kind==='hill'?toyHill(w,h,theme,snow):c.kind==='bush'?toyBush(w,theme,snow,kit):c.kind==='tree'?toyTree(w,h,theme,snow,kit):toyCloud(w,h,theme,kit);
+  obj.scale.multiplyScalar(k);
+  obj.position.set(x,camY+(yBase-camY)*k,-d);
+  root.add(obj);
+ }
+ const p=layout.pole;
+ if(p){
+  const top=14.5-p.rowTop,bottom=14-p.rowBottom;
+  const metal=new THREE.MeshPhysicalMaterial({color:0xe2eaf0,roughness:0.16,metalness:0.94,clearcoat:0.7});
+  const pole=new THREE.Mesh(new THREE.CylinderGeometry(0.075,0.075,top-bottom,20),metal);
+  pole.position.set(p.col+0.5,(top+bottom)/2,0);pole.castShadow=true;root.add(pole);
+  const ball=new THREE.Mesh(new THREE.SphereGeometry(0.27,28,20),new THREE.MeshPhysicalMaterial({color:0x2ee06a,roughness:0.14,metalness:0.35,clearcoat:1,clearcoatRoughness:0.06}));
+  ball.position.set(p.col+0.5,top+0.06,0);ball.castShadow=true;root.add(ball);
  }
  return root;
 }
-export function disposeGroup(g:THREE.Object3D){g.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh){m.geometry.dispose();const mm=m.material;(Array.isArray(mm)?mm:[mm]).forEach(x=>x.dispose());}});}
+
+export function disposeGroup(g:THREE.Object3D){
+ g.traverse(o=>{
+  const m=o as THREE.Mesh;
+  if(m.isMesh){
+   // Never dispose shared Kit geometries — only procedurally created ones (which have no userData.shared).
+   if(!m.geometry.userData.sharedKit)m.geometry.dispose();
+   const mm=m.material;(Array.isArray(mm)?mm:[mm]).forEach(x=>x.dispose());
+  }
+ });
+}

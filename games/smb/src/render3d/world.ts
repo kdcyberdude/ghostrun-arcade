@@ -9,7 +9,8 @@ import {kindOf,kindIn,isPipeTop,isPipeBody,PIECES} from './semantics.js';
 import {analyseArea} from './layout.js';
 import {buildStatics,disposeGroup} from './scenery.js';
 import {buildBackdrop,type LightSpot} from './backdrop.js';
-import {photoBackdrop} from './nature.js';
+import {resolveVisualTheme,toyUniforms} from './toy-uniforms.js';
+import {dioramaBlockParts} from './diorama-poc.js';
 import {nativeFlagSprites} from '../native-flag-picture.js';
 import {makeFlag,waveFlag} from './flag.js';
 import {liftRopeColumns,rotatedPalette} from '../view-rules.js';
@@ -19,8 +20,8 @@ import nesPalette from '../../assets/nes-rgb-palette.json';
 const nativePalettes=graphics.palette_observations.map(o=>o.palette);
 class Pool{
  private meshes:THREE.InstancedMesh[]=[];private n=0;private tmp=new THREE.Matrix4();
- constructor(private parts:Part[],private cap:number,group:THREE.Group,varied=false){
-  for(const p of parts){if(varied)vary(p.material);const m=new THREE.InstancedMesh(p.geometry,p.material,cap);m.castShadow=m.receiveShadow=true;m.frustumCulled=false;m.count=0;group.add(m);this.meshes.push(m);}
+ constructor(private parts:Part[],private cap:number,group:THREE.Group,varied=false,castShadow=true){
+  for(const p of parts){if(varied)vary(p.material);const m=new THREE.InstancedMesh(p.geometry,p.material,cap);m.castShadow=castShadow;m.receiveShadow=true;m.frustumCulled=false;m.count=0;group.add(m);this.meshes.push(m);}
  }
  begin(){this.n=0;}
  add(m:THREE.Matrix4){if(this.n>=this.cap)return;for(let i=0;i<this.parts.length;i++)this.meshes[i].setMatrixAt(this.n,this.tmp.multiplyMatrices(m,this.parts[i].matrix));this.n++;}
@@ -33,7 +34,129 @@ class Pool{
 export const TRUNK_WIDTH=0.72;
 /** How far castle walls stand behind the play plane (their 1-tile blocks then clear Mario and the ground's front half). */
 const CASTLE_BACK=-1.1;
+/** Inject animated world-space underwater caustic light shimmer onto submerged Toybox tiles/pipes. */
+function injectTileCaustics(material:THREE.Material){
+ const m=material as THREE.MeshStandardMaterial;if(!m.isMeshStandardMaterial||m.userData.toyCaust)return;m.userData.toyCaust=true;
+ const prev=m.onBeforeCompile;
+ m.onBeforeCompile=(sh,renderer)=>{
+  prev?.(sh,renderer);
+  sh.uniforms.uToyTime=toyUniforms.uToyTime;
+  sh.vertexShader=sh.vertexShader
+   .replace('#include <common>','#include <common>\nvarying vec3 vTileW;\nvarying vec3 vTileN;')
+   .replace('#include <begin_vertex>',`#include <begin_vertex>
+   {
+    vec4 tw=vec4(transformed,1.0);
+    #ifdef USE_INSTANCING
+    tw=instanceMatrix*tw;
+    #endif
+    vTileW=(modelMatrix*tw).xyz;
+    vTileN=normal;
+   }`);
+  sh.fragmentShader=sh.fragmentShader
+   .replace('#include <common>',`#include <common>
+   uniform float uToyTime;varying vec3 vTileW;varying vec3 vTileN;
+   float tileCaust(vec2 p,float t){
+    // Razor-clean sinuous fine-filament underwater caustic ribbons (zero muddy blotches, zero NaN!)
+    vec2 a=p*1.85+vec2(t*0.48,-t*0.28);
+    vec2 b=p*2.95+vec2(-t*0.36,t*0.42);
+    float w1=abs(sin(a.x+sin(a.y+t*0.60))*cos(a.y+cos(a.x-t*0.54)));
+    float w2=abs(sin(b.x-cos(b.y-t*0.44))*cos(b.y+sin(b.x+t*0.68)));
+    float f1=pow(1.0-clamp(w1,0.0,1.0),15.0);
+    float f2=pow(1.0-clamp(w2,0.0,1.0),15.0);
+    return clamp(f1*0.75+f2*0.60,0.0,1.0);
+   }`)
+   .replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+   // Crisp luminous sinuous caustic filaments concentrated STRICTLY on top stone ledges & fading cleanly across the top 1.2 front brick rows (Photo 2!)
+   float isTop=smoothstep(0.45,0.85,vTileN.y);
+   float upperFront=smoothstep(1.05,2.05,vTileW.y);
+   float caustMask=mix(0.28*upperFront,0.82,isTop);
+   vec2 cUv=vTileN.y>0.5?vTileW.xz:(vTileW.xy+vec2(vTileW.z*0.25,0.0));
+   float wc=tileCaust(cUv*1.22,uToyTime*0.70);
+   totalEmissiveRadiance+=vec3(0.48,0.94,0.96)*wc*0.32*caustMask;`);
+ };
+ const prevKey=m.customProgramCacheKey?.bind(m);
+ m.customProgramCacheKey=()=>(prevKey?prevKey()+'|':'')+'toy-tile-caust-v1';
+ m.needsUpdate=true;
+}
 const VARY=/^(block_(ground|brick|hard|wall)|castle_(brick|crenel|dark))/;
+/** Map gameplay tile names to our Blender-sculpted Toybox PBR .glb blocks! */
+const TOYBOX_TILE_MAP:Record<string,string>={
+ block_brick:'tb_brick',
+ block_brick_ug:'tb_brick_ug',
+ block_brick_castle:'tb_brick_castle',
+ block_ground:'tb_ground',
+ block_ground_top:'tb_ground_top',
+ block_ground_top_snow:'tb_ground_top_snow',
+ block_ground_snow:'tb_ground_snow',
+ block_ground_ug:'tb_ground_ug',
+ block_ground_castle:'tb_ground_castle',
+ block_seabed_water:'tb_ground_water',
+ block_seabed:'tb_ground_water',
+ block_wall:'tb_brick',
+ block_wall_ug:'tb_brick_ug',
+ block_wall_castle:'tb_brick_castle',
+ block_hard:'tb_hard',
+ block_hard_ug:'tb_hard_ug',
+ block_hard_castle:'tb_hard_castle',
+ block_hard_snow:'tb_hard_snow',
+ block_question:'tb_question',
+ block_used:'tb_used',
+ pipe_top:'tb_pipe_top',
+ pipe_body:'tb_pipe_body',
+ coin_tile:'tb_coin',
+ axe:'tb_axe',
+ pulley:'tb_pulley',
+ pulley_r:'tb_pulley',
+ block_bridge:'tb_bridge',
+ deco_rail:'tb_rail',
+ block_bowser_bridge:'tb_bowser_bridge',
+ deco_fence:'tb_fence',
+ deco_fence_snow:'tb_fence_snow',
+ deco_coral:'tb_coral_tile',
+ plat_mush_l:'tb_mush_l',
+ plat_mush_m:'tb_mush_m',
+ plat_mush_r:'tb_mush_r',
+ mush_stem:'tb_mush_stem',
+ plat_tree_l:'tb_tree_plat_l',
+ plat_tree_m:'tb_tree_plat_m',
+ plat_tree_r:'tb_tree_plat_r',
+ plat_tree_l_snow:'tb_tree_plat_l_snow',
+ plat_tree_m_snow:'tb_tree_plat_m_snow',
+ plat_tree_r_snow:'tb_tree_plat_r_snow',
+ trunk:'tb_trunk',
+};
+/** Subtle procedural micro-grain roughness & colour variation on sculpted Toybox blocks. */
+function enhanceToyBlockMaterial(material:THREE.Material){
+ const m=material as THREE.MeshStandardMaterial;if(!m.isMeshStandardMaterial||m.userData.tbGrain)return;m.userData.tbGrain=true;
+ const prev=m.onBeforeCompile;
+ m.onBeforeCompile=(sh,r)=>{
+  prev?.(sh,r);
+  sh.vertexShader=sh.vertexShader
+   .replace('#include <common>','#include <common>\nvarying vec3 vTbPos;')
+   .replace('#include <begin_vertex>',`#include <begin_vertex>
+   {
+    vec4 wp=vec4(transformed,1.0);
+    #ifdef USE_INSTANCING
+    wp=instanceMatrix*wp;
+    #endif
+    vTbPos=(modelMatrix*wp).xyz;
+   }`);
+  sh.fragmentShader=sh.fragmentShader
+   .replace('#include <common>',`#include <common>
+   varying vec3 vTbPos;
+   float tbHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+   float tbNoise(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f);return mix(mix(tbHash(i),tbHash(i+vec2(1,0)),u.x),mix(tbHash(i+vec2(0,1)),tbHash(i+vec2(1,1)),u.x),u.y);}`)
+   .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+   float micro=tbNoise(vTbPos.xy*8.5+vTbPos.z*5.0);
+   roughnessFactor=clamp(roughnessFactor+(micro-0.5)*0.08,0.12,0.98);`)
+   .replace('#include <color_fragment>',`#include <color_fragment>
+   float gVar=tbNoise(vTbPos.xy*4.2+vTbPos.z*3.0);
+   diffuseColor.rgb*=0.95+0.10*gVar;`);
+ };
+ const prevKey=m.customProgramCacheKey?.bind(m);
+ m.customProgramCacheKey=()=>(prevKey?prevKey()+'|':'')+'tb-block-grain-v1';
+ m.needsUpdate=true;
+}
 function vary(material:THREE.Material){
  const m=material as THREE.MeshStandardMaterial;if(m.userData.varied)return;m.userData.varied=true;
  m.onBeforeCompile=sh=>{
@@ -87,7 +210,7 @@ export class World{
  readonly group=new THREE.Group();private pools=new Map<string,Pool>();private area?:object;private statics?:THREE.Group;
  readonly unmapped=new Set<number>();private m=new THREE.Matrix4();
  private paletteMaterials:{palette:number;materials:THREE.MeshStandardMaterial[];coin:boolean}[]=[];
- private whiteScenery=false;private snowLook=false;private nightLook=false;private whiteStone=false;private stone:number[]=STEEL;private originalTiles=new Map<string,number>();
+ private whiteScenery=false;private snowLook=false;private nightLook=false;private visualTheme='ground';private whiteStone=false;private stone:number[]=STEEL;private originalTiles=new Map<string,number>();
  private flag=makeFlag();private spots:LightSpot[]=[];private ropeArea?:object;private ropes:number[]=[];
  /** A few point lights re-aimed every frame at the torches / crystals nearest the camera (only visible in cave and castle areas). */
  private lamps=Array.from({length:6},()=>{const l=new THREE.PointLight(0xffffff,0,14,2);l.visible=false;return l;});
@@ -104,20 +227,82 @@ export class World{
   * `shape`: a drawn shape other than the model's own, keeping the tile's pool name ('cannon' / 'cannon-plain': a blaster pedestal; else another model). */
  private pool(name:string,theme:string,palette=0,tint?:readonly number[],repeatX=1,shape?:string){
   const v=VARIANT[this.snowLook?'snow':theme]??'',want=v&&this.kit.has(name+v)?name+v:name;
-  tint??=this.whiteScenery&&name.startsWith('plat_tree_')?STEEL:this.whiteStone&&name==='trunk'?this.stone:undefined;
-  const cycles=name==='block_question'||name==='coin_tile',key=(name.startsWith('liquid')?want+'@'+(theme==='castle'?'lava':theme==='water'?'sea':'water'):want)+(tint?'@tint'+tint.join()+(this.nightLook?'@moon':''):'')+(cycles?'@palette'+palette:'')+(repeatX>1?'@x'+repeatX:'')+(shape?'@'+shape:'');let p=this.pools.get(key);
+  const tbKey=(v&&TOYBOX_TILE_MAP[name+v])?name+v:name;
   const model=shape&&!shape.startsWith('cannon')?(v&&this.kit.has(shape+v)?shape+v:shape):want;
-  if(!p){let parts=shape?.startsWith('cannon')?cannonPedestal(this.kit.parts('cannon_top'),shape==='cannon'):this.kit.parts(model)??this.fallback(shape??name,theme);
+  const shapeKey=shape&&!shape.startsWith('cannon')?((v&&TOYBOX_TILE_MAP[shape+v])?shape+v:shape):undefined;
+  let tbMapped=shape?.startsWith('cannon')?undefined:(TOYBOX_TILE_MAP[shapeKey??'']??TOYBOX_TILE_MAP[tbKey]??TOYBOX_TILE_MAP[model]??(theme==='water'&&model==='block_ground'?'tb_ground_water':undefined));
+  // Photo-matched snow-night (Photo 3), snow-day (Photo 5) & frost-treetop (Photo 6) material variants!
+  if(this.snowLook&&this.nightLook){
+   if(tbMapped==='tb_ground_top_snow')tbMapped='tb_ground_top_snow_night';
+   else if(tbMapped==='tb_ground_snow')tbMapped='tb_ground_snow_night';
+   else if(tbMapped==='tb_pipe_top')tbMapped='tb_pipe_top_snow_night';
+  }else if(this.visualTheme==='snowTwilight'){
+   if(tbMapped==='tb_pipe_top')tbMapped='tb_pipe_top_ice';
+   else if(tbMapped==='tb_pipe_body')tbMapped='tb_pipe_body_ice';
+  }else if(this.snowLook){
+   if(tbMapped==='tb_fence_snow')tbMapped='tb_fence_white';
+   else if(tbMapped==='tb_pipe_top')tbMapped='tb_pipe_top_snow';
+   else if(tbMapped==='tb_pipe_body')tbMapped='tb_pipe_body_snow';
+  }
+  const dioParts=shape?.startsWith('cannon')?undefined:dioramaBlockParts(shape??name,this.visualTheme);
+  const useDiorama=Boolean(dioParts);
+  const useToybox=!useDiorama&&Boolean(tbMapped&&this.kit.has(tbMapped));
+  // Keep our sculpted photo-matched snow/ice/green pipes clean without NES grey paletteTint!
+  if((useToybox||useDiorama)&&(tbMapped==='tb_pipe_top_snow_night'||tbMapped==='tb_pipe_top_snow'||tbMapped==='tb_pipe_body_snow'||tbMapped==='tb_pipe_top_ice'||tbMapped==='tb_pipe_body_ice'||tbMapped==='tb_pipe_top'||tbMapped==='tb_pipe_body'))tint=undefined;
+  tint??=(!useToybox&&!useDiorama&&this.whiteScenery&&name.startsWith('plat_tree_'))?STEEL:(!useToybox&&!useDiorama&&this.whiteStone&&name==='trunk')?this.stone:undefined;
+  const cycles=name==='block_question'||name==='coin_tile',key=(name.startsWith('liquid')?want+'@'+(theme==='castle'?'lava':theme==='water'?'sea':'water'):useDiorama?`dio:${this.visualTheme}:${shape??name}`:(useToybox?tbMapped!:want))+(tint?'@tint'+tint.join()+(this.nightLook?'@moon':''):'')+(cycles?'@palette'+palette:'')+(repeatX>1?'@x'+repeatX:'')+(shape?'@'+shape:'');let p=this.pools.get(key);
+  if(!p){let parts=shape?.startsWith('cannon')?cannonPedestal(this.kit.parts('cannon_top'),shape==='cannon'):useDiorama?dioParts!:useToybox?this.kit.parts(tbMapped!)!:this.kit.parts(model)??this.fallback(shape??name,theme);
    // The barrel model leaves 0.08 tile open above and below: stretched to the full tile so it meets the pedestal under it (its mouth keeps its shape).
    if(name==='cannon_top')parts=parts.map(q=>/Skull/.test(q.material.name)?q:{...q,matrix:new THREE.Matrix4().makeScale(1,1/0.84,1).multiply(q.matrix)});
    // Castle bricks and battlements are the same brick picture as brick blocks in 2D: draw them with the brick block's colour texture (both share its normal/roughness maps).
-   const brick=(want==='castle_brick'||want==='castle_crenel')?this.kit.parts('block_brick')?.[0]?.material as THREE.MeshStandardMaterial|undefined:undefined;
+   const brick=!useToybox&&(want==='castle_brick'||want==='castle_crenel')?this.kit.parts('block_brick')?.[0]?.material as THREE.MeshStandardMaterial|undefined:undefined;
    if(repeatX>1)parts=parts.map(q=>{const m=(q.material as THREE.MeshStandardMaterial).clone();
     for(const k of ['map','normalMap','roughnessMap','metalnessMap','aoMap'] as const){const t=m[k];if(t){const c=t.clone();c.wrapS=THREE.RepeatWrapping;c.repeat.x=repeatX;c.needsUpdate=true;m[k]=c;}}
     return {...q,material:m};});
-   if(brick?.map)parts=parts.map(q=>{const m=(q.material as THREE.MeshStandardMaterial).clone();m.map=brick.map;m.color.copy(brick.color);return {...q,material:m};});if(tint){const rgb=this.nightLook?tint.map((v,i)=>v*MOON_BALANCE[i]):tint;parts=parts.map(q=>({...q,material:paletteTint(q.material,rgb)}));}
-   if(cycles){const materials:THREE.MeshStandardMaterial[]=[];parts=parts.map(part=>{if(name==='block_question'&&parts.length>1&&!part.material.name.startsWith('M_Question'))return part;const material=part.material.clone() as THREE.MeshStandardMaterial;materials.push(material);return {...part,material};});this.paletteMaterials.push({palette,materials,coin:name==='coin_tile'});}
-   p=new Pool(parts,want.startsWith('pipe_body')?600:900,this.group,!shape?.startsWith('cannon')&&VARY.test(model));this.pools.set(key,p);}
+   if(brick?.map)parts=parts.map(q=>{const m=(q.material as THREE.MeshStandardMaterial).clone();m.map=brick.map;m.color.copy(brick.color);return {...q,material:m};});
+   if(tint){const rgb=this.nightLook?tint.map((val,i)=>val*MOON_BALANCE[i]):tint;parts=parts.map(q=>({...q,material:paletteTint(q.material,rgb)}));}
+   if(useToybox&&name!=='block_question'&&name!=='coin_tile'&&name!=='pipe_top'&&name!=='pipe_body'){parts=parts.map(q=>{const m=q.material.clone();enhanceToyBlockMaterial(m);return {...q,material:m};});}
+   if(cycles){const materials:THREE.MeshStandardMaterial[]=[];parts=parts.map(part=>{
+    if(name==='block_question'&&parts.length>1&&!part.material.name.startsWith('M_Question')&&part.material.name!=='M_DioQGold')return part;
+    if(name==='coin_tile'&&part.material.name!=='M_DioramaGoldCoin'&&parts.length>1&&!(part.material as THREE.MeshStandardMaterial).isMeshStandardMaterial)return part;
+    if(name==='coin_tile'&&(part.material.name==='M_DioramaGoldSlot'||part.material.name==='M_DioramaGoldBar'))return part;
+    const material=part.material.clone() as THREE.MeshStandardMaterial;
+    if(name==='block_question'){
+     if(material.name==='M_DioramaQuestion'||material.name==='M_DioQGold'){
+      material.emissive=new THREE.Color(0xffa814);material.emissiveIntensity=0.14;
+     }else{
+      material.metalness=0.58;material.roughness=0.22;material.envMapIntensity=1.55;
+      material.emissive=new THREE.Color(0xffb418);material.emissiveIntensity=theme==='night'||theme==='underground'||theme==='castle'?0.38:0.18;
+     }
+    }else if(name==='coin_tile'){
+     if(material.name!=='M_DioramaGoldCoin'){
+      material.metalness=theme==='water'?0.46:0.86;material.roughness=theme==='water'?0.24:0.18;material.envMapIntensity=theme==='water'?1.05:1.65;
+      material.emissive=new THREE.Color(theme==='water'?0xffa612:0xffb824);material.emissiveIntensity=theme==='water'?0.34:0.20;
+     }
+    }
+    materials.push(material);return {...part,material};});this.paletteMaterials.push({palette,materials,coin:name==='coin_tile'});}
+   if(name==='pipe_top'||name==='pipe_body'){parts=parts.map(part=>{const m=(part.material as THREE.MeshStandardMaterial).clone();if(m.name!=='M_PipeBore'){m.roughness=0.36;m.metalness=0.04;m.envMapIntensity=0.45;
+    // Soft satin-clay Nintendo enamel highlight shifted gently left + clean right shadow edge (zero 1px right-edge halo!)
+    const prev=m.onBeforeCompile;
+    m.onBeforeCompile=(sh,r)=>{
+     prev?.(sh,r);
+     sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 vPipeN;').replace('#include <begin_vertex>','#include <begin_vertex>\nvPipeN=normalize(normal);');
+     sh.fragmentShader=sh.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 vPipeN;').replace('#include <dithering_fragment>',`{
+      vec3 pn=normalize(vPipeN);
+      float cylMask=1.0-smoothstep(0.55,0.85,abs(pn.y));
+      float strip=exp(-pow((pn.x+0.44)*3.6,2.0))*smoothstep(0.05,0.65,pn.z)*cylMask;
+      // Softly darken far-right grazing silhouette so no 1px bright HDRI edge fringe appears!
+      float rightEdge=1.0-smoothstep(0.72,0.98,pn.x)*cylMask*0.32;
+      gl_FragColor.rgb=gl_FragColor.rgb*rightEdge+vec3(0.84,0.96,0.72)*strip*0.13;
+     }
+     #include <dithering_fragment>`);
+    };
+    const pk=m.customProgramCacheKey?.bind(m);
+    m.customProgramCacheKey=()=>(pk?pk()+'|':'')+'pipe-satin-v6';
+   }return {...part,material:m};});}
+   if(theme==='water'&&!name.startsWith('liquid')&&!name.startsWith('deco_coral')&&name!=='coin_tile'&&name!=='block_question'&&name!=='reef_shadow'){parts=parts.map(part=>{const m=part.material.clone();injectTileCaustics(m);return {...part,material:m};});}
+   const casts=!(name==='pipe_shadow'||name==='stair_shadow'||name==='reef_shadow'||(theme==='water'&&(name.startsWith('deco_coral')||name.startsWith('liquid'))));
+   p=new Pool(parts,want.startsWith('pipe_body')?600:900,this.group,!useToybox&&!useDiorama&&!shape?.startsWith('cannon')&&VARY.test(model),casts);this.pools.set(key,p);}
   return p;
  }
  private light(camPx:number,frame:number){
@@ -131,7 +316,14 @@ export class World{
   const theme=s.area.theme,kind=kindIn(id,theme),age=key?s.bump.get(key):undefined,bump=age!==undefined&&!s.blockGraphics.some(b=>b.key===key)&&!s.usedBlockRehits.has(key)?Math.sin(age/16*Math.PI)*0.25:0;
   const pipe=kind==='pipe'||kind==='sidePipe'?pipeTint(palette,id):undefined,put=(name:string,x:number,y:number,dz=0)=>this.pool(name,theme,palette,pipe).add(this.m.makeTranslation(x,y,dz));
   switch(kind){
-   case 'ground':{const above=kindOf(s.tiles.get(`${col},${row-1}`)??0);put(GRASS_THEMES.has(theme)&&!SOLIDISH.has(above)?'block_ground_top':'block_ground',col+0.5,14.5-row);break;}
+   case 'ground':{const above=kindOf(s.tiles.get(`${col},${row-1}`)??0);
+    // In W1 Diorama, keep the plush sculpted grass carpet continuous UNDER pipes & stair bases (Photo 1 — zero 90° grass notches!)
+    const exposed=GRASS_THEMES.has(theme)&&(this.visualTheme==='ground'?(above==='pipe'||above==='hard'||!SOLIDISH.has(above)):!SOLIDISH.has(above));
+    const modelName=this.visualTheme==='water'&&row<13?'block_seabed_float':exposed?'block_ground_top':'block_ground';
+    const keepUpright=this.visualTheme==='ground'||this.visualTheme==='water';
+    const rot=keepUpright?0:((col*7+row*13)&3)*(Math.PI*0.5);
+    this.pool(modelName,theme,palette,pipe).add(this.m.makeRotationY(exposed?(keepUpright?0:(col&1)?Math.PI:0):rot).setPosition(col+0.5,14.5-row,0));
+    break;}
    // Item bricks (85-89) are the brick picture in 2D (nothing gives their contents away): drawn with the brick model, bumping like a brick.
    case 'wall':if(id>=85&&id<=89){this.pool('block_wall',theme,palette,undefined,1,'block_brick').add(this.m.makeTranslation(col+0.5,14.5-row+bump,0));break;}put('block_wall',col+0.5,14.5-row);break;
    case 'brick':{
@@ -147,7 +339,12 @@ export class World{
     const original=key&&s.blockBackground.get(key)===id?this.originalTiles.get(key):undefined,group=original!==undefined&&original>>6!==id>>6?original>>6:undefined;
     this.pool('block_used',theme,palette,group===undefined?undefined:nesLinear(nativePalettes[palette][group*4+2])).add(this.m.makeTranslation(col+0.5,14.5-row+bump,0));break;}
    // A hard block carrying a cannon barrel is drawn as the blaster's skull pedestal (8-2's brick row), so the column is one piece as in the 2D picture.
-   case 'hard':if(s.tiles.get(`${col},${row-1}`)===100){this.pool('block_hard',theme,palette,undefined,1,'cannon').add(this.m.makeTranslation(col+0.5,14.5-row,0));break;}put('block_hard',col+0.5,14.5-row);break;
+   case 'hard':if(s.tiles.get(`${col},${row-1}`)===100){this.pool('block_hard',theme,palette,undefined,1,'cannon').add(this.m.makeTranslation(col+0.5,14.5-row,0));break;}
+    put('block_hard',col+0.5,14.5-row);
+    if(this.visualTheme==='ground'&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'){
+     this.pool('stair_shadow',theme,palette).add(this.m.makeTranslation(col+0.5,14.0-row,0));
+    }
+    break;
    // Tiles 70 / 72 are the castle's dark doorway / window; in an underground area (4-2) the 2D picture shows the open black cave there, so nothing is drawn.
    case 'castle':{if((id===70||id===72)&&theme==='underground')break;
     // Castle walls are background in the NES (Mario walks in front of them): set back behind the play plane, moved along the camera ray and scaled
@@ -156,7 +353,18 @@ export class World{
     this.pool(id===71?'castle_brick':id===69||id===73?'castle_crenel':'castle_dark',theme,palette).add(this.m.makeScale(k,k,k).setPosition(x,y,CASTLE_BACK));break;}
    case 'pipe':
     // Per tile, so shafts without a cap (pipes reaching the ceiling) are drawn too.
-    if(isPipeTop(id))put('pipe_top',col+1,14.5-row);else if(isPipeBody(id))put('pipe_body',col+1,14.5-row);
+    // In W1 Diorama, fit the 2-wide cylinder cleanly onto the 1-tile-deep grass carpet (scaleZ=0.56, dz=-0.04 -> zero downward overhang dip!)
+    if(isPipeTop(id)){
+     if(this.visualTheme==='ground')this.pool('pipe_top',theme,palette,pipe).add(this.m.makeScale(1,1,0.56).setPosition(col+1,14.5-row,-0.04));
+     else put('pipe_top',col+1,14.5-row);
+    }else if(isPipeBody(id)){
+     if(this.visualTheme==='ground')this.pool('pipe_body',theme,palette,pipe).add(this.m.makeScale(1,1,0.56).setPosition(col+1,14.5-row,-0.04));
+     else put('pipe_body',col+1,14.5-row);
+     // Grounded directional contact shadow + grass-tuft collar right on top of the velvety grass carpet!
+     if(this.visualTheme==='ground'&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'){
+      this.pool('pipe_shadow',theme,palette).add(this.m.makeTranslation(col+1,14.0-row,0));
+     }
+    }
     // A right-column tile whose left column is not this pipe (a side pipe joins there, as at the 1-2 entry) still carries the
     // vertical pipe down to the ground, so the two pipes meet instead of the shaft stopping above the joint.
     else{const left=s.tiles.get(`${col-1},${row}`);if(id===21&&left!==20&&left!==21)put('pipe_body',col,14.5-row);else if((id===17||id===19)&&left!==16&&left!==18)put('pipe_top',col,14.5-row);}
@@ -165,8 +373,26 @@ export class World{
     // Upper-row tiles carry the 2-tall horizontal piece; rotated so the lip faces left (-X).
     if(id===28||id===29||id===30||id===107)this.pool(id===28||id===107?'pipe_top':'pipe_body',theme,palette,pipe).add(this.m.makeRotationZ(Math.PI/2).setPosition(col+0.5,14-row,0));
     break;
-   case 'coin':this.pool('coin_tile',theme,palette).add(this.m.makeRotationY(s.frame*0.06).setPosition(col+0.5,14.5-row,0));break;
+   case 'coin':this.pool('coin_tile',theme,palette).add(this.m.makeRotationY(0.38+s.frame*0.06).setPosition(col+0.5,14.5-row,0));break;
    case 'piece':{const pc=PIECES[id];
+    // In our Hybrid 2.5D Underwater Diorama (2-2), the seamless Pixar panorama renders the photorealistic sunlit underside ocean surface ceiling,
+    // so skip the legacy flat white zigzag liquid_top mesh (which otherwise slices across the ocean ceiling and casts wavy shadows onto seabed bricks!).
+    if(this.visualTheme==='water'&&pc.model==='liquid_top')break;
+    // Route W2 underwater coral obstacles to 4 coral-encrusted sculpted Pixar reef-rock pillar modules (seated flush on ledge, dz=-0.14!)
+    if(this.visualTheme==='water'&&pc.model==='deco_coral'){
+     const coralAbove=s.tiles.get(`${col},${row-1}`)===34;
+     const coralBelow=s.tiles.get(`${col},${row+1}`)===34;
+     const variant=!coralAbove?'deco_coral_top':!coralBelow?'deco_coral_base':((col+row)&1)?'deco_coral_mid1':'deco_coral_mid0';
+     put(variant,col+0.5,14.5-row,-0.14);
+     if(!coralBelow){
+      this.pool('reef_shadow',theme,palette).add(this.m.makeTranslation(col+0.5,14.0-row,0));
+     }
+     break;
+    }
+    if(this.visualTheme==='water'&&pc.model==='block_seabed_water'&&row<13){
+     put('block_seabed_float',col+0.5,14.5-row,pc.dz??0);
+     break;
+    }
     // A tree platform's trunk is one solid trunk across its trunk columns, as in 2D (not one log per 16-px column): one log per row run, as wide as the run.
     if(id===76){const grid=s.tiles.get(`${col},${row}`)===76;let start=col;if(grid){while(s.tiles.get(`${start-1},${row}`)===76)start--;if(this.trunkRuns.has(`${start},${row}`))break;this.trunkRuns.add(`${start},${row}`);}  // a free trunk piece is its own log
      let n=1;if(grid)while(s.tiles.get(`${start+n},${row}`)===76)n++;
@@ -195,8 +421,11 @@ export class World{
    this.area=s.area;this.originalTiles=new Map(s.area.tiles.map(([x,y,id])=>[`${x},${y}`,id]));
    this.whiteScenery=whiteGroup(s.area.palette,0);this.whiteStone=whiteGroup(s.area.palette,1);this.stone=nesLinear(nativePalettes[s.area.palette][6]);
    if(this.statics){this.group.remove(this.statics);disposeGroup(this.statics);}
-   const photo=PHOTO_THEMES.has(s.area.theme)&&!s.area.id.includes('sky')&&this.kit.has('veg_shrub_02'),look=areaLook(s.area),scenery=look.snow?'snow':s.area.theme;this.snowLook=look.snow;this.nightLook=look.night;
-   this.statics=buildStatics(analyseArea(s.area),scenery,photo?this.kit:undefined);const wallPart=this.kit.parts(s.area.theme==='castle'?'block_wall_castle':'block_ground_ug')?.[0];const bd=photo?photoBackdrop(this.kit,scenery,-40,s.area.width/16+60,look.night):buildBackdrop(s.area.theme,s.area.width,wallPart?.material as THREE.MeshStandardMaterial|undefined,s.area.id);this.statics.add(bd);this.group.add(this.statics);
+   const look=areaLook(s.area),visualTheme=resolveVisualTheme(s.level.id,s.area.id,s.area.theme,look.night,look.snow);
+   this.snowLook=look.snow;this.nightLook=look.night;this.visualTheme=visualTheme;
+   this.statics=buildStatics(analyseArea(s.area),visualTheme,this.kit,look.snow);
+   const bd=buildBackdrop(visualTheme,s.area.width,undefined,s.area.id,s.level.id,look.snow,this.kit);
+   this.statics.add(bd);this.group.add(this.statics);
    this.spots=(bd.userData.lights as LightSpot[]|undefined)??[];
   }
   const theme=s.area.theme;for(const p of this.pools.values())p.begin();this.trunkRuns.clear();
@@ -226,7 +455,22 @@ export class World{
   if(this.ropeArea!==s.area){this.ropeArea=s.area;this.ropes=liftRopeColumns(s.area);}
   for(const col of this.ropes)if(col>=c0&&col<=c1)for(let row=2;row<15;row++)if(!s.tiles.has(`${col},${row}`))this.pool('rope_v',theme).add(this.m.makeTranslation(col+0.5,14.5-row,PIECES[64].dz??0));
   for(const p of this.pools.values())p.end();
-  for(const entry of this.paletteMaterials){const index=rotatedPalette(nativePalettes,entry.palette,s.colorDrawRotations),[r,g,b]=nesPalette.colors[nativePalettes[index][13]];for(const material of entry.materials){material.color.setRGB(r/255,g/255,b/255,THREE.SRGBColorSpace);if(entry.coin)material.emissive.copy(material.color);}}
+  for(const entry of this.paletteMaterials){const index=rotatedPalette(nativePalettes,entry.palette,s.colorDrawRotations),[r,g,b]=nesPalette.colors[nativePalettes[index][13]];for(const material of entry.materials){
+   const lum=(r*0.299+g*0.587+b*0.114)/255;const pulse=0.86+0.22*lum;
+   if(entry.coin){
+    if(material.name==='M_DioramaGoldCoin'){
+     material.emissiveIntensity=0.20+0.16*lum;
+    }else{
+     material.color.setRGB(Math.min(1,1.0*pulse),Math.min(1,0.82*pulse),Math.min(1,0.18*pulse),THREE.SRGBColorSpace);
+     material.emissiveIntensity=0.16+0.18*lum;
+    }
+   }else if(material.name==='M_DioramaQuestion'||material.name==='M_DioQGold'){
+    if(material.name==='M_DioramaQuestion')material.color.setRGB(1,1,1);
+    material.emissiveIntensity=0.10+0.16*lum;
+   }else{
+    material.color.setRGB(Math.min(1,1.0*pulse),Math.min(1,0.77*pulse),Math.min(1,0.16*pulse),THREE.SRGBColorSpace);
+   }
+  }}
   this.light(camPx,s.frame);
   lavaTime.value=s.frame/60;LIQUIDS.water.opacity=0.62+0.05*Math.sin(s.frame*0.05);
   const flag=s.area.exit?.kind==='flag'?nativeFlagSprites(s.specialSlot5,undefined,camPx):[];this.flag.visible=flag.length>0;

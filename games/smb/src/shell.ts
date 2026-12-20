@@ -8,7 +8,7 @@ export class GameShell{
  constructor(private actions:Actions){
   let saved:string|null=null;try{saved=localStorage.getItem(CONTROL_STORAGE);}catch{/* Controls still work when browser storage is unavailable. */}
   this.maps=readBindings(saved);this.renderBindings();
-  for(const id of ['controls-open','quick-controls','menu','settings-open'])document.getElementById(id)!.addEventListener('click',()=>this.open(id==='settings-open'?'display':'controls'));
+  for(const id of ['controls-open','top-controls','quick-controls','menu','settings-open'])document.getElementById(id)?.addEventListener('click',()=>this.open(id==='settings-open'?'display':'controls'));
   document.querySelector('.brand')!.addEventListener('click',e=>{e.preventDefault();this.open('controls');});
   document.querySelector('#settings-close')!.addEventListener('click',()=>this.close());
   this.dialog.addEventListener('cancel',e=>{e.preventDefault();this.close();});
@@ -26,12 +26,12 @@ export class GameShell{
    if(this.pending){e.preventDefault();e.stopImmediatePropagation();if(e.code==='Escape'){this.pending=undefined;this.renderBindings();this.message('Key assignment cancelled.');return;}
     const error=rebind(this.maps,this.player,this.pending,e.code);if(error){this.message(error);return;}this.pending=undefined;this.actions.clear();this.save();this.renderBindings();return;
    }
-   if(e.code==='Escape'&&!e.repeat){e.preventDefault();e.stopImmediatePropagation();if(this.dialog.open)this.close();else if(this.playing)this.open('controls');return;}
+   if(e.code==='Escape'&&!e.repeat){const levelsDlg=document.querySelector<HTMLDialogElement>('#levels-dialog');if(levelsDlg?.open){e.preventDefault();e.stopImmediatePropagation();levelsDlg.close();return;}e.preventDefault();e.stopImmediatePropagation();if(this.dialog.open)this.close();else if(this.playing)this.open('controls');return;}
   },true);
   for(const name of ['pointermove','pointerdown','keydown','focusin'])document.addEventListener(name,()=>this.wake(),{passive:true});
  }
  get playing(){return document.body.classList.contains('playing');}
- get blocking(){return this.dialog.open;}
+ get blocking(){return this.dialog.open||Boolean(document.querySelector<HTMLDialogElement>('#levels-dialog')?.open);}
  private message(text:string){document.querySelector('#binding-message')!.textContent=text;}
  private save(){try{localStorage.setItem(CONTROL_STORAGE,JSON.stringify(this.maps));this.message('Your controls are saved on this browser.');}catch{this.message('Controls updated for this session. Browser storage is unavailable.');}}
  private renderBindings(){

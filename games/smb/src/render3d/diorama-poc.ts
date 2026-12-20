@@ -1,0 +1,1270 @@
+// Hybrid 2.5D Photorealistic Diorama + Sculpted Pixar Hero PBR 3D Tile POC for World 1-1 (Overworld) & World 2-2 (Underwater).
+// Round-4 Masterpiece Polish:
+//  - W1: Seamless continuous velvety grass carpet (zero 1-tile vertical seams, organic world-X tooth variation, rich dark overhang AO shadow),
+//        borderless satin-gold 3D '?' block with studio softbox sheen & thick beveled 3D ceramic '?',
+//        chunky 3-course pillowed terracotta bricks, gap-free stairs, directional pipe shadows & grass-tuft collars!
+//  - W2: 0.78:1 tall-oval 3D domed 24k gold coins with sweeping specular & crisp 4-point diamond star glints,
+//        4 clean non-repeating sculpted Pixar reef-rock columns (smooth terraced reef limestone + bold clean clay corals, zero sprinkles!),
+//        chiseled pillowed mint-verdigris limestone floor & floating platforms with crisp top-ledge caustic filaments,
+//        and lush multi-species coral gardens firmly embedded on the brick ledge (zero floating props, zero shadow-box halos!).
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import type {Part} from './kit.js';
+import {toyUniforms} from './toy-uniforms.js';
+
+const BASE = import.meta.env.BASE_URL + 'assets3d/diorama/';
+const loader = new THREE.TextureLoader();
+const gltfLoader = new GLTFLoader();
+const texCache = new Map<string, THREE.Texture>();
+const glbCache = new Map<string, Part[]>();
+let loadPromise: Promise<void> | null = null;
+
+const FILES: [string, boolean, boolean][] = [
+ ['w1_bg_panorama.jpg', true, true],
+ ['w2_bg_panorama.jpg', true, true],
+ ['w1_brick_albedo.jpg', true, true],
+ ['w1_brick_normal.jpg', false, true],
+ ['w1_brick_rough.jpg', false, true],
+ ['w1_hard_albedo.jpg', true, false],
+ ['w1_hard_normal.jpg', false, false],
+ ['w1_hard_rough.jpg', false, false],
+ ['w1_grass_top_albedo.jpg', true, true],
+ ['w1_grass_top_normal.jpg', false, true],
+ ['w1_grass_top_rough.jpg', false, true],
+ ['w1_grass_surface_albedo.jpg', true, true],
+ ['w1_grass_surface_normal.jpg', false, true],
+ ['w1_grass_surface_rough.jpg', false, true],
+ ['w1_question_albedo.jpg', true, false],
+ ['w1_question_normal.jpg', false, false],
+ ['w1_question_rough.jpg', false, false],
+ ['w2_seastone_albedo.jpg', true, true],
+ ['w2_seastone_normal.jpg', false, true],
+ ['w2_seastone_rough.jpg', false, true],
+ ['prop_w1_tree.png', true, false],
+ ['prop_w1_bush.png', true, false],
+ ['prop_w1_tuft.png', true, false],
+ ['prop_w2_coral_pink.png', true, false],
+ ['prop_w2_kelp.png', true, false],
+ ['prop_w2_tubes_yellow.png', true, false],
+ ['prop_w2_coral_teal.png', true, false],
+ ['prop_w2_coral_brain.png', true, false],
+];
+
+const HERO_GLBS = [
+ 'diorama_question.glb',
+ 'diorama_grass_cap.glb',
+ 'diorama_coin_oval.glb',
+ 'w2_stone_brick_block.glb',
+ 'w2_coral_pillar_base.glb',
+ 'w2_coral_pillar_mid0.glb',
+ 'w2_coral_pillar_mid1.glb',
+ 'w2_coral_pillar_top.glb',
+];
+
+function loadTex(file: string, srgb: boolean, repeat: boolean): Promise<void> {
+ return new Promise(resolve => {
+  const t = loader.load(
+   BASE + file,
+   tex => {
+    tex.needsUpdate = true;
+    resolve();
+   },
+   undefined,
+   () => resolve(),
+  );
+  t.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+  t.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.anisotropy = 8;
+  t.userData.sharedTex = true;
+  texCache.set(file, t);
+ });
+}
+
+function loadHeroGlb(file: string): Promise<void> {
+ return new Promise(resolve => {
+  gltfLoader.load(
+   BASE + file,
+   gltf => {
+    const parts: Part[] = [];
+    gltf.scene.updateMatrixWorld(true);
+    gltf.scene.traverse(obj => {
+     const m = obj as THREE.Mesh;
+     if (!m.isMesh || !m.geometry) return;
+     m.geometry.userData.sharedKit = true;
+     const mats = Array.isArray(m.material) ? m.material : [m.material];
+     const mat = mats[0] as THREE.MeshStandardMaterial;
+     parts.push({ geometry: m.geometry, material: mat, matrix: m.matrixWorld.clone() });
+    });
+    glbCache.set(file, parts);
+    resolve();
+   },
+   undefined,
+   () => resolve(),
+  );
+ });
+}
+
+export function preloadDioramaPoc(): Promise<void> {
+ if (loadPromise) return loadPromise;
+ loadPromise = Promise.all([
+  ...FILES.map(([f, srgb, rep]) => loadTex(f, srgb, rep)),
+  ...HERO_GLBS.map(f => loadHeroGlb(f)),
+ ]).then(() => undefined);
+ return loadPromise;
+}
+
+export function getDioramaTex(file: string): THREE.Texture | undefined {
+ return texCache.get(file);
+}
+
+const INV_ACES_GLSL = `
+vec3 invACES(vec3 y){
+ y=clamp(y,vec3(0.0),vec3(1.0));
+ return pow(y,vec3(1.05))*1.05;
+}
+`;
+
+// Cached shared geometries
+let sharedStairBox: THREE.BufferGeometry | null = null;
+let sharedFloatingBrickBox: THREE.BufferGeometry | null = null;
+let sharedFloatingStoneBox: THREE.BufferGeometry | null = null;
+let sharedSeamlessFloorBox: THREE.BufferGeometry | null = null;
+let sharedGroundBrickBodyBox: THREE.BufferGeometry | null = null;
+let sharedPipeShadowGeo: THREE.BufferGeometry | null = null;
+let sharedStairShadowGeo: THREE.BufferGeometry | null = null;
+
+/** Gap-free pillowed staircase block (1.004 overlap removes all hairline black gaps between steps!). */
+function getStairBox() {
+ if (!sharedStairBox) {
+  sharedStairBox = new RoundedBoxGeometry(1.004, 1.004, 1.0, 3, 0.048);
+  sharedStairBox.userData.sharedKit = true;
+ }
+ return sharedStairBox;
+}
+
+/** Pillowed 1x1x1 floating brick block with 0.72x UV scale -> exact Photo 1 chunky 3-course clay bricks! */
+function getFloatingBrickBox() {
+ if (!sharedFloatingBrickBox) {
+  const g = new RoundedBoxGeometry(1.002, 1.002, 1.0, 4, 0.062);
+  const uv = g.attributes.uv;
+  for (let i = 0; i < uv.count; i++) {
+   // Offset cleanly so brick mortar never hugs the outer bevel edge as a dark outline!
+   uv.setXY(i, uv.getX(i) * 0.72 + 0.08, uv.getY(i) * 0.72 + 0.04);
+  }
+  uv.needsUpdate = true;
+  g.userData.sharedKit = true;
+  sharedFloatingBrickBox = g;
+ }
+ return sharedFloatingBrickBox;
+}
+
+/** Pillowed chiseled rounded-edge floating limestone block for World 2-2 platforms! */
+function getFloatingStoneBox() {
+ if (!sharedFloatingStoneBox) {
+  sharedFloatingStoneBox = new RoundedBoxGeometry(1.002, 1.002, 1.0, 4, 0.068);
+  sharedFloatingStoneBox.userData.sharedKit = true;
+ }
+ return sharedFloatingStoneBox;
+}
+
+function getSeamlessFloorBox() {
+ if (!sharedSeamlessFloorBox) {
+  sharedSeamlessFloorBox = new THREE.BoxGeometry(1.002, 1.002, 1.0);
+  sharedSeamlessFloorBox.userData.sharedKit = true;
+ }
+ return sharedSeamlessFloorBox;
+}
+
+/** Brick body strictly beneath the 3D overhanging grass cap (ends at y = +0.435 -> ZERO red-brown bleed through grass crease!). */
+function getGroundBrickBodyBox() {
+ if (!sharedGroundBrickBodyBox) {
+  sharedGroundBrickBodyBox = new THREE.BoxGeometry(1.002, 0.938, 1.0);
+  sharedGroundBrickBodyBox.translate(0, -0.032, 0);
+  sharedGroundBrickBodyBox.userData.sharedKit = true;
+ }
+ return sharedGroundBrickBodyBox;
+}
+
+/**
+ * Inject continuous World-Space Triplanar UV mapping (ZERO 1-tile grid seams!),
+ * warm per-brick organic clay/stone variation, and matte top-face anti-glare!
+ */
+function applyWorldSpaceMasonry(mat: THREE.MeshStandardMaterial, uvScale = 0.62, topDim = 0.74, tag = 'ws-brick') {
+ const prev = mat.onBeforeCompile;
+ mat.onBeforeCompile = (sh, r) => {
+  prev?.(sh, r);
+  sh.vertexShader = sh.vertexShader
+   .replace('#include <common>', '#include <common>\nvarying vec3 vWsPos;\nvarying vec3 vWsNor;')
+   .replace(
+    '#include <uv_vertex>',
+    `#include <uv_vertex>
+    {
+     vec4 mw4 = vec4(position, 1.0);
+     #ifdef USE_INSTANCING
+     mw4 = instanceMatrix * mw4;
+     #endif
+     vec3 mwP = (modelMatrix * mw4).xyz;
+     vWsPos = mwP;
+     vWsNor = normal;
+     vec3 an = abs(normal);
+     vec2 wsUv = an.y > 0.5 ? mwP.xz : (an.x > 0.5 ? mwP.zy : mwP.xy);
+     wsUv *= ${uvScale.toFixed(3)};
+     #ifdef USE_MAP
+     vMapUv = wsUv;
+     #endif
+     #ifdef USE_NORMALMAP
+     vNormalMapUv = wsUv;
+     #endif
+     #ifdef USE_ROUGHNESSMAP
+     vRoughnessMapUv = wsUv;
+     #endif
+    }`,
+   );
+  sh.fragmentShader = sh.fragmentShader
+   .replace(
+    '#include <common>',
+    `#include <common>
+    varying vec3 vWsPos;
+    varying vec3 vWsNor;
+    float wsHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}`,
+   )
+   .replace(
+    '#include <color_fragment>',
+    `#include <color_fragment>
+    // Handcrafted per-brick warm/cool clay & limestone tonal variation (Photo 1 & Photo 2!)
+    float bRow = floor(vWsPos.y * ${(uvScale * 4.0).toFixed(2)});
+    float bCol = floor(vWsPos.x * ${(uvScale * 3.0).toFixed(2)} + mod(bRow, 2.0) * 0.5);
+    float bVar = wsHash(vec2(bCol, bRow));
+    diffuseColor.rgb *= mix(vec3(0.90, 0.92, 0.94), vec3(1.09, 1.04, 0.97), bVar);
+    // Prevent flat upward horizontal faces from glaring pale white under overhead sun
+    float topM = smoothstep(0.45, 0.85, vWsNor.y);
+    diffuseColor.rgb *= mix(1.0, ${topDim.toFixed(3)}, topM);`,
+   );
+ };
+ const prevKey = mat.customProgramCacheKey?.bind(mat);
+ mat.customProgramCacheKey = () => (prevKey ? prevKey() + '|' : '') + tag;
+ mat.needsUpdate = true;
+}
+
+/** Matte top-face anti-glare + subtle warm per-block variation + bottom-edge grounded AO on floating bricks & stairs! */
+function applyBlockPolishShader(mat: THREE.MeshStandardMaterial, topDim = 0.72, tag = 'blk-polish') {
+ const prev = mat.onBeforeCompile;
+ mat.onBeforeCompile = (sh, r) => {
+  prev?.(sh, r);
+  sh.vertexShader = sh.vertexShader
+   .replace('#include <common>', '#include <common>\nvarying vec3 vLocP;\nvarying vec3 vLocN;\nvarying vec3 vInstW;')
+   .replace(
+    '#include <begin_vertex>',
+    `#include <begin_vertex>
+    vLocP=position;vLocN=normal;
+    vec4 iw=vec4(0.0,0.0,0.0,1.0);
+    #ifdef USE_INSTANCING
+    iw=instanceMatrix*iw;
+    #endif
+    vInstW=(modelMatrix*iw).xyz;`,
+   );
+  sh.fragmentShader = sh.fragmentShader
+   .replace(
+    '#include <common>',
+    `#include <common>
+    varying vec3 vLocP;varying vec3 vLocN;varying vec3 vInstW;
+    float blkHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}`,
+   )
+   .replace(
+    '#include <color_fragment>',
+    `#include <color_fragment>
+    float topMask = smoothstep(0.45, 0.85, vLocN.y);
+    diffuseColor.rgb *= mix(1.0, ${topDim.toFixed(3)}, topMask);
+    // Subtle per-block handcrafted clay variation so staircases never look copy-pasted
+    float bv = blkHash(floor(vInstW.xy + 0.5));
+    diffuseColor.rgb *= mix(0.93, 1.05, bv);
+    // Subtle Pixar grounded inter-block crevice AO along bottom rim
+    float botAo = mix(0.84, 1.0, smoothstep(-0.50, -0.20, vLocP.y));
+    diffuseColor.rgb *= botAo;`,
+   );
+ };
+ const prevKey = mat.customProgramCacheKey?.bind(mat);
+ mat.customProgramCacheKey = () => (prevKey ? prevKey() + '|' : '') + tag;
+ mat.needsUpdate = true;
+}
+
+/** Iconic Photo 2 0.78:1 Tall-Oval 3D Domed 24k Gold Coin + 3 Razor-Crisp 4-Point Diamond Star Sparkle Glints! */
+let cachedGoldCoinParts: Part[] | null = null;
+function getGleamingGoldCoinParts(): Part[] | undefined {
+ if (cachedGoldCoinParts) return cachedGoldCoinParts;
+ const raw = glbCache.get('diorama_coin_oval.glb');
+ if (!raw?.length) return undefined;
+
+ const coinParts: Part[] = raw.map(p => {
+  const m = (p.material as THREE.MeshStandardMaterial).clone();
+  if (m.name === 'M_DioramaGoldBar') {
+   m.color.setHex(0xd4840c);
+   m.metalness = 0.88;
+   m.roughness = 0.22;
+   m.envMapIntensity = 1.65;
+   m.emissive.setHex(0x884c04);
+   m.emissiveIntensity = 0.16;
+  } else {
+   m.color.setHex(0xffd230);
+   m.metalness = 0.90;
+   m.roughness = 0.14;
+   m.envMapIntensity = 2.0;
+   m.emissive.setHex(0xffb410);
+   m.emissiveIntensity = 0.22;
+   // Inject Pixar studio dual-softbox 24k gold metallic gradient & sweeping specular band across the domed oval face!
+   m.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader
+     .replace('#include <common>', '#include <common>\nvarying vec3 vCoinN;\nvarying vec3 vCoinV;\nvarying vec3 vCoinL;')
+     .replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      vCoinL = position;
+      vec4 cw = vec4(transformed, 1.0);
+      #ifdef USE_INSTANCING
+      cw = instanceMatrix * cw;
+      #endif
+      vCoinN = normalize(normalMatrix * normal);
+      vCoinV = normalize(-(viewMatrix * modelMatrix * cw).xyz);`,
+     );
+    sh.fragmentShader = sh.fragmentShader
+     .replace('#include <common>', '#include <common>\nvarying vec3 vCoinN;\nvarying vec3 vCoinV;\nvarying vec3 vCoinL;')
+     .replace(
+      '#include <dithering_fragment>',
+      `{
+       vec3 n = normalize(vCoinN);
+       vec3 v = normalize(vCoinV);
+       // Primary upper-left studio softbox highlight + lower-right warm gold bounce (Photo 2!)
+       vec3 l1 = normalize(vec3(-0.48, 0.72, 0.72));
+       vec3 l2 = normalize(vec3(0.55, -0.55, 0.60));
+       float spec1 = pow(max(0.0, dot(n, normalize(l1 + v))), 14.0);
+       float spec2 = pow(max(0.0, dot(n, normalize(l2 + v))), 10.0);
+       // Anisotropic diagonal brushed-gold sheen band sweeping across the domed coin face
+       float diag = exp(-pow((vCoinL.x * 1.4 - vCoinL.y * 0.95 + 0.12) * 3.8, 2.0));
+       float rim = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 1.8);
+       gl_FragColor.rgb *= mix(vec3(0.82, 0.64, 0.26), vec3(1.18, 1.08, 0.78), clamp(n.y * 0.5 + 0.55 - n.x * 0.25, 0.0, 1.0));
+       gl_FragColor.rgb += vec3(1.0, 0.95, 0.62) * (spec1 * 1.35 + diag * 0.34) + vec3(1.0, 0.76, 0.20) * (spec2 * 0.48 + rim * 0.55);
+      }
+      #include <dithering_fragment>`,
+     );
+   };
+   m.customProgramCacheKey = () => 'diorama-oval-24k-v4';
+  }
+  return { geometry: p.geometry, material: m, matrix: p.matrix };
+ });
+
+ // 3 Razor-crisp 4-point diamond star sparkle glints twinkling around each coin (matches Photo 2!)
+ const spGeo = new THREE.PlaneGeometry(0.28, 0.28);
+ spGeo.userData.sharedKit = true;
+ const spMat = new THREE.ShaderMaterial({
+  uniforms: { uToyTime: toyUniforms.uToyTime },
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  side: THREE.DoubleSide,
+  vertexShader: `
+   uniform float uToyTime;
+   varying vec2 vUv;
+   varying float vPulse;
+   void main(){
+    vUv = uv;
+    vec4 wp0 = vec4(0.0, 0.0, 0.0, 1.0);
+    #ifdef USE_INSTANCING
+    wp0 = instanceMatrix * wp0;
+    #endif
+    vec3 w = (modelMatrix * wp0).xyz;
+    vPulse = 0.68 + 0.32 * sin(uToyTime * 3.6 + w.x * 3.1 + w.y * 2.3);
+    vec3 p = position * (0.80 + 0.32 * vPulse);
+    vec4 mv = modelViewMatrix * wp0;
+    mv.xy += p.xy;
+    gl_Position = projectionMatrix * mv;
+   }`,
+  fragmentShader: `
+   varying vec2 vUv;
+   varying float vPulse;
+   void main(){
+    vec2 d = abs(vUv - 0.5) * 2.0;
+    // Crisp razor-pointed 4-arm diamond star (zero fuzzy smudge!)
+    float armX = pow(max(0.0, 1.0 - d.x), 1.6) * exp(-d.y * 18.0);
+    float armY = pow(max(0.0, 1.0 - d.y), 1.6) * exp(-d.x * 18.0);
+    float core = exp(-dot(d, d) * 28.0);
+    float a = clamp((armX + armY + core * 0.95) * vPulse, 0.0, 1.0);
+    if (a < 0.03) discard;
+    gl_FragColor = vec4(vec3(1.0, 0.98, 0.84) * 1.45, a);
+   }`,
+ });
+
+ coinParts.push(
+  { geometry: spGeo, material: spMat, matrix: new THREE.Matrix4().makeTranslation(0.32, 0.42, 0.20) },
+  { geometry: spGeo, material: spMat, matrix: new THREE.Matrix4().makeScale(0.75, 0.75, 1).setPosition(-0.34, 0.26, 0.20) },
+  { geometry: spGeo, material: spMat, matrix: new THREE.Matrix4().makeScale(0.68, 0.68, 1).setPosition(0.30, -0.34, 0.20) },
+ );
+ cachedGoldCoinParts = coinParts;
+ return cachedGoldCoinParts;
+}
+
+/** Borderless gleaming brushed satin-gold 3D '?' block with studio softbox sheen & thick beveled ceramic '?'! */
+function getDioramaQuestionParts(): Part[] | undefined {
+ const raw = glbCache.get('diorama_question.glb');
+ if (!raw?.length) return undefined;
+ return raw.map(p => {
+  const m = (p.material as THREE.MeshStandardMaterial).clone();
+  if (m.name === 'M_DioQGold') {
+   m.color.setHex(0xffc62c);
+   m.metalness = 0.78;
+   m.roughness = 0.22;
+   m.envMapIntensity = 1.45;
+   m.emissive.setHex(0xffa410);
+   m.emissiveIntensity = 0.14;
+   // Inject warm top-left Pixar studio softbox satin-gold gradient (Photo 1 gleaming metallic '?' block!)
+   m.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader
+     .replace('#include <common>', '#include <common>\nvarying vec3 vQLoc;\nvarying vec3 vQNor;')
+     .replace('#include <begin_vertex>', '#include <begin_vertex>\nvQLoc=position;vQNor=normal;');
+    sh.fragmentShader = sh.fragmentShader
+     .replace('#include <common>', '#include <common>\nvarying vec3 vQLoc;\nvarying vec3 vQNor;')
+     .replace(
+      '#include <dithering_fragment>',
+      `{
+       // Warm diagonal brushed satin-gold sheen from upper-left sunlight -> lower-right warm amber
+       float sheen = clamp(0.55 + (-vQLoc.x * 0.45 + vQLoc.y * 0.55), 0.0, 1.0);
+       float tlBloom = exp(-dot(vQLoc.xy - vec2(-0.28, 0.28), vQLoc.xy - vec2(-0.28, 0.28)) * 4.5);
+       float topDim = mix(1.0, 0.84, smoothstep(0.45, 0.85, vQNor.y));
+       gl_FragColor.rgb *= mix(vec3(0.86, 0.74, 0.56), vec3(1.16, 1.12, 0.96), sheen) * topDim;
+       gl_FragColor.rgb += vec3(1.0, 0.90, 0.48) * tlBloom * 0.26;
+      }
+      #include <dithering_fragment>`,
+     );
+   };
+   m.customProgramCacheKey = () => 'dio-satin-gold-q-v4';
+  } else if (m.name === 'M_DioQWhite') {
+   m.color.setHex(0xffffff);
+   m.roughness = 0.12;
+   m.metalness = 0.02;
+   m.emissive.setHex(0xfffaf0);
+   m.emissiveIntensity = 0.16;
+  } else if (m.name === 'M_DioQRivet') {
+   m.color.setHex(0xe89814);
+   m.metalness = 0.84;
+   m.roughness = 0.20;
+   m.envMapIntensity = 1.3;
+  } else if (m.name === 'M_DioQShadow' || m.name === 'M_DioQRing') {
+   m.color.setHex(0x884808);
+   m.roughness = 0.58;
+   m.metalness = 0.45;
+  }
+  return { geometry: p.geometry, material: m, matrix: p.matrix };
+ });
+}
+
+/** Build our 100% SEAMLESS sculpted Blender 3D scalloped grass carpet cap (zero 1-tile vertical seams!) + chunky brick floor! */
+function getDioramaGrassTopParts(): Part[] | undefined {
+ const capRaw = glbCache.get('diorama_grass_cap.glb');
+ const bAlb = getDioramaTex('w1_brick_albedo.jpg');
+ const bNor = getDioramaTex('w1_brick_normal.jpg');
+ const bRgh = getDioramaTex('w1_brick_rough.jpg');
+ const gAlb = getDioramaTex('w1_grass_surface_albedo.jpg');
+ const gNor = getDioramaTex('w1_grass_surface_normal.jpg');
+ const gRgh = getDioramaTex('w1_grass_surface_rough.jpg');
+ if (!capRaw?.length || !bAlb) return undefined;
+
+ const brickMat = new THREE.MeshStandardMaterial({
+  name: 'M_DioramaW1BrickFloor',
+  map: bAlb,
+  normalMap: bNor,
+  normalScale: new THREE.Vector2(1.75, 1.75),
+  roughnessMap: bRgh,
+  roughness: 0.96,
+  metalness: 0.0,
+  envMapIntensity: 0.36,
+ });
+ applyWorldSpaceMasonry(brickMat, 0.62, 0.78, 'ws-w1-brick-v4');
+
+ const parts: Part[] = [{ geometry: getGroundBrickBodyBox(), material: brickMat, matrix: new THREE.Matrix4() }];
+ for (const p of capRaw) {
+  const m = (p.material as THREE.MeshStandardMaterial).clone();
+  if (m.name === 'M_DioramaGrassShadow') {
+   // Soft deep Photo 1 warm-umber drop shadow fading smoothly down 0.14 tiles over the top brick course!
+   const shMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: 'varying float vY;void main(){vY=position.y;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+    fragmentShader: `
+     varying float vY;
+     void main(){
+      // vY ranges roughly 0.14 (bottom tip of shadow) to 0.36 (right under hanging grass teeth)
+      float a = smoothstep(0.11, 0.34, vY) * 0.72;
+      gl_FragColor = vec4(0.06, 0.02, 0.008, a);
+     }`,
+   });
+   parts.push({ geometry: p.geometry, material: shMat, matrix: p.matrix });
+   continue;
+  } else {
+   // REAL photorealistic Pixar fuzzy velvety grass blade albedo + normal + roughness mapped seamlessly in world-space!
+   m.color.setHex(0xffffff);
+   m.vertexColors = true;
+   m.map = gAlb ?? null;
+   m.normalMap = gNor ?? null;
+   m.normalScale = new THREE.Vector2(1.85, 1.85);
+   m.roughnessMap = gRgh ?? null;
+   m.roughness = 0.94;
+   m.metalness = 0.0;
+   m.envMapIntensity = 0.22;
+   // World-space continuous velvety grass UVs + organic non-repeating world-X tooth wave (ZERO 1-tile seams!)
+   m.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader
+     .replace('#include <common>', '#include <common>\nvarying vec3 vGrW;')
+     .replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      vec4 gw4 = vec4(transformed, 1.0);
+      #ifdef USE_INSTANCING
+      gw4 = instanceMatrix * gw4;
+      #endif
+      vec3 gw = (modelMatrix * gw4).xyz;
+      if (position.y < 0.39 && position.z > 0.45) {
+       transformed.y -= (0.5 + 0.5 * sin(gw.x * 2.15 + sin(gw.x * 4.7) * 0.6)) * 0.045;
+      }
+      vGrW = gw;`,
+     )
+     .replace(
+      '#include <uv_vertex>',
+      `#include <uv_vertex>
+      {
+       vec4 g4 = vec4(position, 1.0);
+       #ifdef USE_INSTANCING
+       g4 = instanceMatrix * g4;
+       #endif
+       vec3 gp = (modelMatrix * g4).xyz;
+       vec2 guv = vec2(gp.x * 0.62, (gp.z + gp.y * 0.72) * 0.62);
+       #ifdef USE_MAP
+       vMapUv = guv;
+       #endif
+       #ifdef USE_NORMALMAP
+       vNormalMapUv = guv;
+       #endif
+       #ifdef USE_ROUGHNESSMAP
+       vRoughnessMapUv = guv;
+       #endif
+      }`,
+     );
+    sh.fragmentShader = sh.fragmentShader
+     .replace(
+      '#include <common>',
+      `#include <common>
+      varying vec3 vGrW;
+      float grH(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+      float grN(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f);return mix(mix(grH(i),grH(i+vec2(1,0)),u.x),mix(grH(i+vec2(0,1)),grH(i+vec2(1,1)),u.x),u.y);}`,
+     )
+     .replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      // Lift multiplied grass-albedo * vcol cleanly to match Photo 1's lush velvety hills right behind it!
+      float blade = grN(vGrW.xz * 18.0) * 0.55 + grN(vGrW.xz * 42.0) * 0.45;
+      diffuseColor.rgb *= vec3(1.65, 1.80, 1.35) * mix(0.84, 1.16, blade);`,
+     )
+     .replace(
+      '#include <dithering_fragment>',
+      `{
+       float fres = pow(1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0), 2.8);
+       gl_FragColor.rgb += vec3(0.18, 0.34, 0.06) * fres * 0.16;
+      }
+      #include <dithering_fragment>`,
+     );
+   };
+   m.customProgramCacheKey = () => 'dio-grass-velvet-v6';
+  }
+  parts.push({ geometry: p.geometry, material: m, matrix: p.matrix });
+ }
+ return parts;
+}
+
+/** Build one of 4 coral-encrusted Pixar reef-rock obstacle pillar modules with porous limestone normal relief! */
+function getDioramaCoralPillarParts(variant: string): Part[] | undefined {
+ const fname =
+  variant === 'deco_coral_top'
+   ? 'w2_coral_pillar_top.glb'
+   : variant === 'deco_coral_base'
+     ? 'w2_coral_pillar_base.glb'
+     : variant === 'deco_coral_mid1'
+       ? 'w2_coral_pillar_mid1.glb'
+       : 'w2_coral_pillar_mid0.glb';
+ const raw = glbCache.get(fname);
+ const nor = getDioramaTex('w2_seastone_normal.jpg');
+ const rgh = getDioramaTex('w2_seastone_rough.jpg');
+ if (!raw?.length) return undefined;
+ return raw.map(p => {
+  const m = (p.material as THREE.MeshStandardMaterial).clone();
+  m.color.setHex(0xffffff);
+  m.vertexColors = true;
+  m.normalMap = nor ?? null;
+  m.normalScale = new THREE.Vector2(1.15, 1.15);
+  m.roughnessMap = rgh ?? null;
+  m.roughness = 0.78;
+  m.metalness = 0.0;
+  m.envMapIntensity = 0.56;
+  m.emissive.setHex(0x10343e);
+  m.emissiveIntensity = 0.12;
+  // Porous ocean-rock micro-grain + soft cyan-teal underwater rim sheen matching Photo 2's reef cliffs!
+  m.onBeforeCompile = sh => {
+   sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vRfW;')
+    .replace(
+     '#include <begin_vertex>',
+     `#include <begin_vertex>
+     vec4 rw4 = vec4(transformed, 1.0);
+     #ifdef USE_INSTANCING
+     rw4 = instanceMatrix * rw4;
+     #endif
+     vRfW = (modelMatrix * rw4).xyz;`,
+    );
+   sh.fragmentShader = sh.fragmentShader
+    .replace(
+     '#include <common>',
+     `#include <common>
+     varying vec3 vRfW;
+     float rfH(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+     float rfN(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f);return mix(mix(rfH(i),rfH(i+vec2(1,0)),u.x),mix(rfH(i+vec2(0,1)),rfH(i+vec2(1,1)),u.x),u.y);}`,
+    )
+    .replace(
+     '#include <color_fragment>',
+     `#include <color_fragment>
+     float pore = rfN(vRfW.xy * 11.0 + vRfW.z * 7.0) * 0.6 + rfN(vRfW.xy * 26.0) * 0.4;
+     diffuseColor.rgb *= mix(0.86, 1.12, pore);`,
+    )
+    .replace(
+     '#include <dithering_fragment>',
+     `{
+      float rim = pow(1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0), 2.4);
+      gl_FragColor.rgb += vec3(0.24, 0.72, 0.78) * rim * 0.24;
+     }
+     #include <dithering_fragment>`,
+    );
+  };
+  m.customProgramCacheKey = () => 'dio-reef-pillar-v6';
+  return { geometry: p.geometry, material: m, matrix: p.matrix };
+ });
+}
+
+/** Build our real 3D chiseled pillowy mint-verdigris limestone block with world-space stone variety & mortar moss (Photo 2!) */
+function getDioramaW2StoneParts(): Part[] | undefined {
+ const raw = glbCache.get('w2_stone_brick_block.glb');
+ const nor = getDioramaTex('w2_seastone_normal.jpg');
+ const rgh = getDioramaTex('w2_seastone_rough.jpg');
+ if (!raw?.length) return undefined;
+ return raw.map(p => {
+  const m = (p.material as THREE.MeshStandardMaterial).clone();
+  m.name = 'M_DioramaW2Stone3D';
+  m.color.setHex(0xffffff);
+  m.vertexColors = true;
+  m.normalMap = nor ?? null;
+  m.normalScale = new THREE.Vector2(0.75, 0.75);
+  m.roughnessMap = rgh ?? null;
+  m.roughness = 0.86;
+  m.metalness = 0.0;
+  m.envMapIntensity = 0.48;
+  // Break ALL 1-tile repetition via world-space brick pigment variation + subtle emerald sea-moss in deep mortar cracks!
+  m.onBeforeCompile = sh => {
+   sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vStW;\nvarying vec3 vStN;')
+    .replace(
+     '#include <uv_vertex>',
+     `#include <uv_vertex>
+     {
+      vec4 sw4 = vec4(position, 1.0);
+      #ifdef USE_INSTANCING
+      sw4 = instanceMatrix * sw4;
+      #endif
+      vec3 swp = (modelMatrix * sw4).xyz;
+      vStW = swp;
+      vStN = normal;
+      vec3 an = abs(normal);
+      vec2 suv = (an.y > 0.5 ? swp.xz : (an.x > 0.5 ? swp.zy : swp.xy)) * 0.65;
+      #ifdef USE_NORMALMAP
+      vNormalMapUv = suv;
+      #endif
+      #ifdef USE_ROUGHNESSMAP
+      vRoughnessMapUv = suv;
+      #endif
+     }`,
+    );
+   sh.fragmentShader = sh.fragmentShader
+    .replace(
+     '#include <common>',
+     `#include <common>
+     varying vec3 vStW;varying vec3 vStN;
+     float stH(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+     float stN(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f);return mix(mix(stH(i),stH(i+vec2(1,0)),u.x),mix(stH(i+vec2(0,1)),stH(i+vec2(1,1)),u.x),u.y);}`,
+    )
+    .replace(
+     '#include <color_fragment>',
+     `#include <color_fragment>
+     // Per-brick world-space weathered limestone hue variation so adjacent tiles NEVER repeat identically!
+     float rowI = floor(vStW.y * 3.0);
+     float colI = floor(vStW.x * 2.0 + mod(rowI, 2.0) * 0.5);
+     float hv = stH(vec2(colI, rowI));
+     float grain = stN(vStW.xy * 7.5 + vStW.z * 5.0);
+     diffuseColor.rgb *= mix(vec3(0.86, 0.90, 0.92), vec3(1.14, 1.08, 1.00), hv) * mix(0.92, 1.08, grain);
+     // Subtle emerald sea-moss specks nestled sparingly inside deep mortar crevices (Photo 2!)
+     float lumS = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+     float mossP = smoothstep(0.68, 0.86, stN(vStW.xy * 3.8 + vec2(4.2, 1.7))) * smoothstep(0.20, 0.08, lumS);
+     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.14, 0.42, 0.16), mossP * 0.65);`,
+    );
+  };
+  m.customProgramCacheKey = () => 'dio-w2-stone3d-v6';
+  return { geometry: p.geometry, material: m, matrix: p.matrix };
+ });
+}
+
+/** Instanced-safe soft elliptical directional ground shadow material (immune to texture dimming & works inside Pool!). */
+function makeInstancedGroundShadowMat(r: number, g: number, b: number, maxAlpha: number): THREE.ShaderMaterial {
+ return new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  vertexShader: `
+   varying vec2 vUv;
+   void main(){
+    vUv = uv;
+    vec4 wp = vec4(position, 1.0);
+    #ifdef USE_INSTANCING
+    wp = instanceMatrix * wp;
+    #endif
+    gl_Position = projectionMatrix * modelViewMatrix * wp;
+   }`,
+  fragmentShader: `
+   varying vec2 vUv;
+   void main(){
+    vec2 d = (vUv - 0.5) * 2.0;
+    float r2 = dot(d, d);
+    if (r2 > 1.0) discard;
+    float a = pow(1.0 - r2, 1.45) * ${maxAlpha.toFixed(3)};
+    gl_FragColor = vec4(${r.toFixed(3)}, ${g.toFixed(3)}, ${b.toFixed(3)}, a);
+   }`,
+ });
+}
+
+/** Grounded directional pipe shadow sweeping cleanly RIGHT on top of the grass + instanced grass-tuft collars! */
+export function getDioramaPipeShadowParts(): Part[] {
+ if (!sharedPipeShadowGeo) {
+  sharedPipeShadowGeo = new THREE.PlaneGeometry(2.45, 0.92);
+  sharedPipeShadowGeo.rotateX(-Math.PI / 2);
+  sharedPipeShadowGeo.userData.sharedKit = true;
+ }
+ const shMat = makeInstancedGroundShadowMat(0.03, 0.09, 0.02, 0.68);
+ const tuftTex = getDioramaTex('prop_w1_tuft.png');
+ const tuftGeo = new THREE.PlaneGeometry(0.44, 0.32);
+ tuftGeo.translate(0, 0.14, 0);
+ tuftGeo.userData.sharedKit = true;
+ const tuftMat = new THREE.ShaderMaterial({
+  uniforms: { uMap: { value: tuftTex ?? null } },
+  transparent: true,
+  depthWrite: true,
+  side: THREE.DoubleSide,
+  vertexShader: `
+   varying vec2 vUv;
+   void main(){
+    vUv = uv;
+    vec4 wp = vec4(position, 1.0);
+    #ifdef USE_INSTANCING
+    wp = instanceMatrix * wp;
+    #endif
+    gl_Position = projectionMatrix * modelViewMatrix * wp;
+   }`,
+  fragmentShader: `
+   uniform sampler2D uMap;
+   varying vec2 vUv;
+   ${INV_ACES_GLSL}
+   void main(){
+    vec4 s=texture2D(uMap,vUv);
+    if(s.a<0.42)discard;
+    gl_FragColor=vec4(invACES(s.rgb)*vec3(0.88,0.92,0.84),s.a);
+   }`,
+ });
+ return [
+  // Directional shadow sweeping right (+0.95) across the grass strip, seated cleanly above the grass cap top (y = 2.055)!
+  { geometry: sharedPipeShadowGeo, material: shMat, matrix: new THREE.Matrix4().makeTranslation(0.95, 0.055, -0.04) },
+  { geometry: tuftGeo, material: tuftMat, matrix: new THREE.Matrix4().makeTranslation(-0.86, 0.02, 0.22) },
+  { geometry: tuftGeo, material: tuftMat, matrix: new THREE.Matrix4().makeScale(-0.9, 0.9, 1).setPosition(0.88, 0.02, 0.18) },
+ ];
+}
+
+/** Grounded directional contact shadow for W1 staircases sweeping cleanly RIGHT & along the front base on the grass! */
+export function getDioramaStairShadowParts(): Part[] {
+ if (!sharedStairShadowGeo) {
+  sharedStairShadowGeo = new THREE.PlaneGeometry(1.75, 0.92);
+  sharedStairShadowGeo.rotateX(-Math.PI / 2);
+  sharedStairShadowGeo.userData.sharedKit = true;
+ }
+ const shMat = makeInstancedGroundShadowMat(0.03, 0.09, 0.02, 0.64);
+ return [{ geometry: sharedStairShadowGeo, material: shMat, matrix: new THREE.Matrix4().makeTranslation(0.68, 0.055, -0.02) }];
+}
+
+/** Tight dark-teal elliptical contact shadow for W2 coral pillars seated solidly on top of limestone blocks! */
+let sharedReefShadowGeo: THREE.BufferGeometry | null = null;
+function getDioramaReefShadowParts(): Part[] {
+ if (!sharedReefShadowGeo) {
+  sharedReefShadowGeo = new THREE.PlaneGeometry(1.18, 0.68);
+  sharedReefShadowGeo.rotateX(-Math.PI / 2);
+  sharedReefShadowGeo.userData.sharedKit = true;
+ }
+ const shMat = makeInstancedGroundShadowMat(0.02, 0.10, 0.12, 0.72);
+ return [{ geometry: sharedReefShadowGeo, material: shMat, matrix: new THREE.Matrix4().makeTranslation(0.10, 0.024, -0.10) }];
+}
+
+/**
+ * Build real 3D sculpted playable block Parts for World 1 Overworld (day) & World 2 Underwater POC.
+ */
+export function dioramaBlockParts(
+ name: string,
+ visualTheme: string,
+): Part[] | undefined {
+ const isW1 = visualTheme === 'ground';
+ const isW2 = visualTheme === 'water';
+ if (!isW1 && !isW2) return undefined;
+
+ const I = new THREE.Matrix4();
+
+ if (name === 'block_question') {
+  return getDioramaQuestionParts();
+ }
+
+ if (name === 'coin_tile' && isW2) {
+  return getGleamingGoldCoinParts();
+ }
+
+ if (isW1 && name === 'pipe_shadow') {
+  return getDioramaPipeShadowParts();
+ }
+
+ if (isW1 && name === 'stair_shadow') {
+  return getDioramaStairShadowParts();
+ }
+
+ if (isW2 && name === 'reef_shadow') {
+  return getDioramaReefShadowParts();
+ }
+
+ // W1 Ground Floor Brick (continuous world-space chunky clay masonry, ZERO 1-tile vertical grid seams!)
+ if (isW1 && name === 'block_ground') {
+  const alb = getDioramaTex('w1_brick_albedo.jpg');
+  const nor = getDioramaTex('w1_brick_normal.jpg');
+  const rgh = getDioramaTex('w1_brick_rough.jpg');
+  if (!alb) return undefined;
+  const mat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaW1BrickFloor',
+   map: alb,
+   normalMap: nor,
+   normalScale: new THREE.Vector2(1.75, 1.75),
+   roughnessMap: rgh,
+   roughness: 0.96,
+   metalness: 0.0,
+   envMapIntensity: 0.36,
+  });
+  applyWorldSpaceMasonry(mat, 0.62, 0.78, 'ws-w1-brick-v4');
+  return [{ geometry: getSeamlessFloorBox(), material: mat, matrix: I }];
+ }
+
+ // W1 Floating Bricks (pillowed chunky 3-course clay blocks matching Photo 1, matte anti-glare top!)
+ if (isW1 && (name === 'block_brick' || name === 'block_wall')) {
+  const alb = getDioramaTex('w1_brick_albedo.jpg');
+  const nor = getDioramaTex('w1_brick_normal.jpg');
+  const rgh = getDioramaTex('w1_brick_rough.jpg');
+  if (!alb) return undefined;
+  const mat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaW1BrickFloat',
+   map: alb,
+   normalMap: nor,
+   normalScale: new THREE.Vector2(1.65, 1.65),
+   roughnessMap: rgh,
+   roughness: 0.96,
+   metalness: 0.0,
+   envMapIntensity: 0.32,
+  });
+  applyBlockPolishShader(mat, 0.70, 'w1-float-brick-v4');
+  return [{ geometry: getFloatingBrickBox(), material: mat, matrix: I }];
+ }
+
+ // W1 Carved Terracotta Staircase Blocks (gap-free pillowed clay bevel + per-block variation + inter-step AO!)
+ if (isW1 && name === 'block_hard') {
+  const alb = getDioramaTex('w1_hard_albedo.jpg');
+  const nor = getDioramaTex('w1_hard_normal.jpg');
+  const rgh = getDioramaTex('w1_hard_rough.jpg');
+  if (!alb) return undefined;
+  const mat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaW1Hard',
+   map: alb,
+   normalMap: nor,
+   normalScale: new THREE.Vector2(1.35, 1.35),
+   roughnessMap: rgh,
+   roughness: 0.96,
+   metalness: 0.0,
+   envMapIntensity: 0.32,
+  });
+  applyBlockPolishShader(mat, 0.72, 'w1-hard-stair-v4');
+  return [{ geometry: getStairBox(), material: mat, matrix: I }];
+ }
+
+ // W1 Ground Top: Seamless clay brick body + 100% SEAMLESS sculpted 3D scalloped grass carpet cap!
+ if (isW1 && name === 'block_ground_top') {
+  return getDioramaGrassTopParts();
+ }
+
+ // W2 Clean Non-Repeating Sculpted Pixar Reef-Rock Pillars (base / mid0 / mid1 / top!)
+ if (isW2 && name.startsWith('deco_coral')) {
+  return getDioramaCoralPillarParts(name);
+ }
+
+ // W2 Real 3D Chiseled Pillowy Mint-Verdigris Limestone Masonry (both floor & floating platforms!)
+ if (isW2 && (name === 'block_seabed_float' || name === 'block_seabed_water' || name === 'block_seabed' || name === 'block_ground' || name === 'block_ground_water' || name === 'block_brick' || name === 'block_wall')) {
+  return getDioramaW2StoneParts();
+ }
+
+ return undefined;
+}
+
+/** Create an animated, color-accurate Pixar diorama sprite card with baked base grounding AO (zero floating shadow quads!). */
+export function makeDioramaPropMesh(
+ file: string,
+ width: number,
+ height: number,
+ swayAmp = 0.04,
+ swaySpeed = 1.6,
+ underwater = false,
+ flipX = false,
+ tintHex = 0xffffff,
+): THREE.Mesh {
+ const tex = getDioramaTex(file);
+ const geo = new THREE.PlaneGeometry(width, height, 2, 6);
+ geo.translate(0, height * 0.5, 0);
+ if (flipX) {
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setX(i, 1.0 - uv.getX(i));
+  uv.needsUpdate = true;
+ }
+ const tint = new THREE.Color(tintHex);
+ const mat = new THREE.ShaderMaterial({
+  uniforms: {
+   uMap: { value: tex ?? null },
+   uToyTime: toyUniforms.uToyTime,
+   uSwayAmp: { value: swayAmp },
+   uSwaySpeed: { value: swaySpeed },
+   uWater: { value: underwater ? 1.0 : 0.0 },
+   uTint: { value: tint },
+  },
+  transparent: true,
+  depthWrite: true,
+  side: THREE.DoubleSide,
+  vertexShader: `
+   uniform float uToyTime,uSwayAmp,uSwaySpeed;
+   varying vec2 vUv;
+   varying vec3 vW;
+   void main(){
+    vUv=uv;
+    vec3 p=position;
+    vec4 wp0=modelMatrix*vec4(0.0,0.0,0.0,1.0);
+    float h=clamp(uv.y,0.0,1.0);
+    float sway=sin(uToyTime*uSwaySpeed+wp0.x*0.55+wp0.z*0.35+h*1.8)*uSwayAmp*(h*h);
+    p.x+=sway;
+    vec4 wp=modelMatrix*vec4(p,1.0);
+    vW=wp.xyz;
+    gl_Position=projectionMatrix*viewMatrix*wp;
+   }`,
+  fragmentShader: `
+   uniform sampler2D uMap;
+   uniform float uToyTime,uWater;
+   uniform vec3 uTint;
+   varying vec2 vUv;
+   varying vec3 vW;
+   ${INV_ACES_GLSL}
+   float caust(vec2 p,float t){
+    vec2 a=p*1.9+vec2(t*0.5,-t*0.3);
+    vec2 b=p*3.0+vec2(-t*0.4,t*0.45);
+    float w1=abs(sin(a.x+sin(a.y+t*0.65))*cos(a.y+cos(a.x-t*0.55)));
+    float w2=abs(sin(b.x-cos(b.y-t*0.48))*cos(b.y+sin(b.x+t*0.72)));
+    return clamp(pow(1.0-clamp(w1,0.0,1.0),14.0)*0.65+pow(1.0-clamp(w2,0.0,1.0),14.0)*0.55,0.0,1.0);
+   }
+   void main(){
+    vec4 s=texture2D(uMap,vUv);
+    if(s.a<0.42)discard;
+    vec3 col=invACES(s.rgb)*uTint;
+    // Soft grounded base contact AO right where the prop meets the grass or stone ledge!
+    col*=mix(0.76,1.0,smoothstep(0.0,0.16,vUv.y));
+    if(uWater>0.5){
+     float cw=caust(vW.xy*0.85+vec2(uToyTime*0.05,0.0),uToyTime*0.52);
+     col+=vec3(0.32,0.86,0.92)*cw*0.20;
+    }
+    gl_FragColor=vec4(col,s.a);
+   }`,
+ });
+ const mesh = new THREE.Mesh(geo, mat);
+ mesh.renderOrder = 1;
+ return mesh;
+}
+
+/** Rich warm-dark elliptical contact shadow disc seated on grass under pipes, stairs, trees & bushes! */
+let shadowTex: THREE.CanvasTexture | null = null;
+function getContactShadowTex() {
+ if (shadowTex) return shadowTex;
+ const c = document.createElement('canvas');
+ c.width = 64;
+ c.height = 64;
+ const ctx = c.getContext('2d')!;
+ const gr = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+ gr.addColorStop(0, 'rgba(12,26,8,0.72)');
+ gr.addColorStop(0.50, 'rgba(12,26,8,0.36)');
+ gr.addColorStop(1, 'rgba(12,26,8,0)');
+ ctx.fillStyle = gr;
+ ctx.fillRect(0, 0, 64, 64);
+ shadowTex = new THREE.CanvasTexture(c);
+ return shadowTex;
+}
+
+let tealShadowTex: THREE.CanvasTexture | null = null;
+function getTealShadowTex() {
+ if (tealShadowTex) return tealShadowTex;
+ const c = document.createElement('canvas');
+ c.width = 64;
+ c.height = 64;
+ const ctx = c.getContext('2d')!;
+ const gr = ctx.createRadialGradient(32, 32, 3, 32, 32, 30);
+ gr.addColorStop(0, 'rgba(6,38,44,0.74)');
+ gr.addColorStop(0.55, 'rgba(6,38,44,0.34)');
+ gr.addColorStop(1, 'rgba(6,38,44,0)');
+ ctx.fillStyle = gr;
+ ctx.fillRect(0, 0, 64, 64);
+ tealShadowTex = new THREE.CanvasTexture(c);
+ return tealShadowTex;
+}
+
+export function makeContactShadow(w: number, d: number, opacity = 0.85, teal = false): THREE.Mesh {
+ const geo = new THREE.PlaneGeometry(w, d);
+ geo.rotateX(-Math.PI / 2);
+ const mat = new THREE.MeshBasicMaterial({
+  map: teal ? getTealShadowTex() : getContactShadowTex(),
+  transparent: true,
+  opacity,
+  depthWrite: false,
+ });
+ return new THREE.Mesh(geo, mat);
+}
+
+const rand = (seed: number) => () => {
+ seed = (seed * 1664525 + 1013904223) >>> 0;
+ return seed / 4294967296;
+};
+
+/**
+ * Build the Hybrid 2.5D Photorealistic Diorama Backdrop for World 1-1 Overworld.
+ */
+export function buildW1DioramaBackdrop(x0: number, x1: number, high: boolean): THREE.Group {
+ const g = new THREE.Group();
+ const tex = getDioramaTex('w1_bg_panorama.jpg');
+ const totalW = x1 - x0 + 140;
+ const panH = 26.0;
+ const panTileW = panH * (32 / 9);
+ const panGeo = new THREE.PlaneGeometry(totalW, panH, 1, 1);
+ const panMat = new THREE.ShaderMaterial({
+  uniforms: {
+   uMap: { value: tex ?? null },
+   uRepX: { value: totalW / panTileW },
+   uToyTime: toyUniforms.uToyTime,
+  },
+  depthWrite: true,
+  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader: `
+   uniform sampler2D uMap;
+   uniform float uRepX,uToyTime;
+   varying vec2 vUv;
+   ${INV_ACES_GLSL}
+   void main(){
+    vec2 uv=vec2(fract(vUv.x*uRepX),vUv.y);
+    vec3 s=texture2D(uMap,uv).rgb;
+    vec3 col=invACES(s);
+    gl_FragColor=vec4(col,1.0);
+   }`,
+ });
+ const pan = new THREE.Mesh(panGeo, panMat);
+ pan.position.set((x0 + x1) * 0.5, high ? 4.8 : 7.05, -22.0);
+ g.add(pan);
+
+ if (!high) {
+  const gsAlb = getDioramaTex('w1_grass_surface_albedo.jpg');
+  const apronW = x1 - x0 + 40;
+  const apronGeo = new THREE.PlaneGeometry(apronW, 1.25, 1, 1);
+  apronGeo.rotateX(-Math.PI / 2);
+  const apronMat = new THREE.ShaderMaterial({
+   uniforms: {
+    uMap: { value: gsAlb ?? null },
+    uRepX: { value: apronW / 2.2 },
+   },
+   transparent: true,
+   depthWrite: false,
+   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+   fragmentShader: `
+    uniform sampler2D uMap;
+    uniform float uRepX;
+    varying vec2 vUv;
+    ${INV_ACES_GLSL}
+    void main(){
+     vec2 uv=vec2(fract(vUv.x*uRepX),fract(vUv.y*1.2));
+     vec3 s=texture2D(uMap,uv).rgb;
+     vec3 col=invACES(s)*vec3(0.76,0.84,0.72);
+     float alpha=1.0-smoothstep(0.05,0.82,vUv.y);
+     gl_FragColor=vec4(col,alpha);
+    }`,
+  });
+  const apron = new THREE.Mesh(apronGeo, apronMat);
+  apron.position.set((x0 + x1) * 0.5, 1.985, -1.08);
+  g.add(apron);
+
+  // Cozy sunlit Pixar grass tufts nestled cleanly right along the back rim of Mario's lawn!
+  const r = rand(101);
+  for (let x = x0 + 8; x < x1 - 8; x += 5.2 + r() * 4.2) {
+   const tuft = makeDioramaPropMesh('prop_w1_tuft.png', 0.48 + r() * 0.24, 0.36 + r() * 0.18, 0.032, 2.2, false, r() > 0.5);
+   tuft.position.set(x, 1.98, -0.52 - r() * 0.30);
+   g.add(tuft);
+  }
+ }
+
+ return g;
+}
+
+/**
+ * Build the Hybrid 2.5D Photorealistic Diorama Backdrop for World 2-2 Underwater Coral Reef:
+ *  - Seamless 32:9 Pixar reef panorama with rippling ocean surface & cathedral god-rays
+ *  - Lush grounded 2-3-species miniature coral gardens embedded solidly ON TOP of the verdigris brick ledge
+ *    (ZERO floating mid-air props over the sand, ZERO dark rectangular shadow-quad halos, ZERO pasted 2D wall stickers!)
+ *  - Rising glossy pearl swim bubbles!
+ */
+export function buildW2DioramaBackdrop(x0: number, x1: number): THREE.Group {
+ const g = new THREE.Group();
+ const tex = getDioramaTex('w2_bg_panorama.jpg');
+ const totalW = x1 - x0 + 140;
+ const panH = 24.4;
+ const panTileW = panH * (32 / 9);
+ const panGeo = new THREE.PlaneGeometry(totalW, panH, 1, 1);
+ const panMat = new THREE.ShaderMaterial({
+  uniforms: {
+   uMap: { value: tex ?? null },
+   uRepX: { value: totalW / panTileW },
+   uToyTime: toyUniforms.uToyTime,
+  },
+  depthWrite: true,
+  vertexShader: 'varying vec2 vUv;varying vec3 vW;void main(){vUv=uv;vW=(modelMatrix*vec4(position,1.0)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader: `
+   uniform sampler2D uMap;
+   uniform float uRepX,uToyTime;
+   varying vec2 vUv;
+   varying vec3 vW;
+   ${INV_ACES_GLSL}
+   float caust(vec2 p,float t){
+    vec2 a=p*1.9+vec2(t*0.5,-t*0.3);
+    vec2 b=p*3.0+vec2(-t*0.4,t*0.45);
+    float w1=abs(sin(a.x+sin(a.y+t*0.65))*cos(a.y+cos(a.x-t*0.55)));
+    float w2=abs(sin(b.x-cos(b.y-t*0.48))*cos(b.y+sin(b.x+t*0.72)));
+    return clamp(pow(1.0-clamp(w1,0.0,1.0),14.0)*0.65+pow(1.0-clamp(w2,0.0,1.0),14.0)*0.55,0.0,1.0);
+   }
+   void main(){
+    float topMask=smoothstep(0.76,0.96,vUv.y);
+    float rip=sin(vUv.x*uRepX*28.0+uToyTime*2.1+sin(vUv.y*22.0)*1.2)*0.0022*topMask;
+    vec2 uv=vec2(fract(vUv.x*uRepX+rip),clamp(vUv.y+rip*0.6,0.001,0.999));
+    vec3 s=texture2D(uMap,uv).rgb;
+    vec3 col=invACES(s);
+    float floorMask=smoothstep(0.50,0.12,vUv.y);
+    float cw=caust(vec2(vW.x*0.32+uToyTime*0.04,vW.y*0.34),uToyTime*0.46);
+    col+=vec3(0.24,0.78,0.88)*cw*0.18*floorMask;
+    float ray1=pow(0.5+0.5*sin((vW.x*0.38+vW.y*0.24)+uToyTime*0.55),3.2);
+    float ray2=pow(0.5+0.5*sin((vW.x*0.62-vW.y*0.18)-uToyTime*0.35),4.0);
+    float beamMask=smoothstep(0.32,0.90,vUv.y);
+    col+=vec3(0.18,0.54,0.64)*(ray1*0.22+ray2*0.12)*beamMask;
+    gl_FragColor=vec4(col,1.0);
+   }`,
+ });
+ const pan = new THREE.Mesh(panGeo, panMat);
+ pan.position.set((x0 + x1) * 0.5, 6.55, -20.0);
+ g.add(pan);
+
+ // Lush cohesive multi-species miniature coral gardens seated cleanly ON TOP of the 3D limestone ledge (Photo 2!)
+ // Raised to y = 2.015 so the front stone rim never clips bases + tight dark-teal contact AO strictly inside the stone top!
+ const r = rand(208);
+ const specs: { file: string; w: number; h: number; sway: number; speed: number }[] = [
+  { file: 'prop_w2_coral_pink.png', w: 1.45, h: 1.35, sway: 0.025, speed: 1.4 },
+  { file: 'prop_w2_kelp.png', w: 1.18, h: 2.25, sway: 0.13, speed: 1.85 },
+  { file: 'prop_w2_tubes_yellow.png', w: 1.30, h: 1.22, sway: 0.02, speed: 1.3 },
+  { file: 'prop_w2_coral_teal.png', w: 1.32, h: 1.08, sway: 0.02, speed: 1.5 },
+  { file: 'prop_w2_coral_brain.png', w: 1.50, h: 0.96, sway: 0.015, speed: 1.2 },
+ ];
+ for (let x = x0 + 6; x < x1 - 6; x += 4.6 + r() * 3.8) {
+  const clusterSize = r() < 0.62 ? 3 : 2;
+  const baseIdx = Math.floor(r() * specs.length);
+  for (let k = 0; k < clusterSize; k++) {
+   const sp = specs[(baseIdx + k) % specs.length];
+   const sc = (k === 0 ? 0.88 : 0.68) + r() * 0.24;
+   const dx = (k - (clusterSize - 1) * 0.5) * (0.72 + r() * 0.28);
+   const z = -0.18 - k * 0.05 - r() * 0.04;
+   const prop = makeDioramaPropMesh(sp.file, sp.w * sc, sp.h * sc, sp.sway, sp.speed, true, r() > 0.5);
+   prop.position.set(x + dx, 2.015, z);
+   g.add(prop);
+   // Tight grounded dark-teal contact AO strictly inside z in [-0.44, +0.44] (never overhangs onto sand!)
+   const sh = makeContactShadow(sp.w * sc * 0.68, 0.34, 0.72, true);
+   sh.position.set(x + dx + 0.04, 2.022, Math.max(-0.26, z));
+   g.add(sh);
+  }
+ }
+
+ // Rising crystal-clear GLASSY Fresnel bubbles (transparent center + glossy specular rim highlight, zero opaque white dots!)
+ const n = Math.min(260, Math.round((x1 - x0) * 1.6));
+ const bMat = new THREE.ShaderMaterial({
+  uniforms: { uToyTime: toyUniforms.uToyTime },
+  transparent: true,
+  depthWrite: false,
+  vertexShader: `
+   uniform float uToyTime;
+   varying vec3 vN;
+   varying vec3 vV;
+   void main(){
+    vec3 p = position;
+    vec4 wp0 = vec4(0.0, 0.0, 0.0, 1.0);
+    #ifdef USE_INSTANCING
+    float seed = instanceMatrix[3].x * 1.3 + instanceMatrix[3].z * 2.7;
+    float rise = mod(uToyTime * (0.75 + 0.4 * fract(sin(seed) * 43758.5)) + seed, 13.0);
+    p.y += rise / max(0.02, instanceMatrix[1].y);
+    p.x += sin(uToyTime * 2.4 + seed) * 0.12 / max(0.02, instanceMatrix[0].x);
+    wp0 = instanceMatrix * vec4(p, 1.0);
+    #else
+    wp0 = vec4(p, 1.0);
+    #endif
+    vN = normalize(normalMatrix * normal);
+    vec4 mv = viewMatrix * modelMatrix * wp0;
+    vV = normalize(-mv.xyz);
+    gl_Position = projectionMatrix * mv;
+   }`,
+  fragmentShader: `
+   varying vec3 vN;
+   varying vec3 vV;
+   void main(){
+    vec3 n = normalize(vN);
+    vec3 v = normalize(vV);
+    float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
+    float rim = pow(1.0 - ndv, 2.2);
+    vec3 l = normalize(vec3(-0.45, 0.72, 0.68));
+    float spec = pow(max(0.0, dot(n, normalize(l + v))), 32.0);
+    float alpha = clamp(rim * 0.58 + spec * 0.92 + 0.06, 0.0, 0.88);
+    vec3 col = mix(vec3(0.45, 0.88, 0.98), vec3(1.0, 1.0, 1.0), clamp(spec + rim * 0.4, 0.0, 1.0));
+    gl_FragColor = vec4(col, alpha);
+   }`,
+ });
+ const b = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 14, 10), bMat, n);
+ const m = new THREE.Matrix4();
+ for (let i = 0; i < n; i++) {
+  const sc = 0.06 + r() * r() * 0.14;
+  b.setMatrixAt(i, m.makeScale(sc, sc, sc).setPosition(x0 + r() * (x1 - x0), 1.2, -1.2 - r() * 7.5));
+ }
+ b.computeBoundingSphere();
+ g.add(b);
+
+ return g;
+}

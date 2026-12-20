@@ -55,15 +55,15 @@ export class LavaFx{
   const cx=(camPx+128)/16;runs.sort((a,b)=>Math.abs(a.x-cx)-Math.abs(b.x-cx));
   const t=s.frame;
   this.lights.forEach((l,i)=>{const r=runs[i];if(!r){l.intensity=0;return;}
-   const flicker=0.85+0.09*Math.sin(t*0.13+r.x*1.7)+0.06*Math.sin(t*0.41+r.x*0.6);
-   l.position.set(r.x,r.y+0.7,0.9);l.distance=4+Math.min(r.n,8)*0.6;l.intensity=(2.2+Math.min(r.n,6)*0.55)*flicker;});
+   const flicker=0.84+0.10*Math.sin(t*0.13+r.x*1.7)+0.06*Math.sin(t*0.41+r.x*0.6);
+   l.position.set(r.x,r.y+0.85,1.15);l.distance=6.5+Math.min(r.n,8)*0.95;l.intensity=(3.6+Math.min(r.n,6)*0.85)*flicker;});
   // Who can fall in: the player and Bowser (feet at their pixel y, as entities.ts places them).
   this.watch(s,this.player,s.player.x+8,s.player.y+1,1);
   for(const e of s.enemies)if(e.kind==='bowser')this.watch(s,e,e.x+16,e.y+1,2.2);
   this.splashes=this.splashes.filter(p=>t-p.frame<LIFE);
-  this.draw(t);
+  this.draw(t,runs);
  }
- private draw(t:number){
+ private draw(t:number,runs:{x:number;y:number;n:number}[]){
   let nb=0,ne=0,np=0,flash=0;const m=this.m,c=this.c;
   for(const p of this.splashes){
    const age=t-p.frame,S=p.size,k=Math.sqrt(S);flash+=S*Math.exp(-age/9);
@@ -88,6 +88,21 @@ export class LavaFx{
     const u=tt/life,size=(0.35+1.1*u)*k*(0.8+0.4*b),alpha=0.42*Math.min(1,tt/10)*(1-u)*(1-u);
     m.makeRotationZ(a*6.28+tt*0.01*(b-0.5)).scale(new THREE.Vector3(size,size,1)).setPosition(p.x+(b-0.5)*0.6*k+u*0.3*(a-0.5),p.y+0.3+u*2.2*k,-0.1+i*0.02);
     this.puffs.setMatrixAt(np,m);this.puffs.setColorAt(np++,c.setRGB(alpha,0.07+0.08*b,0));}
+  }
+  // Continuous ambient glowing embers drifting upward from visible lava pools
+  for(const run of runs){
+   const count=Math.min(18,Math.max(4,Math.round(run.n*2.2)));
+   for(let i=0;i<count&&ne<EMBERS;i++){
+    const seed=Math.round(run.x*13)+i*19;
+    const phase=(t*0.012+hash(seed,i,11))%1;
+    const ex=run.x+(hash(seed,i,12)-0.5)*run.n+Math.sin(t*0.05+seed)*0.22;
+    const ey=run.y+0.15+phase*(2.6+hash(seed,i,13)*2.2);
+    const ez=(hash(seed,i,14)-0.5)*0.9;
+    const fade=Math.sin(phase*Math.PI),rad=0.014+0.016*hash(seed,i,15);
+    m.makeScale(rad,rad,rad).setPosition(ex,ey,ez);this.embers.setMatrixAt(ne,m);
+    const tw=0.65+0.35*Math.sin(t*0.35+seed);
+    this.embers.setColorAt(ne++,c.setRGB(3.6*fade*tw,1.4*fade*tw,0.22*fade*tw));
+   }
   }
   this.flash.intensity=Math.min(30,14*flash);
   this.blobs.count=nb;this.embers.count=ne;this.puffs.count=np;

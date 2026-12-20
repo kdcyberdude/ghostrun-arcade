@@ -6,7 +6,8 @@ import type {Button} from './types.js';
 import {GameShell} from './shell.js';
 const canvas=document.querySelector<HTMLCanvasElement>('#game')!;
 const status=document.querySelector<HTMLParagraphElement>('#status')!;
-const is3D=new URLSearchParams(location.search).get('view')==='3d';
+const viewParam=new URLSearchParams(location.search).get('view');
+const is3D=viewParam!=='2d'&&viewParam!=='orig';
 document.body.dataset.view=is3D?'3d':'2d';
 const sim=new Simulation(observedLevels());const view=is3D?new (await import('./render3d/index.js')).Renderer3D(canvas):new GameRenderer(canvas);const audio=new AudioEngine();
 const heldKeys=new Set<string>();const heldPointers=new Map<number,Button>();
@@ -39,9 +40,13 @@ function learn(){try{localStorage.setItem(LEARNED,JSON.stringify({...current,cei
 const tier=():Tier=>current.tier;
 if('setResolution' in view){
  document.querySelector('.edition')!.textContent='3D VERSION';
- document.querySelector('.preview-edition')!.textContent='3D VERSION';
- const preview=document.querySelector<HTMLImageElement>('.preview-image img')!;preview.src=import.meta.env.BASE_URL+'assets3d/preview.png';preview.alt='Mario in the recreated 3D World 1-1, with trees, hills and flowers';
  document.querySelector('#launch-resolution')!.removeAttribute('hidden');
+ const qToggle=document.querySelector<HTMLButtonElement>('#quality-toggle'),qPop=document.querySelector<HTMLElement>('#quality-popover');
+ const closeQuality=()=>{if(!qPop||!qToggle)return;qPop.hidden=true;qToggle.setAttribute('aria-expanded','false');};
+ qToggle?.addEventListener('click',e=>{e.stopPropagation();if(!qPop)return;const open=qPop.hidden;qPop.hidden=!open;qToggle.setAttribute('aria-expanded',String(open));});
+ qPop?.addEventListener('click',e=>e.stopPropagation());
+ document.addEventListener('click',closeQuality);
+ document.addEventListener('keydown',e=>{if(e.code==='Escape')closeQuality();});
  document.querySelector('#graphics-settings')!.innerHTML=`<div class="setting-row"><div><h3>3D resolution</h3><p>Auto raises or lowers resolution and graphics<br>to keep the game smooth on your device.</p></div><select id="res" aria-label="3D resolution">${RES_OPTIONS}</select></div><div class="setting-row"><div><h3>Graphics</h3><p>Ultra adds soft ambient shading and extra smoothing.<br>Low is the fastest.</p></div><select id="quality" aria-label="3D graphics quality">${TIER_OPTIONS}</select></div>`;
  document.querySelector('#launch-res')!.innerHTML=RES_OPTIONS;document.querySelector('#launch-quality')!.innerHTML=TIER_OPTIONS;
  const params=new URLSearchParams(location.search),legacy:Record<string,string>={'960p':'1K','1080p':'1K'};
@@ -61,7 +66,7 @@ if('setResolution' in view){
  syncPickers();
 }
 function remember(key:string,value:string|null){const url=new URL(location.href);if(value===null)url.searchParams.delete(key);else url.searchParams.set(key,value);history.replaceState(null,'',url);}
-function syncPickers(){for(const p of document.querySelectorAll<HTMLSelectElement>('#launch-res,#res'))p.value=autoRes?'auto':current.res;for(const p of document.querySelectorAll<HTMLSelectElement>('#launch-quality,#quality'))p.value=autoTier?'auto':current.tier;}
+function syncPickers(){for(const p of document.querySelectorAll<HTMLSelectElement>('#launch-res,#res'))p.value=autoRes?'auto':current.res;for(const p of document.querySelectorAll<HTMLSelectElement>('#launch-quality,#quality'))p.value=autoTier?'auto':current.tier;const label=document.querySelector('#quality-label');if(label){const tName=current.tier[0].toUpperCase()+current.tier.slice(1);label.textContent=autoRes&&autoTier?'Quality: Auto':autoRes?`Quality: Auto · ${tName}`:autoTier?`Quality: ${current.res} · Auto`:`Quality: ${current.res} · ${tName}`;}}
 function apply(level:Level){if(!('setResolution' in view))return;current=level;view.setResolution(heights[level.res]);view.setQuality(level.tier);autoSettle=2;steadyWindows=lowWindows=0;if(loaded)draw();}
 /** 'auto' or a preset. Choosing Auto again forgets what Auto learned before. */
 function setResolution(choice:string,save=true){if(!('setResolution' in view))return;autoRes=choice==='auto';if(autoRes){try{localStorage.removeItem(LEARNED);}catch{}ceiling=undefined;capped=false;}else apply({...current,res:choice});syncPickers();if(save)remember('res',autoRes?null:choice);}
@@ -134,11 +139,53 @@ addEventListener('keyup',event=>heldKeys.delete(event.code));
 addEventListener('blur',()=>{clearInput();if(sim.phase==='play'&&!controlled){setPaused(true);shell.wake();}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){clearInput();if(shell.playing&&!controlled)setPaused(true);}});
 document.querySelector('#start')!.addEventListener('click',start);
-// Level select (early feature): every world's four levels; a choice starts a new game there, the way a continue starts at its world.
-{const grid=document.querySelector<HTMLDivElement>('#level-grid')!;
- for(let w=1;w<=8;w++){const head=document.createElement('span');head.textContent=`W${w}`;grid.append(head);}
- for(let l=1;l<=4;l++)for(let w=1;w<=8;w++){const b=document.createElement('button');b.type='button';b.textContent=`${w}-${l}`;b.setAttribute('aria-label',`Play World ${w}-${l}`);
-  b.addEventListener('click',()=>{if(document.body.classList.contains('loading'))return;if(!sim.onTitle){sim.reset();soundEvents();draw();}sim.startLevel=`${w}-${l}`;start();});grid.append(b);}}
+// Level select: scrollable strip of all 32 playable levels + full 8-world modal selector.
+{const STAGE_NAMES:Record<string,string>={
+  '1-1':'Overworld','1-2':'Underground','1-3':'Treetops','1-4':'Castle',
+  '2-1':'Overworld','2-2':'Underwater','2-3':'Cheep Bridge','2-4':'Castle',
+  '3-1':'Snow Night','3-2':'Night Run','3-3':'Night Treetops','3-4':'Castle',
+  '4-1':'Lakitu Hills','4-2':'Underground','4-3':'Giant Shrooms','4-4':'Maze Castle',
+  '5-1':'Snow Day','5-2':'Snow Hills','5-3':'Sky Bridges','5-4':'Castle',
+  '6-1':'Spiny Night','6-2':'Pipe Night','6-3':'Snowy Treetops','6-4':'Castle',
+  '7-1':'Bullet Snow','7-2':'Underwater','7-3':'Cheep Bridge','7-4':'Maze Castle',
+  '8-1':'Gauntlet','8-2':'Cannon Run','8-3':'Fortress Road','8-4':'Final Castle',
+ };
+ const levelsDialog=document.querySelector<HTMLDialogElement>('#levels-dialog');
+ const launchLevel=(id:string)=>{if(document.body.classList.contains('loading'))return;if(levelsDialog?.open)levelsDialog.close();if(!sim.onTitle){sim.reset();soundEvents();draw();}sim.startLevel=id;start();};
+ const thumbUrl=(id:string)=>`${import.meta.env.BASE_URL}assets3d/thumbs/${id}.jpg`;
+ const strip=document.querySelector<HTMLDivElement>('#level-strip');
+ const grid=document.querySelector<HTMLDivElement>('#level-grid')!;
+ let cardIdx=0;
+ for(let w=1;w<=8;w++){
+  const row=document.createElement('div');row.className='world-row';
+  const heading=document.createElement('div');heading.className='world-row-label';heading.textContent=`WORLD ${w}`;row.append(heading);
+  const cells=document.createElement('div');cells.className='world-row-cards';
+  for(let l=1;l<=4;l++){
+   const id=`${w}-${l}`,name=STAGE_NAMES[id]??`Stage ${l}`;
+   if(strip){
+    const card=document.createElement('button');card.type='button';card.className='level-card';card.setAttribute('role','listitem');card.setAttribute('aria-label',`Play World ${id} — ${name}`);
+    card.innerHTML=`<img src="${thumbUrl(id)}" alt="" width="384" height="216"${cardIdx>=6?' loading="lazy"':''}><span class="level-card-scrim" aria-hidden="true"></span><span class="level-card-play" aria-hidden="true">▶</span><span class="level-card-meta"><b>${id}</b><span>${name}</span></span>`;
+    card.addEventListener('click',()=>launchLevel(id));
+    strip.append(card);
+   }
+   const cell=document.createElement('button');cell.type='button';cell.className='modal-level-card';cell.setAttribute('aria-label',`Play World ${id} — ${name}`);
+   cell.innerHTML=`<img src="${thumbUrl(id)}" alt="" width="384" height="216" loading="lazy"><span class="modal-level-scrim" aria-hidden="true"></span><span class="modal-level-meta"><b>${id}</b><span>${name}</span></span>`;
+   cell.addEventListener('click',()=>launchLevel(id));
+   cells.append(cell);
+   cardIdx++;
+  }
+  row.append(cells);grid.append(row);
+ }
+ if(strip){
+  const step=()=>Math.max(240,Math.round(strip.clientWidth*0.72));
+  document.querySelector('#strip-prev')?.addEventListener('click',()=>strip.scrollBy({left:-step(),behavior:'smooth'}));
+  document.querySelector('#strip-next')?.addEventListener('click',()=>strip.scrollBy({left:step(),behavior:'smooth'}));
+  strip.addEventListener('wheel',e=>{if(Math.abs(e.deltaY)>Math.abs(e.deltaX)&&strip.scrollWidth>strip.clientWidth){e.preventDefault();strip.scrollLeft+=e.deltaY;}},{passive:false});
+ }
+ document.querySelector('#all-levels-open')?.addEventListener('click',()=>levelsDialog?.showModal());
+ document.querySelector('#levels-close')?.addEventListener('click',()=>levelsDialog?.close());
+ levelsDialog?.addEventListener('click',e=>{if(e.target===levelsDialog){const r=levelsDialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)levelsDialog.close();}});
+}
 document.querySelector('#pause')!.addEventListener('click',pause);document.querySelector('#mute')!.addEventListener('click',()=>{mute();void activate();});
 for(const button of document.querySelectorAll<HTMLButtonElement>('[data-button]')){
  button.addEventListener('pointerdown',event=>{event.preventDefault();if(shell.blocking)return;button.setPointerCapture(event.pointerId);heldPointers.set(event.pointerId,button.dataset.button as Button);tappedPointers.add(button.dataset.button as Button);void activate();});
@@ -171,7 +218,7 @@ function showRate(fps:number){
  fpsLower.hidden=!lighter;if(lighter){fpsLower.textContent=lighter.label;fpsLower.onclick=()=>{lighter.apply();perf.hidden=true;perfSlow=0;canvas.focus();};}
  fpsBox.hidden=false;
 }
-const playTwoD={label:'Switch to 2D',apply:()=>{const url=new URL(location.href);url.searchParams.delete('view');location.assign(url);}};
+const playTwoD={label:'Switch to 2D',apply:()=>{const url=new URL(location.href);url.searchParams.set('view','2d');location.assign(url);}};
 /** A lighter setting to offer by hand: none while Auto still has a lower level; otherwise the next manual step, then 2D. */
 function lighterSetting():{label:string;apply:()=>void}|undefined{
  if(!('setResolution' in view))return undefined;
