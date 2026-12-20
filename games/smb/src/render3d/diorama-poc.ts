@@ -23,6 +23,13 @@ let loadPromise: Promise<void> | null = null;
 const FILES: [string, boolean, boolean][] = [
  ['w1_bg_panorama.jpg', true, true],
  ['w2_bg_panorama.jpg', true, true],
+ ['ug_bg_panorama.jpg', true, true],
+ ['castle_bg_panorama.jpg', true, true],
+ ['night_bg_panorama.jpg', true, true],
+ ['snow_bg_panorama.jpg', true, true],
+ ['snow_twilight_bg_panorama.jpg', true, true],
+ ['ocean_bg_panorama.jpg', true, true],
+ ['dusk_bg_panorama.jpg', true, true],
  ['w1_brick_albedo.jpg', true, true],
  ['w1_brick_normal.jpg', false, true],
  ['w1_brick_rough.jpg', false, true],
@@ -41,6 +48,18 @@ const FILES: [string, boolean, boolean][] = [
  ['w2_seastone_albedo.jpg', true, true],
  ['w2_seastone_normal.jpg', false, true],
  ['w2_seastone_rough.jpg', false, true],
+ ['ug_brick_albedo.jpg', true, true],
+ ['ug_brick_normal.jpg', false, true],
+ ['ug_brick_rough.jpg', false, true],
+ ['castle_stone_albedo.jpg', true, true],
+ ['castle_stone_normal.jpg', false, true],
+ ['castle_stone_rough.jpg', false, true],
+ ['night_brick_albedo.jpg', true, true],
+ ['night_brick_normal.jpg', false, true],
+ ['night_brick_rough.jpg', false, true],
+ ['snow_brick_albedo.jpg', true, true],
+ ['snow_brick_normal.jpg', false, true],
+ ['snow_brick_rough.jpg', false, true],
  ['prop_w1_tree.png', true, false],
  ['prop_w1_bush.png', true, false],
  ['prop_w1_tuft.png', true, false],
@@ -49,6 +68,10 @@ const FILES: [string, boolean, boolean][] = [
  ['prop_w2_tubes_yellow.png', true, false],
  ['prop_w2_coral_teal.png', true, false],
  ['prop_w2_coral_brain.png', true, false],
+ ['prop_snow_pine.png', true, false],
+ ['prop_snow_bush_fence.png', true, false],
+ ['prop_crystal_amethyst.png', true, false],
+ ['prop_crystal_cyan.png', true, false],
 ];
 
 const HERO_GLBS = [
@@ -459,7 +482,7 @@ function getDioramaQuestionParts(): Part[] | undefined {
 }
 
 /** Build our 100% SEAMLESS sculpted Blender 3D scalloped grass carpet cap (zero 1-tile vertical seams!) + chunky brick floor! */
-function getDioramaGrassTopParts(): Part[] | undefined {
+function getDioramaGrassTopParts(dusk = false): Part[] | undefined {
  const capRaw = glbCache.get('diorama_grass_cap.glb');
  const bAlb = getDioramaTex('w1_brick_albedo.jpg');
  const bNor = getDioramaTex('w1_brick_normal.jpg');
@@ -470,7 +493,8 @@ function getDioramaGrassTopParts(): Part[] | undefined {
  if (!capRaw?.length || !bAlb) return undefined;
 
  const brickMat = new THREE.MeshStandardMaterial({
-  name: 'M_DioramaW1BrickFloor',
+  name: dusk ? 'M_DioramaDuskBrickFloor' : 'M_DioramaW1BrickFloor',
+  color: dusk ? 0xf2c8a8 : 0xffffff,
   map: bAlb,
   normalMap: bNor,
   normalScale: new THREE.Vector2(1.75, 1.75),
@@ -479,13 +503,12 @@ function getDioramaGrassTopParts(): Part[] | undefined {
   metalness: 0.0,
   envMapIntensity: 0.36,
  });
- applyWorldSpaceMasonry(brickMat, 0.62, 0.78, 'ws-w1-brick-v4');
+ applyWorldSpaceMasonry(brickMat, 0.62, 0.78, dusk ? 'ws-dusk-brick-v1' : 'ws-w1-brick-v4');
 
  const parts: Part[] = [{ geometry: getGroundBrickBodyBox(), material: brickMat, matrix: new THREE.Matrix4() }];
  for (const p of capRaw) {
   const m = (p.material as THREE.MeshStandardMaterial).clone();
   if (m.name === 'M_DioramaGrassShadow') {
-   // Soft deep Photo 1 warm-umber drop shadow fading smoothly down 0.14 tiles over the top brick course!
    const shMat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -494,7 +517,6 @@ function getDioramaGrassTopParts(): Part[] | undefined {
     fragmentShader: `
      varying float vY;
      void main(){
-      // vY ranges roughly 0.14 (bottom tip of shadow) to 0.36 (right under hanging grass teeth)
       float a = smoothstep(0.11, 0.34, vY) * 0.72;
       gl_FragColor = vec4(0.06, 0.02, 0.008, a);
      }`,
@@ -502,8 +524,7 @@ function getDioramaGrassTopParts(): Part[] | undefined {
    parts.push({ geometry: p.geometry, material: shMat, matrix: p.matrix });
    continue;
   } else {
-   // REAL photorealistic Pixar fuzzy velvety grass blade albedo + normal + roughness mapped seamlessly in world-space!
-   m.color.setHex(0xffffff);
+   m.color.setHex(dusk ? 0xdec486 : 0xffffff);
    m.vertexColors = true;
    m.map = gAlb ?? null;
    m.normalMap = gNor ?? null;
@@ -512,7 +533,6 @@ function getDioramaGrassTopParts(): Part[] | undefined {
    m.roughness = 0.94;
    m.metalness = 0.0;
    m.envMapIntensity = 0.22;
-   // World-space continuous velvety grass UVs + organic non-repeating world-X tooth wave (ZERO 1-tile seams!)
    m.onBeforeCompile = sh => {
     sh.vertexShader = sh.vertexShader
      .replace('#include <common>', '#include <common>\nvarying vec3 vGrW;')
@@ -561,7 +581,6 @@ function getDioramaGrassTopParts(): Part[] | undefined {
      .replace(
       '#include <color_fragment>',
       `#include <color_fragment>
-      // Lift multiplied grass-albedo * vcol cleanly to match Photo 1's lush velvety hills right behind it!
       float blade = grN(vGrW.xz * 18.0) * 0.55 + grN(vGrW.xz * 42.0) * 0.45;
       diffuseColor.rgb *= vec3(1.65, 1.80, 1.35) * mix(0.84, 1.16, blade);`,
      )
@@ -569,13 +588,103 @@ function getDioramaGrassTopParts(): Part[] | undefined {
       '#include <dithering_fragment>',
       `{
        float fres = pow(1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0), 2.8);
-       gl_FragColor.rgb += vec3(0.18, 0.34, 0.06) * fres * 0.16;
+       gl_FragColor.rgb += ${dusk ? 'vec3(0.38, 0.22, 0.08)' : 'vec3(0.18, 0.34, 0.06)'} * fres * 0.16;
       }
       #include <dithering_fragment>`,
      );
    };
-   m.customProgramCacheKey = () => 'dio-grass-velvet-v6';
+   m.customProgramCacheKey = () => dusk ? 'dio-grass-dusk-v1' : 'dio-grass-velvet-v6';
   }
+  parts.push({ geometry: p.geometry, material: m, matrix: p.matrix });
+ }
+ return parts;
+}
+
+/** Seamless sculpted 3D fluffy snow overhang blanket + frosted stone bricks for Winter Night (Photo 3) & Snow Day (Photo 5)! */
+function getDioramaSnowTopParts(mode: 'night' | 'snow'): Part[] | undefined {
+ const capRaw = glbCache.get('diorama_grass_cap.glb');
+ const pref = mode === 'night' ? 'night_brick' : 'snow_brick';
+ const bAlb = getDioramaTex(`${pref}_albedo.jpg`);
+ const bNor = getDioramaTex(`${pref}_normal.jpg`);
+ const bRgh = getDioramaTex(`${pref}_rough.jpg`);
+ if (!capRaw?.length || !bAlb) return undefined;
+
+ const brickMat = new THREE.MeshStandardMaterial({
+  name: mode === 'night' ? 'M_DioramaNightBrickFloor' : 'M_DioramaSnowBrickFloor',
+  map: bAlb,
+  normalMap: bNor,
+  normalScale: new THREE.Vector2(1.75, 1.75),
+  roughnessMap: bRgh,
+  roughness: 0.90,
+  metalness: 0.0,
+  envMapIntensity: 0.42,
+ });
+ applyWorldSpaceMasonry(brickMat, 0.56, 0.84, `ws-${pref}-v1`);
+
+ const parts: Part[] = [{ geometry: getGroundBrickBodyBox(), material: brickMat, matrix: new THREE.Matrix4() }];
+ for (const p of capRaw) {
+  const m = (p.material as THREE.MeshStandardMaterial).clone();
+  if (m.name === 'M_DioramaGrassShadow') {
+   const shMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: 'varying float vY;void main(){vY=position.y;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+    fragmentShader: `
+     varying float vY;
+     void main(){
+      float a = smoothstep(0.11, 0.34, vY) * 0.62;
+      gl_FragColor = vec4(0.04, 0.08, 0.16, a);
+     }`,
+   });
+   parts.push({ geometry: p.geometry, material: shMat, matrix: p.matrix });
+   continue;
+  }
+  m.color.setHex(mode === 'night' ? 0xd2e4fa : 0xf4f9ff);
+  m.vertexColors = false;
+  m.map = null;
+  m.normalMap = null;
+  m.roughness = 0.56;
+  m.metalness = 0.0;
+  m.envMapIntensity = 0.55;
+  m.emissive.setHex(mode === 'night' ? 0x264472 : 0x6288b4);
+  m.emissiveIntensity = mode === 'night' ? 0.18 : 0.10;
+  m.onBeforeCompile = sh => {
+   sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vSnW;\nvarying vec3 vSnL;')
+    .replace(
+     '#include <begin_vertex>',
+     `#include <begin_vertex>
+     vec4 sw4 = vec4(transformed, 1.0);
+     #ifdef USE_INSTANCING
+     sw4 = instanceMatrix * sw4;
+     #endif
+     vec3 sw = (modelMatrix * sw4).xyz;
+     if (position.y < 0.39 && position.z > 0.45) {
+      transformed.y -= (0.5 + 0.5 * sin(sw.x * 1.85 + cos(sw.x * 3.9) * 0.5)) * 0.052;
+     }
+     vSnW = sw;
+     vSnL = position;`,
+    );
+   sh.fragmentShader = sh.fragmentShader
+    .replace(
+     '#include <common>',
+     `#include <common>
+     varying vec3 vSnW;
+     varying vec3 vSnL;
+     float snH(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}`,
+    )
+    .replace(
+     '#include <color_fragment>',
+     `#include <color_fragment>
+     // Soft ice-blue snow subsurface shading along the hanging lip & bright sparkling snow top!
+     float lipGrad = smoothstep(0.28, 0.49, vSnL.y);
+     diffuseColor.rgb *= mix(vec3(0.74, 0.85, 0.98), vec3(1.03, 1.04, 1.05), lipGrad);
+     float spark = pow(snH(floor(vSnW.xz * 24.0 + vSnW.y * 8.0)), 18.0);
+     diffuseColor.rgb += vec3(0.45, 0.55, 0.65) * spark;`,
+    );
+  };
+  m.customProgramCacheKey = () => `dio-snow-cap-${mode}-v1`;
   parts.push({ geometry: p.geometry, material: m, matrix: p.matrix });
  }
  return parts;
@@ -815,46 +924,49 @@ function getDioramaReefShadowParts(): Part[] {
 }
 
 /**
- * Build real 3D sculpted playable block Parts for World 1 Overworld (day) & World 2 Underwater POC.
+ * Build real 3D sculpted playable block Parts across ALL 8 Hybrid 2.5D Diorama biomes!
  */
 export function dioramaBlockParts(
  name: string,
  visualTheme: string,
 ): Part[] | undefined {
- const isW1 = visualTheme === 'ground';
+ const isW1 = visualTheme === 'ground' || visualTheme === 'dusk';
+ const isDusk = visualTheme === 'dusk';
  const isW2 = visualTheme === 'water';
- if (!isW1 && !isW2) return undefined;
-
+ const isUg = visualTheme === 'underground';
+ const isCastle = visualTheme === 'castle';
+ const isNight = visualTheme === 'night';
+ const isSnow = visualTheme === 'snow' || visualTheme === 'snowTwilight';
  const I = new THREE.Matrix4();
 
+ // Every single biome gets our Blender-sculpted 3D brushed satin-gold '?' block & gleaming 24k tall-oval coin!
  if (name === 'block_question') {
   return getDioramaQuestionParts();
  }
-
- if (name === 'coin_tile' && isW2) {
+ if (name === 'coin_tile') {
   return getGleamingGoldCoinParts();
  }
 
- if (isW1 && name === 'pipe_shadow') {
+ // Grounded contact shadows on all outdoor carpet themes (ground, dusk, night, snow, snowTwilight)
+ if ((isW1 || isNight || isSnow) && name === 'pipe_shadow') {
   return getDioramaPipeShadowParts();
  }
-
- if (isW1 && name === 'stair_shadow') {
+ if ((isW1 || isNight || isSnow) && name === 'stair_shadow') {
   return getDioramaStairShadowParts();
  }
-
  if (isW2 && name === 'reef_shadow') {
   return getDioramaReefShadowParts();
  }
 
- // W1 Ground Floor Brick (continuous world-space chunky clay masonry, ZERO 1-tile vertical grid seams!)
+ // W1 Overworld & World 8 Dusk: Terracotta brick floor, pillowed floating bricks, carved stairs & scalloped grass cap
  if (isW1 && name === 'block_ground') {
   const alb = getDioramaTex('w1_brick_albedo.jpg');
   const nor = getDioramaTex('w1_brick_normal.jpg');
   const rgh = getDioramaTex('w1_brick_rough.jpg');
   if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
-   name: 'M_DioramaW1BrickFloor',
+   name: isDusk ? 'M_DioramaDuskBrickFloor' : 'M_DioramaW1BrickFloor',
+   color: isDusk ? 0xf2c8a8 : 0xffffff,
    map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(1.75, 1.75),
@@ -863,18 +975,17 @@ export function dioramaBlockParts(
    metalness: 0.0,
    envMapIntensity: 0.36,
   });
-  applyWorldSpaceMasonry(mat, 0.62, 0.78, 'ws-w1-brick-v4');
+  applyWorldSpaceMasonry(mat, 0.62, 0.78, isDusk ? 'ws-dusk-brick-v1' : 'ws-w1-brick-v4');
   return [{ geometry: getSeamlessFloorBox(), material: mat, matrix: I }];
  }
-
- // W1 Floating Bricks (pillowed chunky 3-course clay blocks matching Photo 1, matte anti-glare top!)
  if (isW1 && (name === 'block_brick' || name === 'block_wall')) {
   const alb = getDioramaTex('w1_brick_albedo.jpg');
   const nor = getDioramaTex('w1_brick_normal.jpg');
   const rgh = getDioramaTex('w1_brick_rough.jpg');
   if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
-   name: 'M_DioramaW1BrickFloat',
+   name: isDusk ? 'M_DioramaDuskBrickFloat' : 'M_DioramaW1BrickFloat',
+   color: isDusk ? 0xf2c8a8 : 0xffffff,
    map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(1.65, 1.65),
@@ -883,18 +994,17 @@ export function dioramaBlockParts(
    metalness: 0.0,
    envMapIntensity: 0.32,
   });
-  applyBlockPolishShader(mat, 0.70, 'w1-float-brick-v4');
+  applyBlockPolishShader(mat, 0.70, isDusk ? 'dusk-float-brick-v1' : 'w1-float-brick-v4');
   return [{ geometry: getFloatingBrickBox(), material: mat, matrix: I }];
  }
-
- // W1 Carved Terracotta Staircase Blocks (gap-free pillowed clay bevel + per-block variation + inter-step AO!)
  if (isW1 && name === 'block_hard') {
   const alb = getDioramaTex('w1_hard_albedo.jpg');
   const nor = getDioramaTex('w1_hard_normal.jpg');
   const rgh = getDioramaTex('w1_hard_rough.jpg');
   if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
-   name: 'M_DioramaW1Hard',
+   name: isDusk ? 'M_DioramaDuskHard' : 'M_DioramaW1Hard',
+   color: isDusk ? 0xefc4a2 : 0xffffff,
    map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(1.35, 1.35),
@@ -903,23 +1013,189 @@ export function dioramaBlockParts(
    metalness: 0.0,
    envMapIntensity: 0.32,
   });
-  applyBlockPolishShader(mat, 0.72, 'w1-hard-stair-v4');
+  applyBlockPolishShader(mat, 0.72, isDusk ? 'dusk-hard-stair-v1' : 'w1-hard-stair-v4');
   return [{ geometry: getStairBox(), material: mat, matrix: I }];
  }
-
- // W1 Ground Top: Seamless clay brick body + 100% SEAMLESS sculpted 3D scalloped grass carpet cap!
  if (isW1 && name === 'block_ground_top') {
-  return getDioramaGrassTopParts();
+  return getDioramaGrassTopParts(isDusk);
  }
 
- // W2 Clean Non-Repeating Sculpted Pixar Reef-Rock Pillars (base / mid0 / mid1 / top!)
+ // W2 Underwater Coral Reef: Sculpted reef pillars & chiseled pillowy verdigris limestone masonry
  if (isW2 && name.startsWith('deco_coral')) {
   return getDioramaCoralPillarParts(name);
  }
-
- // W2 Real 3D Chiseled Pillowy Mint-Verdigris Limestone Masonry (both floor & floating platforms!)
  if (isW2 && (name === 'block_seabed_float' || name === 'block_seabed_water' || name === 'block_seabed' || name === 'block_ground' || name === 'block_ground_water' || name === 'block_brick' || name === 'block_wall')) {
   return getDioramaW2StoneParts();
+ }
+
+ // Underground Cavern (Photo 4): Chunky beveled blue-slate cavern masonry with subtle damp moss crevices
+ if (isUg && (name === 'block_ground' || name === 'block_ground_ug')) {
+  const alb = getDioramaTex('ug_brick_albedo.jpg');
+  const nor = getDioramaTex('ug_brick_normal.jpg');
+  const rgh = getDioramaTex('ug_brick_rough.jpg');
+  if (!alb) return undefined;
+  const mat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaUgFloor',
+   color: 0xf0f7ff,
+   map: alb,
+   normalMap: nor,
+   normalScale: new THREE.Vector2(2.1, 2.1),
+   roughnessMap: rgh,
+   roughness: 0.86,
+   metalness: 0.04,
+   envMapIntensity: 0.56,
+   emissive: new THREE.Color(0x182e46),
+   emissiveIntensity: 0.30,
+  });
+  applyWorldSpaceMasonry(mat, 0.50, 0.90, 'ws-ug-brick-v2');
+  return [{ geometry: getSeamlessFloorBox(), material: mat, matrix: I }];
+ }
+ if (isUg && (name === 'block_brick' || name === 'block_brick_ug' || name === 'block_wall' || name === 'block_wall_ug' || name === 'block_hard' || name === 'block_hard_ug')) {
+  const alb = getDioramaTex('ug_brick_albedo.jpg');
+  const nor = getDioramaTex('ug_brick_normal.jpg');
+  const rgh = getDioramaTex('ug_brick_rough.jpg');
+  if (!alb) return undefined;
+  const mat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaUgBlock',
+   color: name.includes('hard') ? 0xdceafb : 0xf2f8ff,
+   map: alb,
+   normalMap: nor,
+   normalScale: new THREE.Vector2(1.95, 1.95),
+   roughnessMap: rgh,
+   roughness: 0.84,
+   metalness: 0.05,
+   envMapIntensity: 0.56,
+   emissive: new THREE.Color(0x182e46),
+   emissiveIntensity: 0.28,
+  });
+  applyBlockPolishShader(mat, 0.88, 'ug-float-brick-v2');
+  return [{ geometry: name.includes('hard') ? getStairBox() : getFloatingBrickBox(), material: mat, matrix: I }];
+ }
+
+ // Volcanic Gothic Castle (Photo 8): Chiseled charcoal-slate ashlar masonry with warm torch & lava underglow
+ if (isCastle && (name === 'block_ground' || name === 'block_ground_castle' || name === 'block_wall' || name === 'block_wall_castle')) {
+  const alb = getDioramaTex('castle_stone_albedo.jpg');
+  const nor = getDioramaTex('castle_stone_normal.jpg');
+  const rgh = getDioramaTex('castle_stone_rough.jpg');
+  if (!alb) return undefined;
+  const mat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaCastleFloor',
+   color: 0xf4f2f8,
+   map: alb,
+   normalMap: nor,
+   normalScale: new THREE.Vector2(2.15, 2.15),
+   roughnessMap: rgh,
+   roughness: 0.82,
+   metalness: 0.06,
+   envMapIntensity: 0.58,
+   emissive: new THREE.Color(0x3a2012),
+   emissiveIntensity: 0.28,
+  });
+  applyWorldSpaceMasonry(mat, 0.46, 0.90, 'ws-castle-stone-v2');
+  return [{ geometry: getSeamlessFloorBox(), material: mat, matrix: I }];
+ }
+ if (isCastle && (name === 'block_brick' || name === 'block_brick_castle' || name === 'block_hard' || name === 'block_hard_castle')) {
+  const alb = getDioramaTex('castle_stone_albedo.jpg');
+  const nor = getDioramaTex('castle_stone_normal.jpg');
+  const rgh = getDioramaTex('castle_stone_rough.jpg');
+  if (!alb) return undefined;
+  const mat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaCastleBlock',
+   color: 0xf6f4fa,
+   map: alb,
+   normalMap: nor,
+   normalScale: new THREE.Vector2(2.0, 2.0),
+   roughnessMap: rgh,
+   roughness: 0.80,
+   metalness: 0.06,
+   envMapIntensity: 0.58,
+   emissive: new THREE.Color(0x3c2214),
+   emissiveIntensity: 0.28,
+  });
+  applyBlockPolishShader(mat, 0.88, 'castle-float-stone-v2');
+  return [{ geometry: name.includes('hard') ? getStairBox() : getFloatingBrickBox(), material: mat, matrix: I }];
+ }
+
+ // Starry Winter Night (Photo 3): Cool frosted stone masonry + seamless sculpted snow overhang cap
+ if (isNight && (name === 'block_ground_top' || name === 'block_ground_top_snow')) {
+  return getDioramaSnowTopParts('night');
+ }
+ if (isNight && (name === 'block_ground' || name === 'block_ground_snow')) {
+  const alb = getDioramaTex('night_brick_albedo.jpg');
+  const nor = getDioramaTex('night_brick_normal.jpg');
+  const rgh = getDioramaTex('night_brick_rough.jpg');
+  if (!alb) return undefined;
+  const mat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaNightFloor',
+   map: alb,
+   normalMap: nor,
+   normalScale: new THREE.Vector2(1.75, 1.75),
+   roughnessMap: rgh,
+   roughness: 0.90,
+   metalness: 0.0,
+   envMapIntensity: 0.42,
+  });
+  applyWorldSpaceMasonry(mat, 0.56, 0.84, 'ws-night-brick-v1');
+  return [{ geometry: getSeamlessFloorBox(), material: mat, matrix: I }];
+ }
+ if (isNight && (name === 'block_brick' || name === 'block_wall' || name === 'block_hard' || name === 'block_hard_snow')) {
+  const alb = getDioramaTex('night_brick_albedo.jpg');
+  const nor = getDioramaTex('night_brick_normal.jpg');
+  const rgh = getDioramaTex('night_brick_rough.jpg');
+  if (!alb) return undefined;
+  const mat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaNightBlock',
+   map: alb,
+   normalMap: nor,
+   normalScale: new THREE.Vector2(1.65, 1.65),
+   roughnessMap: rgh,
+   roughness: 0.88,
+   metalness: 0.0,
+   envMapIntensity: 0.44,
+  });
+  applyBlockPolishShader(mat, 0.84, 'night-float-brick-v1');
+  return [{ geometry: name.includes('hard') ? getStairBox() : getFloatingBrickBox(), material: mat, matrix: I }];
+ }
+
+ // Sunny Snow Day (Photo 5) & Frosty Treetops (Photo 6): Alternating ice-blue & cream frosted bricks + sparkling snow cap
+ if (isSnow && (name === 'block_ground_top' || name === 'block_ground_top_snow')) {
+  return getDioramaSnowTopParts('snow');
+ }
+ if (isSnow && (name === 'block_ground' || name === 'block_ground_snow')) {
+  const alb = getDioramaTex('snow_brick_albedo.jpg');
+  const nor = getDioramaTex('snow_brick_normal.jpg');
+  const rgh = getDioramaTex('snow_brick_rough.jpg');
+  if (!alb) return undefined;
+  const mat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaSnowFloor',
+   map: alb,
+   normalMap: nor,
+   normalScale: new THREE.Vector2(1.75, 1.75),
+   roughnessMap: rgh,
+   roughness: 0.86,
+   metalness: 0.0,
+   envMapIntensity: 0.46,
+  });
+  applyWorldSpaceMasonry(mat, 0.56, 0.86, 'ws-snow-brick-v1');
+  return [{ geometry: getSeamlessFloorBox(), material: mat, matrix: I }];
+ }
+ if (isSnow && (name === 'block_brick' || name === 'block_wall' || name === 'block_hard' || name === 'block_hard_snow')) {
+  const alb = getDioramaTex('snow_brick_albedo.jpg');
+  const nor = getDioramaTex('snow_brick_normal.jpg');
+  const rgh = getDioramaTex('snow_brick_rough.jpg');
+  if (!alb) return undefined;
+  const mat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaSnowBlock',
+   map: alb,
+   normalMap: nor,
+   normalScale: new THREE.Vector2(1.65, 1.65),
+   roughnessMap: rgh,
+   roughness: 0.86,
+   metalness: 0.0,
+   envMapIntensity: 0.46,
+  });
+  applyBlockPolishShader(mat, 0.84, 'snow-float-brick-v1');
+  return [{ geometry: name.includes('hard') ? getStairBox() : getFloatingBrickBox(), material: mat, matrix: I }];
  }
 
  return undefined;
@@ -1266,5 +1542,240 @@ export function buildW2DioramaBackdrop(x0: number, x1: number): THREE.Group {
  b.computeBoundingSphere();
  g.add(b);
 
+ return g;
+}
+
+/** Helper: seamless 32:9 diorama panorama plane with invACES color fidelity & optional subtle shimmer. */
+function makePanoramaPlane(
+ texFile: string,
+ x0: number,
+ x1: number,
+ panH: number,
+ yPos: number,
+ zPos: number,
+ extraGlow?: { color: [number, number, number]; speed: number; bottomBias: boolean },
+): THREE.Mesh {
+ const tex = getDioramaTex(texFile);
+ const totalW = x1 - x0 + 180;
+ const panTileW = panH * (32 / 9);
+ const panGeo = new THREE.PlaneGeometry(totalW, panH, 1, 1);
+ const glowGlsl = extraGlow
+  ? `
+    float pulse = 0.5 + 0.5 * sin(uToyTime * ${extraGlow.speed.toFixed(2)} + vW.x * 0.25);
+    float mask = ${extraGlow.bottomBias ? 'smoothstep(0.42, 0.04, vUv.y)' : 'smoothstep(0.45, 0.92, vUv.y)'};
+    col += vec3(${extraGlow.color[0].toFixed(3)}, ${extraGlow.color[1].toFixed(3)}, ${extraGlow.color[2].toFixed(3)}) * pulse * mask;
+   `
+  : '';
+ const panMat = new THREE.ShaderMaterial({
+  uniforms: {
+   uMap: { value: tex ?? null },
+   uRepX: { value: totalW / panTileW },
+   uToyTime: toyUniforms.uToyTime,
+  },
+  depthWrite: true,
+  vertexShader: 'varying vec2 vUv;varying vec3 vW;void main(){vUv=uv;vW=(modelMatrix*vec4(position,1.0)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader: `
+   uniform sampler2D uMap;
+   uniform float uRepX,uToyTime;
+   varying vec2 vUv;
+   varying vec3 vW;
+   ${INV_ACES_GLSL}
+   void main(){
+    vec2 uv=vec2(fract(vUv.x*uRepX),vUv.y);
+    vec3 s=texture2D(uMap,uv).rgb;
+    vec3 col=invACES(s);
+    ${glowGlsl}
+    gl_FragColor=vec4(col,1.0);
+   }`,
+ });
+ const pan = new THREE.Mesh(panGeo, panMat);
+ pan.position.set((x0 + x1) * 0.5, yPos, zPos);
+ return pan;
+}
+
+/** Helper: instanced drifting ambient particles (snowflakes, cave dust motes, or rising castle embers). */
+function makeAmbientParticles(
+ x0: number,
+ x1: number,
+ count: number,
+ mode: 'snow' | 'ember' | 'mote',
+ seed: number,
+): THREE.InstancedMesh {
+ const r = rand(seed);
+ const col = mode === 'ember' ? [1.0, 0.52, 0.14] : mode === 'mote' ? [1.0, 0.90, 0.62] : [0.95, 0.98, 1.0];
+ const speedY = mode === 'ember' ? 1.15 : mode === 'mote' ? 0.22 : -0.85;
+ const mat = new THREE.ShaderMaterial({
+  uniforms: { uToyTime: toyUniforms.uToyTime },
+  transparent: true,
+  depthWrite: false,
+  blending: mode === 'snow' ? THREE.NormalBlending : THREE.AdditiveBlending,
+  vertexShader: `
+   uniform float uToyTime;
+   varying float vAlpha;
+   void main(){
+    vec3 p = position;
+    vec4 wp0 = vec4(p, 1.0);
+    #ifdef USE_INSTANCING
+    float sd = instanceMatrix[3].x * 1.7 + instanceMatrix[3].z * 3.1;
+    float cycle = mod(uToyTime * ${(Math.abs(speedY)).toFixed(2)} * (0.65 + 0.5 * fract(sin(sd) * 43758.5)) + sd * 3.7, 13.0);
+    float dy = ${speedY >= 0 ? 'cycle' : '(13.0 - cycle)'};
+    p.y += (dy - 6.5) / max(0.02, instanceMatrix[1].y);
+    p.x += sin(uToyTime * 1.6 + sd) * 0.35 / max(0.02, instanceMatrix[0].x);
+    wp0 = instanceMatrix * vec4(p, 1.0);
+    vAlpha = smoothstep(0.0, 1.8, dy) * smoothstep(13.0, 10.5, dy) * (0.55 + 0.45 * sin(uToyTime * 3.2 + sd * 5.0));
+    #else
+    vAlpha = 0.8;
+    #endif
+    gl_Position = projectionMatrix * viewMatrix * modelMatrix * wp0;
+   }`,
+  fragmentShader: `
+   varying float vAlpha;
+   void main(){
+    gl_FragColor = vec4(${col[0].toFixed(2)}, ${col[1].toFixed(2)}, ${col[2].toFixed(2)}, vAlpha * ${mode === 'ember' ? '0.92' : mode === 'mote' ? '0.52' : '0.78'});
+   }`,
+ });
+ const mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 7, 6), mat, count);
+ const m = new THREE.Matrix4();
+ for (let i = 0; i < count; i++) {
+  const sc = mode === 'ember' ? 0.035 + r() * 0.055 : mode === 'mote' ? 0.028 + r() * 0.042 : 0.04 + r() * 0.055;
+  mesh.setMatrixAt(i, m.makeScale(sc, sc, sc).setPosition(x0 + r() * (x1 - x0), 7.5, -1.0 - r() * 9.5));
+ }
+ mesh.computeBoundingSphere();
+ return mesh;
+}
+
+/** Underground Crystal Cavern Diorama (Photo 4): seamless cavern panorama, glowing amethyst/cyan crystals & sunbeam dust motes! */
+export function buildUgDioramaBackdrop(x0: number, x1: number, root: THREE.Group): THREE.Group {
+ const g = new THREE.Group();
+ g.add(makePanoramaPlane('ug_bg_panorama.jpg', x0, x1, 23.6, 7.1, -19.5));
+
+ // Grounded glowing amethyst & cyan crystal clusters tucked cleanly behind Mario's cavern floor rim
+ const r = rand(402);
+ const lights: { x: number; y: number; z: number; color: number; power: number }[] = [];
+ for (let x = x0 + 6; x < x1 - 6; x += 6.2 + r() * 4.8) {
+  const isCyan = r() > 0.48;
+  const sc = 0.85 + r() * 0.55;
+  const prop = makeDioramaPropMesh(
+   isCyan ? 'prop_crystal_cyan.png' : 'prop_crystal_amethyst.png',
+   1.35 * sc,
+   1.35 * sc,
+   0.0,
+   1.0,
+   false,
+   r() > 0.5,
+  );
+  prop.position.set(x, 1.98, -0.82 - r() * 0.55);
+  g.add(prop);
+  lights.push({ x, y: 3.4, z: -0.6, color: isCyan ? 0x52e0ff : 0xc068ff, power: 4.5 });
+ }
+ g.add(makeAmbientParticles(x0, x1, Math.min(180, Math.round((x1 - x0) * 1.1)), 'mote', 409));
+ root.userData.lights = lights;
+ return g;
+}
+
+/** Volcanic Gothic Castle Diorama (Photo 8): soaring cathedral arches, pulsing magma glow, flickering torch lights & rising embers! */
+export function buildCastleDioramaBackdrop(x0: number, x1: number, root: THREE.Group): THREE.Group {
+ const g = new THREE.Group();
+ g.add(makePanoramaPlane('castle_bg_panorama.jpg', x0, x1, 24.0, 6.9, -20.0, { color: [0.22, 0.08, 0.02], speed: 2.2, bottomBias: true }));
+ g.add(makeAmbientParticles(x0, x1, Math.min(220, Math.round((x1 - x0) * 1.4)), 'ember', 804));
+ const lights: { x: number; y: number; z: number; color: number; power: number }[] = [];
+ for (let x = x0 + 6; x < x1 - 4; x += 9.5) {
+  lights.push({ x, y: 6.2, z: -1.4, color: 0xff9a40, power: 7.5 });
+ }
+ root.userData.lights = lights;
+ return g;
+}
+
+/** Starry Winter Night Diorama (Photo 3): full-moon nebula sky, snow-capped eye-hills, snow apron & drifting snowflakes! */
+export function buildNightDioramaBackdrop(x0: number, x1: number, high: boolean): THREE.Group {
+ const g = new THREE.Group();
+ g.add(makePanoramaPlane('night_bg_panorama.jpg', x0, x1, 25.4, high ? 5.0 : 7.05, -22.0));
+ if (!high) {
+  const apronW = x1 - x0 + 40;
+  const apronGeo = new THREE.PlaneGeometry(apronW, 1.4, 1, 1);
+  apronGeo.rotateX(-Math.PI / 2);
+  const apronMat = new THREE.ShaderMaterial({
+   transparent: true,
+   depthWrite: false,
+   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+   fragmentShader: 'varying vec2 vUv;void main(){float a=1.0-smoothstep(0.05,0.85,vUv.y);gl_FragColor=vec4(0.56,0.68,0.86,a*0.85);}',
+  });
+  const apron = new THREE.Mesh(apronGeo, apronMat);
+  apron.position.set((x0 + x1) * 0.5, 1.985, -1.12);
+  g.add(apron);
+ }
+ g.add(makeAmbientParticles(x0, x1, Math.min(220, Math.round((x1 - x0) * 1.2)), 'snow', 301));
+ return g;
+}
+
+/** Sunny Snow Day (Photo 5) & Frosty Alpine Twilight (Photo 6) Diorama: crisp alpine vistas & falling snow! */
+export function buildSnowDioramaBackdrop(x0: number, x1: number, high: boolean, twilight: boolean): THREE.Group {
+ const g = new THREE.Group();
+ g.add(
+  makePanoramaPlane(
+   twilight ? 'snow_twilight_bg_panorama.jpg' : 'snow_bg_panorama.jpg',
+   x0,
+   x1,
+   25.6,
+   high || twilight ? 4.85 : 7.05,
+   -22.0,
+  ),
+ );
+ if (!high && !twilight) {
+  const apronW = x1 - x0 + 40;
+  const apronGeo = new THREE.PlaneGeometry(apronW, 1.4, 1, 1);
+  apronGeo.rotateX(-Math.PI / 2);
+  const apronMat = new THREE.ShaderMaterial({
+   transparent: true,
+   depthWrite: false,
+   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+   fragmentShader: 'varying vec2 vUv;void main(){float a=1.0-smoothstep(0.05,0.85,vUv.y);gl_FragColor=vec4(0.84,0.92,0.99,a*0.88);}',
+  });
+  const apron = new THREE.Mesh(apronGeo, apronMat);
+  apron.position.set((x0 + x1) * 0.5, 1.985, -1.12);
+  g.add(apron);
+ }
+ g.add(makeAmbientParticles(x0, x1, Math.min(240, Math.round((x1 - x0) * 1.35)), 'snow', twilight ? 603 : 501));
+ return g;
+}
+
+/** Sunlit Tropical Ocean Horizon Diorama (Photo 7): cerulean clouds, distant lighthouse islands & sailboats behind live 3D ocean! */
+export function buildOceanDioramaBackdrop(x0: number, x1: number): THREE.Group {
+ const g = new THREE.Group();
+ // Positioned cleanly behind the 3D animated sea so horizon aligns naturally at sea level!
+ g.add(makePanoramaPlane('ocean_bg_panorama.jpg', x0 - 40, x1 + 40, 44.0, 10.6, -52.0));
+ return g;
+}
+
+/** World 8 Golden-Crimson Sunset Valley Diorama (8-1, 8-2, 8-3): dramatic sunset clouds, silhouetted fortress towers & warm grass! */
+export function buildDuskDioramaBackdrop(x0: number, x1: number, high: boolean): THREE.Group {
+ const g = new THREE.Group();
+ g.add(makePanoramaPlane('dusk_bg_panorama.jpg', x0, x1, 26.0, high ? 5.0 : 7.05, -22.0));
+ if (!high) {
+  const gsAlb = getDioramaTex('w1_grass_surface_albedo.jpg');
+  const apronW = x1 - x0 + 40;
+  const apronGeo = new THREE.PlaneGeometry(apronW, 1.25, 1, 1);
+  apronGeo.rotateX(-Math.PI / 2);
+  const apronMat = new THREE.ShaderMaterial({
+   uniforms: { uMap: { value: gsAlb ?? null }, uRepX: { value: apronW / 2.2 } },
+   transparent: true,
+   depthWrite: false,
+   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+   fragmentShader: `
+    uniform sampler2D uMap;
+    uniform float uRepX;
+    varying vec2 vUv;
+    ${INV_ACES_GLSL}
+    void main(){
+     vec2 uv=vec2(fract(vUv.x*uRepX),fract(vUv.y*1.2));
+     vec3 col=invACES(texture2D(uMap,uv).rgb)*vec3(0.72,0.62,0.44);
+     float alpha=1.0-smoothstep(0.05,0.82,vUv.y);
+     gl_FragColor=vec4(col,alpha);
+    }`,
+  });
+  const apron = new THREE.Mesh(apronGeo, apronMat);
+  apron.position.set((x0 + x1) * 0.5, 1.985, -1.08);
+  g.add(apron);
+ }
  return g;
 }

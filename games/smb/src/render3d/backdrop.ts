@@ -12,7 +12,16 @@ import type {Kit} from './kit.js';
 import {applyCloudShader,applyVelvetMicroShader,applyWindSway,toyHillGeometry} from './scenery.js';
 import {toyUniforms,isOceanBridgeLevel,isHighAltitudeLevel} from './toy-uniforms.js';
 import {getToyExtraTex,getToyPbrSet} from './toy-materials.js';
-import {buildW1DioramaBackdrop,buildW2DioramaBackdrop} from './diorama-poc.js';
+import {
+ buildW1DioramaBackdrop,
+ buildW2DioramaBackdrop,
+ buildUgDioramaBackdrop,
+ buildCastleDioramaBackdrop,
+ buildNightDioramaBackdrop,
+ buildSnowDioramaBackdrop,
+ buildOceanDioramaBackdrop,
+ buildDuskDioramaBackdrop,
+} from './diorama-poc.js';
 
 const rand=(seed:number)=>()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;};
 const PH_TEX_BASE=import.meta.env.BASE_URL+'assets3d/ph/tex/';
@@ -306,36 +315,15 @@ function oceanBridgeBackdrop(kit:Kit|undefined,x0:number,x1:number,theme:string)
  const sea=new THREE.Mesh(geo,seaMat);sea.receiveShadow=true;g.add(sea);
 
  // Warm terracotta brick-arch masonry piers rising out of the ocean flush under the wooden bridge deck (Photo 7!)
- const pierMats:THREE.Matrix4[]=[],q=new THREE.Quaternion(),e=new THREE.Euler(),s=new THREE.Vector3(),p=new THREE.Vector3();
+ const pierMats:THREE.Matrix4[]=[],q=new THREE.Quaternion(),s=new THREE.Vector3(),p=new THREE.Vector3();
  for(let x=x0+18;x<x1;x+=20){
   pierMats.push(new THREE.Matrix4().compose(p.set(x,1.68,-1.25),q,s.set(1.0,1.0,1.0)));
  }
  g.add(instanceKit(kit,'tb_bridge_pier',pierMats,undefined,undefined,true));
 
- // Sculpted rocky tropical islands with palms & striped lighthouses!
- const iMats:THREE.Matrix4[]=[];
- for(let x=x0-10;x<x1+40;x+=30+r()*24){
-  const z=-36-r()*54,sc=0.92+r()*0.72;
-  iMats.push(new THREE.Matrix4().compose(p.set(x,0.38,z),q.setFromEuler(e.set(0,(r()-0.5)*0.9,0)),s.set(sc,sc,sc)));
- }
- g.add(instanceKit(kit,'tb_island',iMats,undefined,undefined,false));
-
- // Crisp miniature white sailboats dotting the sunlit sea!
- const bMats:THREE.Matrix4[]=[];
- for(let x=x0;x<x1+30;x+=20+r()*18){
-  const z=-26-r()*54,sc=1.05+r()*0.65;
-  bMats.push(new THREE.Matrix4().compose(p.set(x,0.68,z),q.setFromEuler(e.set(0,(r()<0.5?0.28:-0.28)+(r()-0.5)*0.45,0)),s.set(sc,sc,sc)));
- }
- g.add(instanceKit(kit,'tb_sailboat',bMats,undefined,undefined,false));
-
- // Horizon cumulus bank + sky clouds (Photo 7!)
- const hzMats:THREE.Matrix4[]=[];
- for(let x=x0-40;x<x1+60;x+=22+r()*18){
-  const k=3.2+r()*2.6;
-  hzMats.push(new THREE.Matrix4().compose(p.set(x,2.4+r()*2.8,-95-r()*35),q,s.set(k*1.3,k*1.1,k)));
- }
- g.add(instanceKit(kit,'tb_cloud',hzMats,m=>applyCloudShader(m,theme),undefined,false));
- g.add(skyPuffClouds(kit,x0-40,x1+40,theme,81));
+ // Photorealistic Pixar ocean horizon panorama (sunlit cerulean clouds, lighthouse islands & sailboats) behind the animated 3D sea!
+ g.add(buildOceanDioramaBackdrop(x0,x1));
+ void r;void theme;
  return g;
 }
 
@@ -613,53 +601,27 @@ export function buildBackdrop(theme:string,areaWidthPx:number,wallMaterial?:THRE
    g.add(buildW1DioramaBackdrop(x0,x1,high));
    return g;
   }
-  const baseY=high?-3.6:1.05;
-
-  if(!high){
-   const soil=new THREE.Mesh(
-    new THREE.BoxGeometry(x1-x0,6.2,3.4),
-    new THREE.MeshStandardMaterial({color:isSnow?0x506278:theme==='night'?0x1c283a:0x4a2e1a,roughness:0.96}),
-   );
-   soil.position.set((x0+x1)/2,-2.1,-2.7);soil.receiveShadow=true;g.add(soil);
+  if(theme==='dusk'){
+   g.add(buildDuskDioramaBackdrop(x0,x1,high));
+   return g;
   }
-
-  // Exact Photo 1 warm golden-sage meadow, Photo 3 moonlit snow, Photo 5 crisp snow day, Photo 6 misty sunrise!
-  const nearLo=isSnow?(theme==='night'?0x6e88b2:0xd8eaf8):theme==='night'?0x1e4252:theme==='dusk'?0x3d6434:0x54823c;
-  const nearHi=isSnow?(theme==='night'?0xbcd4f0:0xffffff):theme==='night'?0x3c7280:theme==='dusk'?0x84a450:0x92be5e;
-  const farLo=isSnow?(theme==='night'?0x4a648e:0xb4d4ec):theme==='night'?0x163448:theme==='dusk'?0x4c5e4a:0x608e54;
-  const farHi=isSnow?(theme==='night'?0x8caad4:0xf2f8ff):theme==='night'?0x305a72:theme==='dusk'?0x9c8062:0x96be78;
-  const sheen=isSnow?0xe4f4ff:theme==='night'?0x66b8d8:theme==='dusk'?0xffcc88:0xe2f4b2;
-  const mtn1=isSnow?(theme==='night'?0x364a78:theme==='snowTwilight'?0xb8c0da:0xa8cce8):theme==='night'?0x203464:theme==='dusk'?0x7a5068:0x8ac0e8;
-  const mtn2=isSnow?(theme==='night'?0x485e8c:theme==='snowTwilight'?0xd0cfe0:0xc4dff4):theme==='night'?0x2d4276:theme==='dusk'?0xa86c74:0xadd4f0;
-
-  const amp=high?3.2:2.1;
-  g.add(terrain(x0,x1,-1.4,-32,baseY,amp,nearLo,nearHi,1.3,1.8,4,sheen,isSnow?'snow':'grass'));
-  g.add(terrain(x0-60,x1+60,-30,-95,baseY-0.2,5.6,farLo,farHi,4.1,3.5,2,sheen,isSnow?'snow':'grass'));
-  g.add(toyBackdropTrees(kit,x0,x1,-6,-36,baseY,amp,7,Math.min(220,Math.round((x1-x0)*0.60)),theme,isSnow));
-  g.add(toyBackdropBushes(kit,x0,x1,baseY,amp,23,Math.min(140,Math.round((x1-x0)*0.38)),theme,isSnow));
-  g.add(distantEyeHills(x0,x1,baseY,amp,theme,isSnow,31));
-  if(!isSnow&&!high&&theme!=='night')g.add(meadowFlowers(x0,x1,baseY,amp,53));
-  if(theme==='night')g.add(nightFullMoons(x0,x1));
-  // Photo 6 (6-3 Frosty Treetops): warm amber glowing lanterns tucked into the snowy alpine canopy valley!
-  if(theme==='snowTwilight'){
-   const r=rand(63),lGeo=new THREE.SphereGeometry(0.18,10,8);
-   const lMat=new THREE.MeshBasicMaterial({color:new THREE.Color().setRGB(3.8,2.4,0.85,THREE.LinearSRGBColorSpace)});
-   const lCount=Math.min(80,Math.round((x1-x0)*0.45));
-   const lm=new THREE.InstancedMesh(lGeo,lMat,lCount),mat4=new THREE.Matrix4();
-   for(let i=0;i<lCount;i++){
-    const lx=x0+r()*(x1-x0),lz=-6-r()*22,ly=0.5+r()*5.5;
-    lm.setMatrixAt(i,mat4.makeTranslation(lx,ly,lz));
-   }
-   lm.computeBoundingSphere();g.add(lm);
+  if(theme==='night'){
+   g.add(buildNightDioramaBackdrop(x0,x1,high));
+   return g;
   }
-  g.add(skyPuffClouds(kit,x0-30,x1+30,theme,67));
-  g.add(mountains(x0*2.5,x1*1.4,-145,baseY-7,15,mtn1,9));
-  g.add(mountains(x0*3.2,x1*1.6,-220,baseY-9,23,mtn2,17));
+  if(theme==='snow'||theme==='snowTwilight'||isSnow){
+   g.add(buildSnowDioramaBackdrop(x0,x1,high,theme==='snowTwilight'));
+   return g;
+  }
+ }
+
+ if(theme==='underground'){
+  g.add(buildUgDioramaBackdrop(x0,x1,g));
   return g;
  }
 
- if(theme==='underground'||theme==='castle'){
-  g.add(caveOrCastleBackdrop(kit,theme,x0,x1,g));
+ if(theme==='castle'){
+  g.add(buildCastleDioramaBackdrop(x0,x1,g));
   return g;
  }
 

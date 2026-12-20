@@ -45,7 +45,7 @@ export const THEMES:Record<string,Theme>={
   sun:0xffb86c,sunI:3.1,sunDir:[-0.65,0.42,0.55],
   hemiSky:0x9482cc,hemiGround:0x583328,hemiI:0.62,
   env:0.55,bloom:0.26,
-  rimColor:0xffcf88,rimStrength:0.52,dofBlur:0.95,
+  rimColor:0xffcf88,rimStrength:0.52,dofBlur:0.18,
  },
  snow:{
   skyTop:'#3a96ee',skyMid:'#86c8fa',skyBottom:'#eaf6ff',
@@ -53,7 +53,7 @@ export const THEMES:Record<string,Theme>={
   sun:0xfff9ee,sunI:2.95,sunDir:[-0.48,0.70,0.52],
   hemiSky:0xd2ecff,hemiGround:0x829eb8,hemiI:0.78,
   env:0.70,bloom:0.16,
-  rimColor:0xeaf7ff,rimStrength:0.38,dofBlur:0.92,
+  rimColor:0xeaf7ff,rimStrength:0.38,dofBlur:0.18,
  },
  snowTwilight:{
   skyTop:'#728ec0',skyMid:'#bab6d8',skyBottom:'#f8d8d0',
@@ -61,7 +61,7 @@ export const THEMES:Record<string,Theme>={
   sun:0xffdfc4,sunI:2.60,sunDir:[-0.58,0.50,0.54],
   hemiSky:0xbccae8,hemiGround:0x726882,hemiI:0.76,
   env:0.64,bloom:0.22,
-  rimColor:0xffe4dc,rimStrength:0.46,dofBlur:0.95,
+  rimColor:0xffe4dc,rimStrength:0.46,dofBlur:0.18,
  },
  sky:{
   skyTop:'#1e6ed8',skyMid:'#5aaaf4',skyBottom:'#dceeff',
@@ -77,7 +77,7 @@ export const THEMES:Record<string,Theme>={
   sun:0xd0e2ff,sunI:2.05,sunDir:[-0.48,0.68,0.54],
   hemiSky:0x708ce2,hemiGround:0x243050,hemiI:0.56,
   env:0.42,bloom:0.28,
-  rimColor:0xb4d6ff,rimStrength:0.50,dofBlur:0.92,
+  rimColor:0xb4d6ff,rimStrength:0.50,dofBlur:0.18,
  },
  underground:{
   skyTop:'#050811',skyMid:'#0b1222',skyBottom:'#131e34',
@@ -85,7 +85,7 @@ export const THEMES:Record<string,Theme>={
   sun:0xdce8ff,sunI:2.05,sunDir:[-0.35,0.74,0.60],
   hemiSky:0x7e94c0,hemiGround:0x22283c,hemiI:0.86,
   env:0.46,bloom:0.32,
-  rimColor:0x9ad8ff,rimStrength:0.44,dofBlur:0.75,
+  rimColor:0x9ad8ff,rimStrength:0.44,dofBlur:0.18,
  },
  water:{
   skyTop:'#28bce8',skyMid:'#0d7cc4',skyBottom:'#083a74',
@@ -101,7 +101,7 @@ export const THEMES:Record<string,Theme>={
   sun:0xffe4c6,sunI:2.15,sunDir:[-0.32,0.70,0.62],
   hemiSky:0x8c94aa,hemiGround:0x8c3010,hemiI:0.88,
   env:0.48,bloom:0.38,
-  rimColor:0xffa448,rimStrength:0.54,dofBlur:0.65,
+  rimColor:0xffa448,rimStrength:0.54,dofBlur:0.18,
  },
 };
 

@@ -317,12 +317,11 @@ export class World{
   const pipe=kind==='pipe'||kind==='sidePipe'?pipeTint(palette,id):undefined,put=(name:string,x:number,y:number,dz=0)=>this.pool(name,theme,palette,pipe).add(this.m.makeTranslation(x,y,dz));
   switch(kind){
    case 'ground':{const above=kindOf(s.tiles.get(`${col},${row-1}`)??0);
-    // In W1 Diorama, keep the plush sculpted grass carpet continuous UNDER pipes & stair bases (Photo 1 — zero 90° grass notches!)
-    const exposed=GRASS_THEMES.has(theme)&&(this.visualTheme==='ground'?(above==='pipe'||above==='hard'||!SOLIDISH.has(above)):!SOLIDISH.has(above));
+    const outdoorCarpet=this.visualTheme==='ground'||this.visualTheme==='dusk'||this.visualTheme==='night'||this.visualTheme==='snow'||this.visualTheme==='snowTwilight';
+    // Keep the plush sculpted grass/snow carpet continuous UNDER pipes & stair bases (zero 90° notches!)
+    const exposed=GRASS_THEMES.has(theme)&&(outdoorCarpet?(above==='pipe'||above==='hard'||!SOLIDISH.has(above)):!SOLIDISH.has(above));
     const modelName=this.visualTheme==='water'&&row<13?'block_seabed_float':exposed?'block_ground_top':'block_ground';
-    const keepUpright=this.visualTheme==='ground'||this.visualTheme==='water';
-    const rot=keepUpright?0:((col*7+row*13)&3)*(Math.PI*0.5);
-    this.pool(modelName,theme,palette,pipe).add(this.m.makeRotationY(exposed?(keepUpright?0:(col&1)?Math.PI:0):rot).setPosition(col+0.5,14.5-row,0));
+    this.pool(modelName,theme,palette,pipe).add(this.m.makeTranslation(col+0.5,14.5-row,0));
     break;}
    // Item bricks (85-89) are the brick picture in 2D (nothing gives their contents away): drawn with the brick model, bumping like a brick.
    case 'wall':if(id>=85&&id<=89){this.pool('block_wall',theme,palette,undefined,1,'block_brick').add(this.m.makeTranslation(col+0.5,14.5-row+bump,0));break;}put('block_wall',col+0.5,14.5-row);break;
@@ -341,7 +340,7 @@ export class World{
    // A hard block carrying a cannon barrel is drawn as the blaster's skull pedestal (8-2's brick row), so the column is one piece as in the 2D picture.
    case 'hard':if(s.tiles.get(`${col},${row-1}`)===100){this.pool('block_hard',theme,palette,undefined,1,'cannon').add(this.m.makeTranslation(col+0.5,14.5-row,0));break;}
     put('block_hard',col+0.5,14.5-row);
-    if(this.visualTheme==='ground'&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'){
+    if((this.visualTheme==='ground'||this.visualTheme==='dusk'||this.visualTheme==='night'||this.visualTheme==='snow'||this.visualTheme==='snowTwilight')&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'){
      this.pool('stair_shadow',theme,palette).add(this.m.makeTranslation(col+0.5,14.0-row,0));
     }
     break;
@@ -351,24 +350,20 @@ export class World{
     // so they still project exactly where the 2D picture draws them.
     const c=this.camera,k=(c.z-CASTLE_BACK)/c.z,x=c.x+(col+0.5-c.x)*k,y=c.y+(14.5-row-c.y)*k;
     this.pool(id===71?'castle_brick':id===69||id===73?'castle_crenel':'castle_dark',theme,palette).add(this.m.makeScale(k,k,k).setPosition(x,y,CASTLE_BACK));break;}
-   case 'pipe':
-    // Per tile, so shafts without a cap (pipes reaching the ceiling) are drawn too.
-    // In W1 Diorama, fit the 2-wide cylinder cleanly onto the 1-tile-deep grass carpet (scaleZ=0.56, dz=-0.04 -> zero downward overhang dip!)
+   case 'pipe':{
+    const outdoorPipe=this.visualTheme==='ground'||this.visualTheme==='dusk'||this.visualTheme==='night'||this.visualTheme==='snow'||this.visualTheme==='snowTwilight';
     if(isPipeTop(id)){
-     if(this.visualTheme==='ground')this.pool('pipe_top',theme,palette,pipe).add(this.m.makeScale(1,1,0.56).setPosition(col+1,14.5-row,-0.04));
+     if(outdoorPipe)this.pool('pipe_top',theme,palette,pipe).add(this.m.makeScale(1,1,0.56).setPosition(col+1,14.5-row,-0.04));
      else put('pipe_top',col+1,14.5-row);
     }else if(isPipeBody(id)){
-     if(this.visualTheme==='ground')this.pool('pipe_body',theme,palette,pipe).add(this.m.makeScale(1,1,0.56).setPosition(col+1,14.5-row,-0.04));
+     if(outdoorPipe)this.pool('pipe_body',theme,palette,pipe).add(this.m.makeScale(1,1,0.56).setPosition(col+1,14.5-row,-0.04));
      else put('pipe_body',col+1,14.5-row);
-     // Grounded directional contact shadow + grass-tuft collar right on top of the velvety grass carpet!
-     if(this.visualTheme==='ground'&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'){
+     if(outdoorPipe&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'){
       this.pool('pipe_shadow',theme,palette).add(this.m.makeTranslation(col+1,14.0-row,0));
      }
     }
-    // A right-column tile whose left column is not this pipe (a side pipe joins there, as at the 1-2 entry) still carries the
-    // vertical pipe down to the ground, so the two pipes meet instead of the shaft stopping above the joint.
     else{const left=s.tiles.get(`${col-1},${row}`);if(id===21&&left!==20&&left!==21)put('pipe_body',col,14.5-row);else if((id===17||id===19)&&left!==16&&left!==18)put('pipe_top',col,14.5-row);}
-    break;
+    break;}
    case 'sidePipe':
     // Upper-row tiles carry the 2-tall horizontal piece; rotated so the lip faces left (-X).
     if(id===28||id===29||id===30||id===107)this.pool(id===28||id===107?'pipe_top':'pipe_body',theme,palette,pipe).add(this.m.makeRotationZ(Math.PI/2).setPosition(col+0.5,14-row,0));

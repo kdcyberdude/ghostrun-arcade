@@ -263,38 +263,41 @@ const DEPTH:Record<Cluster['kind'],number>={hill:5.2,bush:1.7,cloud:11.5,tree:1.
 
 export function buildStatics(layout:Layout,theme:string,kit?:Kit,snow=false):THREE.Group{
  const root=new THREE.Group();
- const isW1Diorama=theme==='ground'&&!snow;
+ const isSnowBiome=snow||theme==='snow'||theme==='snowTwilight'||theme==='night';
+ const isDioramaOutdoor=theme==='ground'||theme==='dusk'||theme==='night'||theme==='snow'||theme==='snowTwilight';
  for(const c of layout.clusters){
   const w=c.col1-c.col0+1,h=c.row1-c.row0+1,x=c.col0+w/2,yBase=14-c.row1,d=DEPTH[c.kind];
-  if(isW1Diorama){
-   // In our Hybrid 2.5D W1 Overworld POC, the seamless Pixar panorama already renders iconic striped eye-hills & clouds;
+  if(isDioramaOutdoor){
+   // Across all Hybrid 2.5D Diorama outdoor themes, the seamless Pixar panorama renders iconic eye-hills, moons & clouds;
    // foreground SMB bushes & trees render as crisp edge-decontaminated Pixar diorama props with soft contact shadows!
    if(c.kind==='hill'||c.kind==='cloud')continue;
    const grp=new THREE.Group();
    const z=c.kind==='bush'?-0.76:-1.02;
    if(c.kind==='bush'){
-    // Vary scale, horizontal flip, subtle leaf tint & organic spacing so bush clusters NEVER look like stamped clones!
-    const count=w>=4?3:w>=2.5?2:1;
-    const tints=[0xffffff,0xeef6e0,0xdcecd0];
+    const count=isSnowBiome?1:(w>=4?3:w>=2.5?2:1);
+    const tints=theme==='dusk'?[0xffe0b2,0xf0cca0,0xe6be94]:isSnowBiome?(theme==='night'?[0xb6d0f4]:[0xffffff]):[0xffffff,0xeef6e0,0xdcecd0];
     for(let i=0;i<count;i++){
      const seed=(Math.abs(Math.round(x*13)+i*37))%97;
      const hVar=count===3?(i===1?1.24:i===0?0.94:0.86):(count===2?(i===0?1.12:0.90):1.02);
-     const bh=hVar*(0.94+(seed%13)*0.012);
-     const bw=bh*(1.22+(seed%7)*0.032);
+     const bh=isSnowBiome?(1.15+(seed%9)*0.025):hVar*(0.94+(seed%13)*0.012);
+     const bw=isSnowBiome?(bh*1.58):bh*(1.22+(seed%7)*0.032);
      const bx=(count===1?0:(i/(count-1)-0.5)*(w*0.52)+(i===1?0.06:-0.04));
      const flip=((seed+i)&1)===1;
-     const prop=makeDioramaPropMesh('prop_w1_bush.png',bw,bh,0.028,1.8+(seed%5)*0.12,false,flip,tints[(seed+i)%tints.length]);
+     const file=isSnowBiome?'prop_snow_bush_fence.png':'prop_w1_bush.png';
+     const prop=makeDioramaPropMesh(file,bw,bh,isSnowBiome?0.014:0.028,1.8+(seed%5)*0.12,false,flip,tints[(seed+i)%tints.length]);
      prop.position.set(bx,-0.02,(i%2)*0.16);
-     const sh=makeContactShadow(bw*0.92,0.72,0.82);
+     const sh=makeContactShadow(bw*0.90,0.70,isSnowBiome?0.62:0.82);
      sh.position.set(bx+0.14,0.085,(i%2)*0.14);
      grp.add(prop,sh);
     }
    }else{
     const th=Math.max(2.6,h*1.12);
-    const tw=th*0.78;
+    const tw=th*(isSnowBiome?0.84:0.78);
     const flip=(Math.abs(Math.round(x))&1)===1;
-    const prop=makeDioramaPropMesh('prop_w1_tree.png',tw,th,0.042,1.6,false,flip);
-    const sh=makeContactShadow(tw*0.95,1.05,0.84);
+    const file=isSnowBiome?'prop_snow_pine.png':'prop_w1_tree.png';
+    const tint=theme==='dusk'?0xf5cfa0:theme==='night'?0xbad2f2:0xffffff;
+    const prop=makeDioramaPropMesh(file,tw,th,isSnowBiome?0.026:0.042,1.6,false,flip,tint);
+    const sh=makeContactShadow(tw*0.95,1.05,isSnowBiome?0.64:0.84);
     sh.position.set(0.18,0.085,0);
     grp.add(prop,sh);
    }

@@ -185,6 +185,15 @@ document.querySelector('#start')!.addEventListener('click',start);
  document.querySelector('#all-levels-open')?.addEventListener('click',()=>levelsDialog?.showModal());
  document.querySelector('#levels-close')?.addEventListener('click',()=>levelsDialog?.close());
  levelsDialog?.addEventListener('click',e=>{if(e.target===levelsDialog){const r=levelsDialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)levelsDialog.close();}});
+ // Subtle ambient pointer parallax on the lobby hero backdrop (respects reduced-motion).
+ const heroBackdrop=document.querySelector<HTMLElement>('.hero-backdrop');
+ const lobbyEl=document.querySelector<HTMLElement>('#lobby');
+ if(heroBackdrop&&lobbyEl&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+  let rafId=0,tx=0,ty=0;
+  const applyParallax=()=>{rafId=0;heroBackdrop.style.setProperty('--hero-px',`${tx.toFixed(1)}px`);heroBackdrop.style.setProperty('--hero-py',`${ty.toFixed(1)}px`);};
+  lobbyEl.addEventListener('pointermove',e=>{if(shell.playing||e.pointerType!=='mouse')return;tx=((e.clientX/Math.max(1,innerWidth))-0.5)*-18;ty=((e.clientY/Math.max(1,innerHeight))-0.5)*-10;if(!rafId)rafId=requestAnimationFrame(applyParallax);},{passive:true});
+  lobbyEl.addEventListener('pointerleave',()=>{tx=0;ty=0;if(!rafId)rafId=requestAnimationFrame(applyParallax);});
+ }
 }
 document.querySelector('#pause')!.addEventListener('click',pause);document.querySelector('#mute')!.addEventListener('click',()=>{mute();void activate();});
 for(const button of document.querySelectorAll<HTMLButtonElement>('[data-button]')){
