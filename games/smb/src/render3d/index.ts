@@ -19,13 +19,27 @@ import nesPalette from '../../assets/nes-rgb-palette.json';
 const query=new URLSearchParams(location.search);
 /** Output heights (16:15 game frame): 0.5K (480p), 1K (960p), 2K (1440p), 4K (2160p). `?res=` picks one at load (older 960p/1080p links still work), `?scale=` too. */
 export const RESOLUTIONS:Record<string,number>={'0.5K':480,'1K':960,'960p':960,'1080p':1080,'2K':1440,'4K':2160};
+export type GpuTier='high'|'mid'|'low'|'software';
+function detectGpuTier(gl:WebGLRenderingContext|WebGL2RenderingContext):{tier:GpuTier;renderer:string}{
+ const dbg=gl.getExtension('WEBGL_debug_renderer_info');
+ const raw=String((dbg?gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL):null)??gl.getParameter(gl.RENDERER)??'');
+ const mobile=typeof matchMedia==='function'&&matchMedia('(pointer: coarse)').matches;
+ if(/swiftshader|llvmpipe|softpipe|software|microsoft basic render/i.test(raw))return {tier:'software',renderer:raw};
+ if(!mobile&&(/nvidia|geforce|\brtx\b|\bgtx\b|quadro|titan|radeon\s*(rx|pro|vii|vega|r9)|rdna|navi|apple\s*m\d/i.test(raw)||(/apple gpu/i.test(raw)&&/mac/i.test(navigator.platform||navigator.userAgent)))){
+  return {tier:'high',renderer:raw};
+ }
+ if(mobile||/mali|adreno|powervr|immortalis|tegra|xclipse/i.test(raw))return {tier:'low',renderer:raw};
+ return {tier:'mid',renderer:raw};
+}
 export class Renderer3D{
  private gl:THREE.WebGLRenderer;private atmosphere:Atmosphere;private kit=new Kit();private world!:World;private entities!:Entities;private hud:Hud;private props=new Props(this.kit);private lava=new LavaFx();private vfx=new ToyVfx();private avatar?:IntroAvatar;scale:number;private castleHeld=false;private hudShown=false;private warmedArea='';
+ readonly gpuTier:GpuTier;readonly gpuRenderer:string;
  /** True while the held castle picture is shown (read by tools/visual3d). */
  held=false;
  constructor(private canvas:HTMLCanvasElement){
   const res=RESOLUTIONS[query.get('res')??''];this.scale=res?res/NES_H:Number(query.get('scale')??4);
   this.gl=new THREE.WebGLRenderer({canvas,antialias:false,alpha:false,preserveDrawingBuffer:import.meta.env.DEV,powerPreference:'high-performance'});
+  const gpu=detectGpuTier(this.gl.getContext());this.gpuTier=gpu.tier;this.gpuRenderer=gpu.renderer;
   this.gl.info.autoReset=false;this.gl.localClippingEnabled=true;
   this.atmosphere=new Atmosphere(this.gl,NES_W*this.scale,NES_H*this.scale,(['ultra','low'].includes(query.get('quality')??'')?query.get('quality'):'high') as Quality);
   this.hud=new Hud(this.scale);

@@ -32,8 +32,13 @@ const ceilingUntil=new Map<string,{until:number;backoffMs:number}>();
 const key=(l:Level)=>l.res+'/'+l.tier;
 /** The largest preset the screen can show in fullscreen, in physical pixels. */
 function screenPreset(){const physical=Math.min(screen.width*240/256,screen.height)*(devicePixelRatio||1);return LADDER.find(p=>heights[p]<=physical*1.1)??'0.5K';}
-/** Levels Auto may use: within the screen, and holding fixed whichever of resolution or graphics was chosen by hand. */
-function ladder(){const max=heights[screenPreset()];return ALL_LEVELS.filter(l=>heights[l.res]<=max&&(autoRes||l.res===current.res)&&(autoTier||l.tier===current.tier)&&!(l.manualOnly&&autoRes&&autoTier)).map(({res,tier})=>({res,tier}));}
+/** Levels Auto may use: within the screen (with up to 2K supersampling on discrete high-end GPUs), holding fixed any hand-picked axis. */
+function ladder(){
+ const gpuTier='gpuTier' in view?view.gpuTier:'mid';
+ const screenMax=heights[screenPreset()];
+ const max=gpuTier==='high'?Math.max(screenMax,heights['2K']):screenMax;
+ return ALL_LEVELS.filter(l=>heights[l.res]<=max&&(autoRes||l.res===current.res)&&(autoTier||l.tier===current.tier)&&!(l.manualOnly&&autoRes&&autoTier)&&!(gpuTier==='software'&&l.tier!=='low')).map(({res,tier})=>({res,tier}));
+}
 // What Auto settled on last time in this browser, so the next visit starts there (cleared by choosing Auto again).
 const LEARNED='smb-auto-3d';
 function learned():Partial<Level>{try{return JSON.parse(localStorage.getItem(LEARNED)??'{}');}catch{return {};}}
@@ -57,7 +62,10 @@ if('setResolution' in view){
  const fixedScale=params.has('scale')&&!params.has('res');if(fixedScale)autoRes=autoTier=false;
  current={res:fixedScale?LADDER.find(p=>heights[p]<=view.scale*240)??'0.5K':autoRes?'1K':askedRes,tier:autoTier?'high':askedTier as Tier};
  if(autoRes||autoTier){
-  const levels=ladder(),saved=learned(),fitsDefault=[...levels].reverse().find(l=>cost(l)<=14)??levels[0];  // start at the best level a typical laptop GPU holds at 60 fps
+  const levels=ladder(),saved=learned(),gpuTier='gpuTier' in view?view.gpuTier:'mid';
+  // Match starting budget to detected GPU: discrete NVIDIA/AMD/Apple Silicon launch sharp (up to 4K High / 2K High), mobile starts lag-free at 1K Low, software at 0.5K Low.
+  const startBudget=gpuTier==='high'?28:gpuTier==='low'?7.5:gpuTier==='software'?6.5:14;
+  const fitsDefault=[...levels].reverse().find(l=>cost(l)<=startBudget)??levels[0];
   const known=levels.find(l=>l.res===saved.res&&l.tier===saved.tier);
   current=known??fitsDefault??current;
  }
@@ -119,8 +127,9 @@ function adapt(fps:number,avgDrawMs:number,hitches:number,now:number){
  const next=levels[i+1];
  const blocked=next?ceilingUntil.get(key(next)):undefined;
  if(steadyWindows>=10&&next&&(!blocked||now>=blocked.until)){
-  // Skip probing directly into Ultra unless we have huge GPU headroom (Ultra rebuilds MSAA+GTAO).
-  if(next.tier==='ultra'&&avgDrawMs>6.5)return false;
+  // Skip probing directly into Ultra unless we have strong GPU headroom (Ultra rebuilds MSAA+GTAO).
+  const gpuTier='gpuTier' in view?view.gpuTier:'mid';
+  if(next.tier==='ultra'&&(gpuTier==='low'||gpuTier==='software'||avgDrawMs>(gpuTier==='high'?9.5:6.5)))return false;
   probe={back:current,windows:4};apply(next,false);return true;
  }
  return false;
