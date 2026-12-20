@@ -26,8 +26,9 @@ const ALL_LEVELS:(Level&{manualOnly?:boolean})[]=[{res:'0.5K',tier:'low'},{res:'
 /** Estimated frame time in ms on an Apple M4 laptop (measured): fixed scene cost plus a part per million pixels. Only ratios matter; a measured factor rescales it per device. */
 const COST={low:[5.8,1.5],high:[4,4.5],ultra:[4,15]} as const;
 const cost=(l:Level)=>{const h=heights[l.res],mp=h*h*256/240/1e6;return COST[l.tier][0]+COST[l.tier][1]*mp;};
-let autoRes=false,autoTier=false,current:Level={res:'1K',tier:'high'},autoSettle=0,deviceFactor=1,steadyWindows=0,lowWindows=0,playSeconds=0,capped=false;
-let probe:{back:Level;windows:number}|undefined,lowered:{from:Level;fps:number}|undefined,ceiling:string|undefined;
+let autoRes=false,autoTier=false,current:Level={res:'1K',tier:'high'},autoSettle=0,deviceFactor=1,steadyWindows=0,lowWindows=0,capped=false;
+let probe:{back:Level;windows:number}|undefined,lowered:{from:Level;fps:number}|undefined;
+const ceilingUntil=new Map<string,{until:number;backoffMs:number}>();
 const key=(l:Level)=>l.res+'/'+l.tier;
 /** The largest preset the screen can show in fullscreen, in physical pixels. */
 function screenPreset(){const physical=Math.min(screen.width*240/256,screen.height)*(devicePixelRatio||1);return LADDER.find(p=>heights[p]<=physical*1.1)??'0.5K';}
@@ -35,8 +36,8 @@ function screenPreset(){const physical=Math.min(screen.width*240/256,screen.heig
 function ladder(){const max=heights[screenPreset()];return ALL_LEVELS.filter(l=>heights[l.res]<=max&&(autoRes||l.res===current.res)&&(autoTier||l.tier===current.tier)&&!(l.manualOnly&&autoRes&&autoTier)).map(({res,tier})=>({res,tier}));}
 // What Auto settled on last time in this browser, so the next visit starts there (cleared by choosing Auto again).
 const LEARNED='smb-auto-3d';
-function learned():Partial<Level>&{ceiling?:string}{try{return JSON.parse(localStorage.getItem(LEARNED)??'{}');}catch{return {};}}
-function learn(){try{localStorage.setItem(LEARNED,JSON.stringify({...current,ceiling}));}catch{}}
+function learned():Partial<Level>{try{return JSON.parse(localStorage.getItem(LEARNED)??'{}');}catch{return {};}}
+function learn(){try{localStorage.setItem(LEARNED,JSON.stringify(current));}catch{}}
 const tier=():Tier=>current.tier;
 if('setResolution' in view){
  document.querySelector('.edition')!.textContent='3D VERSION';
@@ -57,42 +58,71 @@ if('setResolution' in view){
  current={res:fixedScale?LADDER.find(p=>heights[p]<=view.scale*240)??'0.5K':autoRes?'1K':askedRes,tier:autoTier?'high':askedTier as Tier};
  if(autoRes||autoTier){
   const levels=ladder(),saved=learned(),fitsDefault=[...levels].reverse().find(l=>cost(l)<=14)??levels[0];  // start at the best level a typical laptop GPU holds at 60 fps
-  const known=levels.find(l=>l.res===saved.res&&l.tier===saved.tier);if(known)ceiling=saved.ceiling;
+  const known=levels.find(l=>l.res===saved.res&&l.tier===saved.tier);
   current=known??fitsDefault??current;
  }
  for(const picker of document.querySelectorAll<HTMLSelectElement>('#launch-res,#res'))picker.addEventListener('change',()=>setResolution(picker.value));
  for(const picker of document.querySelectorAll<HTMLSelectElement>('#launch-quality,#quality'))picker.addEventListener('change',()=>setQuality(picker.value as Tier|'auto'));
- if(!fixedScale)apply(current);else view.setQuality(current.tier);
+ if(!fixedScale)apply(current,true,true);else view.setQuality(current.tier);
  syncPickers();
 }
 function remember(key:string,value:string|null){const url=new URL(location.href);if(value===null)url.searchParams.delete(key);else url.searchParams.set(key,value);history.replaceState(null,'',url);}
 function syncPickers(){for(const p of document.querySelectorAll<HTMLSelectElement>('#launch-res,#res'))p.value=autoRes?'auto':current.res;for(const p of document.querySelectorAll<HTMLSelectElement>('#launch-quality,#quality'))p.value=autoTier?'auto':current.tier;const label=document.querySelector('#quality-label');if(label){const tName=current.tier[0].toUpperCase()+current.tier.slice(1);label.textContent=autoRes&&autoTier?'Quality: Auto':autoRes?`Quality: Auto · ${tName}`:autoTier?`Quality: ${current.res} · Auto`:`Quality: ${current.res} · ${tName}`;}}
-function apply(level:Level){if(!('setResolution' in view))return;current=level;view.setResolution(heights[level.res]);view.setQuality(level.tier);autoSettle=2;steadyWindows=lowWindows=0;if(loaded)draw();}
+function apply(level:Level,redraw=true,force=false){
+ if(!('setResolution' in view))return;
+ const resChanged=force||level.res!==current.res,tierChanged=force||level.tier!==current.tier;
+ current=level;
+ if(resChanged)view.setResolution(heights[level.res]);
+ if(tierChanged)view.setQuality(level.tier);
+ // Brief 1-window (500ms) settle only when an actual buffer/shader change occurred (low<->high is instant).
+ autoSettle=(resChanged||level.tier==='ultra')?2:1;
+ steadyWindows=lowWindows=0;
+ if(loaded&&redraw)draw();
+}
 /** 'auto' or a preset. Choosing Auto again forgets what Auto learned before. */
-function setResolution(choice:string,save=true){if(!('setResolution' in view))return;autoRes=choice==='auto';if(autoRes){try{localStorage.removeItem(LEARNED);}catch{}ceiling=undefined;capped=false;}else apply({...current,res:choice});syncPickers();if(save)remember('res',autoRes?null:choice);}
-function setQuality(choice:Tier|'auto'){if(!('setQuality' in view))return;autoTier=choice==='auto';if(autoTier){try{localStorage.removeItem(LEARNED);}catch{}ceiling=undefined;capped=false;}else apply({...current,tier:choice as Tier});syncPickers();remember('quality',autoTier?null:choice);}
+function setResolution(choice:string,save=true){if(!('setResolution' in view))return;autoRes=choice==='auto';if(autoRes){try{localStorage.removeItem(LEARNED);}catch{}ceilingUntil.clear();capped=false;probe=undefined;lowered=undefined;}else apply({...current,res:choice});syncPickers();if(save)remember('res',autoRes?null:choice);}
+function setQuality(choice:Tier|'auto'){if(!('setQuality' in view))return;autoTier=choice==='auto';if(autoTier){try{localStorage.removeItem(LEARNED);}catch{}ceilingUntil.clear();capped=false;probe=undefined;lowered=undefined;}else apply({...current,tier:choice as Tier});syncPickers();remember('quality',autoTier?null:choice);}
 /**
- * Auto, once per measured second of play. The target is every game frame drawn, 60 a second: a skipped frame shows as a stutter
- * (the loop still keeps full game speed down to 30 drawn frames by skipping every other frame).
- * Down: two seconds under 55 drawn frames go to the best lower level estimated to hold 60 (estimates rescaled by this device's measured cost).
- *   If that does not raise the rate, the browser or display caps it (battery saver, a 30 Hz screen), not the drawing: go back and stop lowering.
- * Up: only in the first 20 seconds of play after the page opens, so play is never interrupted by trials later: after 4 steady seconds at 58+,
- *   one level better is tried and kept only if it holds 58+ for 3 seconds; a level that fails is remembered as this device's ceiling.
+ * Proactive continuous Auto scaler, evaluated every 500ms during play.
+ * - Downscales immediately (within 1.0s) if FPS drops under 54, mean draw time exceeds 13.5ms, or multiple hitch frames (>28ms) occur.
+ * - Continuously upscales (never permanently locked after 20s!) whenever the game runs rock-solid (58+ FPS, fast drawMs, zero hitches)
+ *   for 5s straight, using exponential per-level cooldowns (15s -> 30s -> 60s) on levels that didn't hold 60fps so it never oscillates.
+ * - Only marks the display as refresh-capped when drawMs is genuinely fast (<7.5ms) and lowering did not increase FPS.
  */
-function adapt(fps:number){
+function adapt(fps:number,avgDrawMs:number,hitches:number,now:number){
  if(!('setResolution' in view)||!(autoRes||autoTier)||sim.phase!=='play')return false;
- playSeconds++;
- if(fps<57)deviceFactor=(1000/fps)/cost(current);
+ if(fps<57||avgDrawMs>12)deviceFactor=Math.max(0.25,Math.min(12,Math.max(1000/Math.max(fps,10),avgDrawMs*1.15)/cost(current)));
  const levels=ladder(),i=levels.findIndex(l=>key(l)===key(current));
- if(lowered){const {from,fps:before}=lowered;lowered=undefined;if(fps<57&&fps<before*1.1){capped=true;apply(from);learn();return true;}}
- if(probe){if(fps<58){const back=probe.back;probe=undefined;ceiling=key(current);apply(back);learn();return true;}if(--probe.windows<=0){probe=undefined;learn();}return false;}
- lowWindows=fps<55?lowWindows+1:0;
- if(lowWindows>=2&&i>0&&!capped){
-  const target=[...levels.slice(0,i)].reverse().find(l=>cost(l)*deviceFactor<=1000/62)??levels[0];lowered={from:current,fps};apply(target);learn();return true;
+ if(i<0)return false;
+ if(lowered){
+  const {from,fps:before}=lowered;lowered=undefined;
+  // Only revert as display-capped (e.g. 30 Hz battery saver) when the GPU itself is genuinely fast and idle.
+  if(fps<56&&fps<before*1.08&&avgDrawMs<7.5&&hitches===0){capped=true;apply(from,false);learn();return true;}
  }
- steadyWindows=fps>=58?steadyWindows+1:0;
+ if(probe){
+  if(fps<56||avgDrawMs>13.5||hitches>=2){
+   const failedKey=key(current),prev=ceilingUntil.get(failedKey),backoffMs=Math.min(60000,(prev?.backoffMs??7500)*2);
+   ceilingUntil.set(failedKey,{until:now+backoffMs,backoffMs});
+   const back=probe.back;probe=undefined;apply(back,false);learn();return true;
+  }
+  if(--probe.windows<=0){probe=undefined;learn();}
+  return false;
+ }
+ const struggling=fps<54||avgDrawMs>13.5||hitches>=2;
+ lowWindows=struggling?lowWindows+1:0;
+ if(lowWindows>=2&&i>0&&!capped){
+  const target=[...levels.slice(0,i)].reverse().find(l=>cost(l)*deviceFactor<=1000/62)??levels[Math.max(0,i-1)];
+  lowered={from:current,fps};apply(target,false);learn();return true;
+ }
+ const smooth=fps>=57.5&&avgDrawMs<10.5&&hitches===0;
+ steadyWindows=smooth?steadyWindows+1:0;
  const next=levels[i+1];
- if(playSeconds<=20&&steadyWindows>=4&&next&&key(next)!==ceiling){probe={back:current,windows:3};apply(next);return true;}
+ const blocked=next?ceilingUntil.get(key(next)):undefined;
+ if(steadyWindows>=10&&next&&(!blocked||now>=blocked.until)){
+  // Skip probing directly into Ultra unless we have huge GPU headroom (Ultra rebuilds MSAA+GTAO).
+  if(next.tier==='ultra'&&avgDrawMs>6.5)return false;
+  probe={back:current,windows:4};apply(next,false);return true;
+ }
  return false;
 }
 function clearInput(){heldKeys.clear();heldPointers.clear();tappedKeys.clear();tappedPointers.clear();menuStart=undefined;}
@@ -210,18 +240,18 @@ if(import.meta.env.DEV){
   resume(){controlled=false;last=performance.now();accumulator=0;},pause(){controlled=true;},ready:true};
  Object.assign(window,{mario:bridge,marioDebug:{snapshot:()=>({frame:sim.frame,phase:sim.phase,level:sim.level.id,area:sim.area.id,player:{...sim.player},camera:sim.camera,lives:sim.lives,score:sim.score,time:sim.time,coins:sim.coins,enemies:sim.enemies.map(e=>({...e})),audioErrors:audio.errors}),simulation:sim,view}});
 }
-// Slow-device notice. The game shows every frame, so when the GPU draws fewer than 60 a second the whole game slows down; say why and offer a lighter setting.
+// Slow-device notice. The game skips unrenderable visual frames to preserve full gameplay speed down to ~15 fps.
 const perf=document.querySelector<HTMLElement>('#perf')!,perfText=document.querySelector<HTMLElement>('#perf-text')!,perfLower=document.querySelector<HTMLButtonElement>('#perf-lower')!;
-let perfFrames=0,perfStart=0,perfSlow=0,perfDismissed=false;
+let perfFrames=0,perfStart=0,perfSlow=0,perfDismissed=false,winDrawMs=0,winHitches=0,uiFrames=0,uiStart=0;
 // Frame-rate counter: on by default, saved per browser. When the game runs below full speed it turns amber and offers the next lighter setting.
 const fpsBox=document.querySelector<HTMLElement>('#fps')!,fpsText=document.querySelector<HTMLElement>('#fps-text')!,fpsLower=document.querySelector<HTMLButtonElement>('#fps-lower')!,fpsToggle=document.querySelector<HTMLSelectElement>('#fps-toggle')!;
 let showFps=true;try{showFps=localStorage.getItem('smb-show-fps')!=='off';}catch{}
 fpsToggle.value=showFps?'on':'off';
 fpsToggle.addEventListener('change',()=>{showFps=fpsToggle.value==='on';try{localStorage.setItem('smb-show-fps',fpsToggle.value);}catch{}if(!showFps)fpsBox.hidden=true;});
-/** 3D can draw once for two simulation steps; 2D presents every step. */
-const gameSpeed=(fps:number)=>Math.round(Math.min(fps*(is3D?2:1),NATIVE_HZ)/NATIVE_HZ*100);
+/** 3D can draw once for up to four simulation steps; 2D up to two. */
+const gameSpeed=(fps:number)=>Math.round(Math.min(fps*(is3D?4:2),NATIVE_HZ)/NATIVE_HZ*100);
 function showRate(fps:number){
- if(!showFps)return;const slow=fps<(is3D?30:50),lighter=slow?lighterSetting():undefined;
+ if(!showFps)return;const slow=fps<(is3D?25:45),lighter=slow?lighterSetting():undefined;
  const detail='setResolution' in view?` · ${current.res} ${current.tier}${autoRes||autoTier?' · auto':''}`:'';
  fpsText.textContent=slow?`${Math.round(fps)} FPS · ${gameSpeed(fps)}% speed`:`${Math.round(fps)} FPS${detail}`;fpsBox.classList.toggle('slow',slow);
  fpsLower.hidden=!lighter;if(lighter){fpsLower.textContent=lighter.label;fpsLower.onclick=()=>{lighter.apply();perf.hidden=true;perfSlow=0;canvas.focus();};}
@@ -236,17 +266,26 @@ function lighterSetting():{label:string;apply:()=>void}|undefined{
  const i=LADDER.indexOf(current.res);if(!autoRes&&i<LADDER.length-1)return {label:'Lower resolution',apply:()=>setResolution(LADDER[i+1])};
  return playTwoD;
 }
-function watchSpeed(now:number,drew:boolean){
- if(!shell.playing||sim.paused||shell.blocking||controlled||document.hidden){perfStart=0;return;}
- if(!perfStart){perfStart=now;perfFrames=0;return;}
- if(drew)perfFrames++;const span=now-perfStart;if(span<1000)return;
- const fps=perfFrames*1000/span;perfStart=now;perfFrames=0;perfSlow=fps<(is3D?30:50)?perfSlow+1:0;
- // The first two seconds after any change are skipped while shaders and buffers warm up.
- if(autoSettle>0)autoSettle--;else if(adapt(fps))perfSlow=0;
- showRate(fps);
+function watchSpeed(now:number,drew:boolean,drawMs:number,frameGapMs:number){
+ if(!shell.playing||sim.paused||shell.blocking||controlled||document.hidden){perfStart=0;uiStart=0;return;}
+ if(!perfStart){perfStart=now;perfFrames=0;winDrawMs=0;winHitches=0;}
+ if(!uiStart){uiStart=now;uiFrames=0;}
+ if(drew){perfFrames++;uiFrames++;winDrawMs+=drawMs;if(drawMs>24||frameGapMs>34)winHitches++;}
+ const span=now-perfStart;
+ if(span>=500){
+  const fps=perfFrames*1000/span,avgDrawMs=perfFrames>0?winDrawMs/perfFrames:0,hitches=winHitches;
+  perfStart=now;perfFrames=0;winDrawMs=0;winHitches=0;
+  if(autoSettle>0)autoSettle--;
+  else if(adapt(fps,avgDrawMs,hitches,now)){perfSlow=0;syncPickers();}
+ }
+ const uiSpan=now-uiStart;
+ if(uiSpan<1000)return;
+ const uiFps=uiFrames*1000/uiSpan;uiStart=now;uiFrames=0;
+ perfSlow=uiFps<(is3D?25:45)?perfSlow+1:0;
+ showRate(uiFps);
  const lighter=perfSlow>=3?lighterSetting():undefined;
  if(perfSlow<3||(is3D&&!lighter)||!perf.hidden||perfDismissed)return;
- perfText.innerHTML=`<b>The game is running at ${gameSpeed(fps)}% speed.</b> Your device is drawing ${Math.round(fps)} frames a second; the game needs ${is3D?'at least 30':'60'} to keep full speed. ${lighter?'A lighter setting should help.':'Every frame is still played. Closing other tabs or apps may help.'}`;
+ perfText.innerHTML=`<b>The game is running at ${gameSpeed(uiFps)}% speed.</b> Your device is drawing ${Math.round(uiFps)} frames a second. ${lighter?'A lighter setting should help.':'Closing other tabs or apps may help.'}`;
  perfLower.hidden=!lighter;if(lighter){perfLower.textContent=lighter.label;perfLower.onclick=()=>{lighter.apply();perf.hidden=true;perfSlow=0;canvas.focus();};}
  perf.hidden=false;
 }
@@ -262,9 +301,38 @@ function frameButtons():Button[]{
  if(n.players!==menuStart.players){menuStart.release=true;return ['select'];}
  menuStart=undefined;return ['start'];
 }
-let last=performance.now(),accumulator=0;
-// 2D presents every simulation step; 3D can use two steps per draw to keep full speed down to 30 drawn frames a second.
-const MAX_STEPS_PER_DRAW=is3D?2:1;
+let last=performance.now(),accumulator=0,consecutiveSkips=0;
+// Frame skipping: advance up to 4 simulation steps per drawn frame in 3D (2 in 2D) so gameplay never hangs or slows during brief GPU spikes.
+const MAX_STEPS_PER_DRAW=is3D?4:2;
 // Only a new game frame is drawn: a 120 or 144 Hz screen would otherwise draw every game frame twice or more for the same picture.
-function animate(now:number){let steps=0;if(!controlled&&!shell.blocking){accumulator+=Math.min(250,now-last);const dt=1000/NATIVE_HZ;for(;accumulator>=dt&&steps<MAX_STEPS_PER_DRAW;steps++){sim.step(frameButtons(),1,heldButtons(1));tappedKeys.clear();tappedPointers.clear();accumulator-=dt;}accumulator=Math.min(accumulator,dt);soundEvents();if(shell.playing&&steps>0)draw();}watchSpeed(now,steps>0);last=now;requestAnimationFrame(animate);}
+function animate(now:number){
+ let steps=0,drew=false,drawMs=0;
+ const frameGapMs=now-last;
+ if(!controlled&&!shell.blocking){
+  accumulator+=Math.min(250,Math.max(0,frameGapMs));
+  const dt=1000/NATIVE_HZ;
+  for(;accumulator>=dt&&steps<MAX_STEPS_PER_DRAW;steps++){
+   sim.step(frameButtons(),1,heldButtons(1));
+   tappedKeys.clear();tappedPointers.clear();
+   accumulator-=dt;
+  }
+  accumulator=Math.min(accumulator,dt);
+  soundEvents();
+  if(shell.playing&&steps>0){
+   // If we're behind by >2 frames and haven't skipped yet, skip a single visual frame so input & physics stay instant instead of hanging.
+   if(steps>=3&&consecutiveSkips<1&&is3D){
+    consecutiveSkips++;
+   }else{
+    consecutiveSkips=0;
+    const t0=performance.now();
+    draw();
+    drawMs=performance.now()-t0;
+    drew=true;
+   }
+  }
+ }
+ watchSpeed(now,drew,drawMs,frameGapMs);
+ last=now;
+ requestAnimationFrame(animate);
+}
 requestAnimationFrame(animate);

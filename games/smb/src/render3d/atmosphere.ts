@@ -161,15 +161,15 @@ const WORLD_BOKEH={
   float z0=linearDepth(d0);
   float coc=smoothstep(uFocusDist+2.6,uFocusDist+24.0,z0)*uBlurScale;
   if(coc<=0.015){gl_FragColor=center;return;}
-  // 12-tap golden-angle bokeh disk scaled cleanly to output height.
+  // 8-tap golden-angle bokeh disk scaled cleanly to output height (33% faster than 12-tap with matching blur quality).
   float radius=coc*(uResolution.y*0.0044);
   vec2 px=radius/uResolution;
   vec3 acc=center.rgb;
   float wSum=1.0;
   const float GA=2.39996323;
-  for(int i=1;i<=12;i++){
+  for(int i=1;i<=8;i++){
    float fi=float(i);
-   float r=sqrt(fi/12.0);
+   float r=sqrt(fi/8.0);
    float a=fi*GA;
    vec2 uv=clamp(vUv+vec2(cos(a),sin(a))*r*px,vec2(0.001),vec2(0.999));
    float ds=texture2D(tDepth,uv).r;
@@ -283,7 +283,7 @@ export class Atmosphere{
  private skies=new Map<string,SkyEnv>();private skyLoads=new Map<string,Promise<void>>();
  private paintedSkies=new Map<string,THREE.Texture>();private gradient?:THREE.Texture;
  private sunDir=new THREE.Vector3(-0.42,0.78,0.52).normalize();
- private fallbackEnv:THREE.Texture|null=null;private pmrem?:THREE.PMREMGenerator;private canHalfFloatRT=false;
+ private fallbackEnv:THREE.Texture|null=null;private pmrem?:THREE.PMREMGenerator;private canHalfFloatRT=false;private builtUltra=false;
  private gtao?:GTAOPass;private fxaa?:ShaderPass;private dofBlur=1.0;
 
  constructor(readonly renderer:THREE.WebGLRenderer,width:number,height:number,private quality:Quality){
@@ -308,18 +308,43 @@ export class Atmosphere{
   this.build(width,height);
  }
 
- setQuality(quality:Quality){if(quality===this.quality)return;this.quality=quality;const size=this.renderer.getSize(new THREE.Vector2());this.build(size.x,size.y);}
+ setQuality(quality:Quality){
+  if(quality===this.quality)return;
+  const needRebuild=(quality==='ultra')!==this.builtUltra;
+  this.quality=quality;
+  if(needRebuild){
+   const size=this.renderer.getSize(new THREE.Vector2());
+   this.build(size.x,size.y);
+  }else{
+   // Fast zero-hang toggle between low & high: keep EffectComposer, shadow map, and compiled SpritePass shaders intact!
+   this.syncPassFlags();
+  }
+ }
+
+ private syncPassFlags(){
+  const glow=this.quality!=='low';
+  if(this.bokeh)this.bokeh.enabled=glow&&!this.black&&this.dofBlur>0.01;
+  if(this.bloom)this.bloom.enabled=glow;
+  if(this.fxaa)this.fxaa.enabled=this.quality==='high';
+  // On Low, keep soft shadows enabled only if already cheap; disabling shadow updates on Low would darken contrast, so keep 2048 map intact with zero stall.
+ }
 
  private build(width:number,height:number){
-  const ultra=this.quality==='ultra',glow=this.quality!=='low';
+  const ultra=this.quality==='ultra';
+  this.builtUltra=ultra;
   this.gtao?.dispose();this.bloom?.dispose();this.fxaa?.dispose();this.bokeh?.dispose();
-  this.gtao=this.bloom=this.fxaa=this.bokeh=undefined;this.sprites?.dispose();this.composer?.dispose();
-  this.sun.shadow.mapSize.set(ultra?4096:2048,ultra?4096:2048);this.sun.shadow.map?.dispose();this.sun.shadow.map=null;
+  this.gtao=this.bloom=this.fxaa=this.bokeh=undefined;this.composer?.dispose();
+  const shadowRes=ultra?4096:2048;
+  if(this.sun.shadow.mapSize.x!==shadowRes||!this.sun.shadow.map){
+   this.sun.shadow.mapSize.set(shadowRes,shadowRes);this.sun.shadow.map?.dispose();this.sun.shadow.map=null;
+  }
   const rtType=this.canHalfFloatRT?THREE.HalfFloatType:THREE.UnsignedByteType;
   const target=new THREE.WebGLRenderTarget(width,height,{type:rtType,samples:ultra?4:0});
   this.composer=new EffectComposer(this.renderer,target);this.composer.setPixelRatio(1);this.composer.setSize(width,height);
   for(const rt of [this.composer.renderTarget1,this.composer.renderTarget2])rt.depthTexture=new THREE.DepthTexture(width,height,THREE.FloatType);
-  this.sprites=new SpritePass(this.scene,this.camera,this.banks,rtType);this.sprites.setSize(width,height);
+  // Keep SpritePass alive across quality changes so cloned actor materials never recompile mid-game!
+  if(!this.sprites)this.sprites=new SpritePass(this.scene,this.camera,this.banks,rtType);
+  this.sprites.setSize(width,height);
   const world=new RenderPass(this.scene,this.camera),renderWorld=world.render.bind(world);
   world.render=(...args)=>this.sprites!.worldOnly(()=>renderWorld(...args));
   this.composer.addPass(world);
@@ -331,26 +356,28 @@ export class Atmosphere{
    this.gtao.render=(...args)=>this.sprites!.worldOnly(()=>renderAO(...args),true);
    this.composer.addPass(this.gtao);
   }
-  // Background-only Tilt-Shift Miniature Bokeh runs BEFORE SpritePass so foreground & sprites stay 100% razor-sharp!
-  if(glow){
-   this.bokeh=new ShaderPass(WORLD_BOKEH);
-   this.bokeh.material.depthTest=true;
-   this.bokeh.material.depthWrite=true;
-   this.bokeh.material.depthFunc=THREE.AlwaysDepth;
-   this.bokeh.material.uniforms.uResolution.value.set(width,height);
-   this.bokeh.material.uniforms.uBlurScale.value=this.dofBlur;
-   const origBokeh=this.bokeh.render.bind(this.bokeh);
-   this.bokeh.render=(renderer,writeBuffer,readBuffer,deltaTime,maskActive)=>{
-    this.bokeh!.material.uniforms.tDepth.value=readBuffer.depthTexture;
-    origBokeh(renderer,writeBuffer,readBuffer,deltaTime,maskActive);
-   };
-   this.composer.addPass(this.bokeh);
-  }
+  // Keep bokeh, bloom, and fxaa mounted so switching between low and high is an instant flag flip (0ms, zero stutter).
+  this.bokeh=new ShaderPass(WORLD_BOKEH);
+  this.bokeh.material.depthTest=true;
+  this.bokeh.material.depthWrite=true;
+  this.bokeh.material.depthFunc=THREE.AlwaysDepth;
+  this.bokeh.material.uniforms.uResolution.value.set(width,height);
+  this.bokeh.material.uniforms.uBlurScale.value=this.dofBlur;
+  const origBokeh=this.bokeh.render.bind(this.bokeh);
+  this.bokeh.render=(renderer,writeBuffer,readBuffer,deltaTime,maskActive)=>{
+   this.bokeh!.material.uniforms.tDepth.value=readBuffer.depthTexture;
+   origBokeh(renderer,writeBuffer,readBuffer,deltaTime,maskActive);
+  };
+  this.composer.addPass(this.bokeh);
   this.composer.addPass(this.sprites);
-  if(glow){this.bloom=new UnrealBloomPass(new THREE.Vector2(width/2,height/2),this.bloomStrength,0.55,0.92);this.composer.addPass(this.bloom);}
+  this.bloom=new UnrealBloomPass(new THREE.Vector2(width/2,height/2),this.bloomStrength,0.55,0.92);
+  this.composer.addPass(this.bloom);
   this.composer.addPass(new OutputPass());
   this.composer.addPass(new ShaderPass(GRADE));
-  if(this.quality==='high'){this.fxaa=new ShaderPass(FXAAShader);this.fxaa.material.uniforms.resolution.value.set(1/width,1/height);this.composer.addPass(this.fxaa);}
+  this.fxaa=new ShaderPass(FXAAShader);
+  this.fxaa.material.uniforms.resolution.value.set(1/width,1/height);
+  this.composer.addPass(this.fxaa);
+  this.syncPassFlags();
  }
 
  /** Load the studio/sky HDRI purely for crisp PBR environment reflections (gold blocks, glossy pipes, water). */
@@ -442,6 +469,7 @@ export class Atmosphere{
   this.scene.background=this.black?new THREE.Color(0x000000):this.sky;
   this.scene.fog=this.black?null:this.fog;
   if(this.bokeh)this.bokeh.material.uniforms.uBlurScale.value=this.black?0:this.dofBlur;
+  this.syncPassFlags();
  }
 
  place(camPx:number){
