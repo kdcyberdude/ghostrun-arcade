@@ -2,9 +2,9 @@
 
 **Retro games rebuilt as browser games.** The playable showcase for [GhostRun](https://github.com/kdcyberdude/ghostrun), a Hermes Agent plugin that learns a game, trains a player, and supplies a black-box reference to a separate builder.
 
-**[Watch the film](https://kdcyberdude.github.io/ghostrun-arcade/film/)** · **[Play in your browser](https://kdcyberdude.github.io/ghostrun-arcade/)** · [Plugin](https://github.com/kdcyberdude/ghostrun) · [Training lab](https://github.com/kdcyberdude/ghostrun-lab) · [How the pipeline works](https://github.com/kdcyberdude/ghostrun/blob/main/docs/ARCHITECTURE.md)
+**[Watch the 3D trailer](https://kdcyberdude.github.io/ghostrun-arcade/film/)** · **[Play in your browser](https://kdcyberdude.github.io/ghostrun-arcade/)** · [Plugin](https://github.com/kdcyberdude/ghostrun) · [Training lab](https://github.com/kdcyberdude/ghostrun-lab) · [How the pipeline works](https://github.com/kdcyberdude/ghostrun/blob/main/docs/ARCHITECTURE.md)
 
-![Recovered 3D presentation with shared gameplay](games/smb/docs/images/playing-3d.png)
+[![Watch the Super Mario Bros. 3D Launch Trailer](site/film/trailer-preview.jpg)](https://kdcyberdude.github.io/ghostrun-arcade/film/)
 
 ## Games
 

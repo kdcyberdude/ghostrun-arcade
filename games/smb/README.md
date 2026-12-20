@@ -2,7 +2,7 @@
 
 An independent Three.js / TypeScript recreation of Super Mario Bros. with all 32 level definitions. The browser runs the simulation in `src/`; it does not load a ROM, an emulator, or a neural network. It is served at the arcade's root URL.
 
-![Recovered 3D presentation with shared gameplay](docs/images/playing-3d.png)
+[![Watch the Super Mario Bros. 3D Launch Trailer](../../site/film/trailer-preview.jpg)](https://kdcyberdude.github.io/ghostrun-arcade/film/)
 
 ## Play locally
 
@@ -13,7 +13,7 @@ npm ci
 npm run dev
 ```
 
-Choose the 2D or 3D version on the home screen (`?view=3d` opens 3D directly). For 3D, resolution and graphics default to Auto; either can be set by hand before or during play. Home in the game bar returns to this screen. Arrow keys move, Z/Space jumps, X/Shift runs or fires, and Enter pauses. Touch controls, two-player keyboard mappings, sound, fullscreen, and remapping are available in the interface.
+Choose the 3D or 2D version on the home screen (3D is selected by default; `?view=2d` opens 2D directly). For 3D, resolution and graphics default to Auto; either can be set by hand before or during play. Home in the game bar returns to this screen. Arrow keys move, Z/Space jumps, X/Shift runs or fires, and Enter pauses. Touch controls, two-player keyboard mappings, sound, fullscreen, and remapping are available in the interface.
 
 Game-only commands run from this folder or with `-w games/smb` from the root:
 
