@@ -6,14 +6,17 @@ export interface SpriteDraw{root:THREE.Object3D;offset:number;background:boolean
  * the full depth mantissa for its own linear view depth, even at the highest OAM address. */
 export class SpritePass extends Pass{
  draws:SpriteDraw[]=[];
- private world=new THREE.WebGLRenderTarget(1,1,{type:THREE.HalfFloatType,depthBuffer:true,depthTexture:new THREE.DepthTexture(1,1,THREE.FloatType)});
+ private world:THREE.WebGLRenderTarget;
  // FullScreenQuad's geometry is shared globally; audit disposal must not invalidate another composer.
  private copyCamera=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
  private copy=new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute([-1,3,0,-1,-1,0,3,-1,0],3)).setAttribute('uv',new THREE.Float32BufferAttribute([0,2,0,0,2,0],2)),new THREE.ShaderMaterial({uniforms:{map:{value:null},depth:{value:null}},vertexShader:'varying vec2 uv0;void main(){uv0=uv;gl_Position=vec4(position.xy,0.,1.);}',fragmentShader:'uniform sampler2D map,depth;varying vec2 uv0;void main(){gl_FragColor=texture2D(map,uv0);gl_FragDepth=texture2D(depth,uv0).r;}',depthTest:true,depthWrite:true,depthFunc:THREE.AlwaysDepth}));
  private owned=new Set<THREE.Material>();
  private ghosts=new WeakMap<THREE.Material,THREE.Material>();
  private clones=new WeakMap<THREE.Object3D,Map<THREE.Material,{material:THREE.Material;uniforms:any;version:number}>>();
- constructor(private scene:THREE.Scene,private camera:THREE.Camera,private banks:THREE.Group[]){super();this.needsSwap=false;}
+ constructor(private scene:THREE.Scene,private camera:THREE.Camera,private banks:THREE.Group[],targetType:THREE.TextureDataType=THREE.HalfFloatType){
+  super();this.needsSwap=false;
+  this.world=new THREE.WebGLRenderTarget(1,1,{type:targetType,depthBuffer:true,depthTexture:new THREE.DepthTexture(1,1,THREE.FloatType)});
+ }
  setSize(w:number,h:number){this.world.setSize(w,h);}
  /** Base world still receives actor shadows; suppress their color/depth writes rather than their visibility. */
  worldOnly<T>(fn:()=>T,hide=false){

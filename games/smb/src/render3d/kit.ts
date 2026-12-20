@@ -49,13 +49,13 @@ function enhanceActorMaterial(mat:THREE.Material){
    varying vec3 vToyWorldPos;`)
    .replace('#include <dithering_fragment>',`
    {
-    vec3 nV=normalize(normal);
-    vec3 vDir=normalize(vViewPosition);
-    float rim=pow(1.0-clamp(abs(dot(nV,vDir)),0.0,1.0),2.6);
+    vec3 nV=normalize(normal+vec3(0.0,0.0,1e-5));
+    vec3 vDir=normalize(vViewPosition+vec3(0.0,0.0,1e-5));
+    float rim=pow(max(1e-4,1.0-clamp(abs(dot(nV,vDir)),0.0,1.0)),2.6);
     gl_FragColor.rgb+=uRimColor*rim*uRimStrength*0.58;
     if(uWaterMode>0.5){
      float cw=0.5+0.5*sin(vToyWorldPos.x*4.2+uToyTime*2.6+sin(vToyWorldPos.y*3.1-uToyTime*1.8));
-     gl_FragColor.rgb+=vec3(0.14,0.48,0.62)*pow(cw,4.0)*0.32;
+     gl_FragColor.rgb+=vec3(0.14,0.48,0.62)*pow(max(1e-4,cw),4.0)*0.32;
     }
    }
    #include <dithering_fragment>`);

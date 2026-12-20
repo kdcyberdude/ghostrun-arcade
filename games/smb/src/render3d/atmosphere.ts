@@ -283,14 +283,25 @@ export class Atmosphere{
  private skies=new Map<string,SkyEnv>();private skyLoads=new Map<string,Promise<void>>();
  private paintedSkies=new Map<string,THREE.Texture>();private gradient?:THREE.Texture;
  private sunDir=new THREE.Vector3(-0.42,0.78,0.52).normalize();
- private fallbackEnv!:THREE.Texture;private pmrem:THREE.PMREMGenerator;
+ private fallbackEnv:THREE.Texture|null=null;private pmrem?:THREE.PMREMGenerator;private canHalfFloatRT=false;
  private gtao?:GTAOPass;private fxaa?:ShaderPass;private dofBlur=1.0;
 
  constructor(readonly renderer:THREE.WebGLRenderer,width:number,height:number,private quality:Quality){
   renderer.setPixelRatio(1);renderer.setSize(width,height,false);
   renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.02;
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
-  this.pmrem=new THREE.PMREMGenerator(renderer);this.fallbackEnv=this.pmrem.fromScene(new RoomEnvironment(),0.04).texture;this.scene.environment=this.fallbackEnv;GOLD.envMap=this.fallbackEnv;
+  this.canHalfFloatRT=renderer.extensions.has('EXT_color_buffer_half_float')||renderer.extensions.has('EXT_color_buffer_float');
+  if(this.canHalfFloatRT){
+   try{
+    this.pmrem=new THREE.PMREMGenerator(renderer);
+    this.fallbackEnv=this.pmrem.fromScene(new RoomEnvironment(),0.04).texture;
+    this.scene.environment=this.fallbackEnv;
+    GOLD.envMap=this.fallbackEnv;
+   }catch(e){
+    console.warn('3d: PMREM unavailable, using direct lighting',e);
+    this.pmrem=undefined;this.fallbackEnv=null;this.scene.environment=null;
+   }
+  }
   this.sun.castShadow=true;const sc=this.sun.shadow.camera;sc.left=-14;sc.right=14;sc.top=13;sc.bottom=-8;sc.near=1;sc.far=95;
   this.sun.shadow.bias=-0.0004;this.sun.shadow.normalBias=0.03;this.sun.shadow.radius=3;
   this.scene.add(this.sun,this.sun.target,this.hemi);
@@ -304,10 +315,11 @@ export class Atmosphere{
   this.gtao?.dispose();this.bloom?.dispose();this.fxaa?.dispose();this.bokeh?.dispose();
   this.gtao=this.bloom=this.fxaa=this.bokeh=undefined;this.sprites?.dispose();this.composer?.dispose();
   this.sun.shadow.mapSize.set(ultra?4096:2048,ultra?4096:2048);this.sun.shadow.map?.dispose();this.sun.shadow.map=null;
-  const target=new THREE.WebGLRenderTarget(width,height,{type:THREE.HalfFloatType,samples:ultra?4:0});
+  const rtType=this.canHalfFloatRT?THREE.HalfFloatType:THREE.UnsignedByteType;
+  const target=new THREE.WebGLRenderTarget(width,height,{type:rtType,samples:ultra?4:0});
   this.composer=new EffectComposer(this.renderer,target);this.composer.setPixelRatio(1);this.composer.setSize(width,height);
   for(const rt of [this.composer.renderTarget1,this.composer.renderTarget2])rt.depthTexture=new THREE.DepthTexture(width,height,THREE.FloatType);
-  this.sprites=new SpritePass(this.scene,this.camera,this.banks);this.sprites.setSize(width,height);
+  this.sprites=new SpritePass(this.scene,this.camera,this.banks,rtType);this.sprites.setSize(width,height);
   const world=new RenderPass(this.scene,this.camera),renderWorld=world.render.bind(world);
   world.render=(...args)=>this.sprites!.worldOnly(()=>renderWorld(...args));
   this.composer.addPass(world);
@@ -343,17 +355,30 @@ export class Atmosphere{
 
  /** Load the studio/sky HDRI purely for crisp PBR environment reflections (gold blocks, glossy pipes, water). */
  async loadSkies(key='ground'){
+  if(!this.pmrem)return;
   const id=SKIES[key];if(!id)return;
   const existing=this.skyLoads.get(id);if(existing)return existing;
   const load=async()=>{
-   const hdr=await new RGBELoader().setDataType(THREE.FloatType).loadAsync(PH+id+'_2k.hdr');
-   const img=hdr.image as unknown as {data:Float32Array;width:number;height:number};let best=0,bi=0;
-   for(let i=0;i<img.width*img.height;i++){const l=img.data[i*4]+img.data[i*4+1]+img.data[i*4+2];if(l>best){best=l;bi=i;}}
+   // HalfFloatType is required for linear filtering across mobile WebGL2 GPUs (FloatType lacks OES_texture_float_linear on many Android devices and causes black PBR meshes).
+   const hdr=await new RGBELoader().setDataType(THREE.HalfFloatType).loadAsync(PH+id+'_2k.hdr');
+   const img=hdr.image as unknown as {data:Uint16Array;width:number;height:number};
+   const maxHalf=THREE.DataUtils.toHalfFloat(64);
+   let best=0,bi=0;
+   for(let i=0;i<img.width*img.height;i++){
+    const o=i*4;
+    const r=THREE.DataUtils.fromHalfFloat(img.data[o]),g=THREE.DataUtils.fromHalfFloat(img.data[o+1]),b=THREE.DataUtils.fromHalfFloat(img.data[o+2]);
+    // Clamp ultra-bright sun pixels so FP16 PMREM Gaussian blur never overflows to Infinity/NaN on mediump mobile GPUs.
+    if(!Number.isFinite(r)||r>64)img.data[o]=maxHalf;
+    if(!Number.isFinite(g)||g>64)img.data[o+1]=maxHalf;
+    if(!Number.isFinite(b)||b>64)img.data[o+2]=maxHalf;
+    const l=(Number.isFinite(r)?r:0)+(Number.isFinite(g)?g:0)+(Number.isFinite(b)?b:0);
+    if(l>best){best=l;bi=i;}
+   }
    const u=(bi%img.width+0.5)/img.width,v=(Math.floor(bi/img.width)+0.5)/img.height,lat=Math.max(0.35,Math.abs((0.5-v)*Math.PI)),lon=(u-0.5)*2*Math.PI;
    const rotation=Math.atan2(0.75,-0.55)-lon;
    const sunDir=new THREE.Vector3(Math.cos(lat)*Math.cos(lon+rotation),Math.sin(lat),Math.cos(lat)*Math.sin(lon+rotation)).normalize();
-   hdr.mapping=THREE.EquirectangularReflectionMapping;
-   const env=this.pmrem.fromEquirectangular(hdr).texture;hdr.dispose();
+   hdr.mapping=THREE.EquirectangularReflectionMapping;hdr.needsUpdate=true;
+   const env=this.pmrem!.fromEquirectangular(hdr).texture;hdr.dispose();
    const sky={env,rotation,sunDir};
    for(const [theme,photo] of Object.entries(SKIES))if(photo===id)this.skies.set(theme,sky);
    if(this.theme){const cur=this.theme;this.theme='';this.setTheme(cur);}
@@ -397,7 +422,9 @@ export class Atmosphere{
   this.dofBlur=t.dofBlur;if(this.bokeh)this.bokeh.material.uniforms.uBlurScale.value=t.dofBlur;
 
   const lightSky=this.skies.get(key)??this.skies.get('ground');
-  this.scene.environment=lightSky?.env??this.fallbackEnv;
+  const envTex=lightSky?.env??this.fallbackEnv;
+  this.scene.environment=envTex;
+  if(!envTex)this.hemi.intensity=t.hemiI+0.45;
   this.scene.environmentRotation.set(0,lightSky?.rotation??0,0);
   this.scene.backgroundRotation.set(0,0,0);
   this.scene.backgroundIntensity=1.0;
