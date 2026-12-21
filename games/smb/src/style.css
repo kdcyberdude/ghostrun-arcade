@@ -1474,6 +1474,7 @@ body:not(.playing) #fps {
   .playing.idle #playbar,
   .playing.idle .topbar { opacity: 1; pointer-events: auto; }
   .playing.idle .top-actions { pointer-events: auto; }
+  #perf { top: max(62px, calc(env(safe-area-inset-top) + 52px)); bottom: auto; }
 }
 
 @media (pointer: coarse) and (orientation: landscape) {

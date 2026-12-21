@@ -39,6 +39,7 @@ export class Renderer3D{
  constructor(private canvas:HTMLCanvasElement){
   const res=RESOLUTIONS[query.get('res')??''];this.scale=res?res/NES_H:Number(query.get('scale')??4);
   this.gl=new THREE.WebGLRenderer({canvas,antialias:false,alpha:false,preserveDrawingBuffer:import.meta.env.DEV,powerPreference:'high-performance'});
+  canvas.addEventListener('webglcontextlost',e=>e.preventDefault(),false);
   const gpu=detectGpuTier(this.gl.getContext());this.gpuTier=gpu.tier;this.gpuRenderer=gpu.renderer;
   this.gl.info.autoReset=false;this.gl.localClippingEnabled=true;
   const shadowCap=this.gpuTier==='software'?512:this.gpuTier==='low'?1024:2048;
@@ -107,7 +108,7 @@ export class Renderer3D{
    this.world.group.visible=this.entities.group.visible=this.props.group.visible=this.lava.group.visible=this.vfx.group.visible=!hide;
    this.atmosphere.setBlackout(hide);
    this.atmosphere.place(camPx);
-   if(!hide){this.world.sync(s,camPx,warm);this.entities.sync(s,camPx);this.props.sync(s);this.lava.sync(s,camPx);this.vfx.sync(s,camPx,visualTheme,look.snow);if(warm)this.atmosphere.compile();}
+   if(!hide){this.world.sync(s,camPx,warm);this.entities.sync(s,camPx);this.props.sync(s);this.lava.sync(s,camPx);this.vfx.sync(s,camPx,visualTheme,look.snow);if(warm){this.vfx.prewarm();this.lava.prewarm();this.atmosphere.compile();}}
    const sprites:import('./sprite-pass.js').SpriteDraw[]=[];for(const bank of [this.world.group,this.entities.group,this.props.group])for(const root of bank.children)if(root.visible)sprites.push({root,offset:root.userData.nativeSprite?.offset??255,background:root.userData.nativeSprite?.background??false,clipRow:root.userData.nativeSprite?.clipRow});
    this.atmosphere.spritesFor(sprites.filter(d=>d.root.parent!==this.world.group||d.root.userData.nativeSprite),[this.world.group,this.entities.group,this.props.group]);
    if(screen&&hide){this.gl.setRenderTarget(null);this.gl.setClearColor(!over&&s.nativeBackdrop===0x22?0x6888fc:0x000000);this.gl.clear();}else this.atmosphere.render();

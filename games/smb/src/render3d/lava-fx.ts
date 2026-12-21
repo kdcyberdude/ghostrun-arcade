@@ -106,6 +106,14 @@ export class LavaFx{
   }
   this.flash.intensity=Math.min(30,14*flash);
   this.blobs.count=nb;this.embers.count=ne;this.puffs.count=np;
-  for(const mesh of [this.blobs,this.embers,this.puffs]){mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;}
+  for(const mesh of [this.blobs,this.embers,this.puffs]){if(mesh.count>0){mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;}}
+ }
+ /** Ensure lava InstancedMeshes compile behind the intro screen in castle levels. */
+ prewarm(){
+  if(!this.hasLava)return;
+  const hidden=new THREE.Matrix4().makeScale(0,0,0).setPosition(0,-100,0);
+  for(const mesh of [this.blobs,this.embers,this.puffs]){
+   if(mesh.count===0){mesh.setMatrixAt(0,hidden);mesh.count=1;mesh.instanceMatrix.needsUpdate=true;}
+  }
  }
 }
