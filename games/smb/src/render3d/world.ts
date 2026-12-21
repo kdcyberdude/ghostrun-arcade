@@ -391,9 +391,19 @@ export class World{
     // A tree platform's trunk is one solid trunk across its trunk columns, as in 2D (not one log per 16-px column): one log per row run, as wide as the run.
     if(id===76){const grid=s.tiles.get(`${col},${row}`)===76;let start=col;if(grid){while(s.tiles.get(`${start-1},${row}`)===76)start--;if(this.trunkRuns.has(`${start},${row}`))break;this.trunkRuns.add(`${start},${row}`);}  // a free trunk piece is its own log
      let n=1;if(grid)while(s.tiles.get(`${start+n},${row}`)===76)n++;
-     // The top run sits under a treetop whose underside is 0.3 tile above the cell (plat_tree_*): stretched up to meet it, centre kept in its cell.
-     const top=[22,23,24].includes(s.tiles.get(`${start},${row-1}`)??-1)?0.3:0;
-     this.pool('trunk',theme,palette,undefined,Math.max(1,Math.round(n*0.94/TRUNK_WIDTH))).add(this.m.makeScale(n*0.94/TRUNK_WIDTH,1+top,Math.min(n,1.5)*0.9/TRUNK_WIDTH).setPosition(start+n/2,14.5-row+top/2,pc.dz??0));break;}
+     // Check across the entire trunk span (both grid tiles and freeTiles) for a treetop canopy directly above!
+     let hasTop=false;
+     for(let c=start;c<start+n&&!hasTop;c++){if([22,23,24].includes(s.tiles.get(`${c},${row-1}`)??-1))hasTop=true;}
+     if(!hasTop){const ty=(row-1)*16;hasTop=s.freeTiles.some(ft=>[22,23,24].includes(ft.id)&&ft.y===ty&&ft.x>=start*16-8&&ft.x<(start+n)*16+8);}
+     // Stretch the top trunk run seamlessly up into the canopy's wooden bough cradle (top = 0.64 -> reaches +0.14 inside canopy cell, safely below +0.50 walking deck) so there is NEVER a sky gap!
+     const top=hasTop?0.64:0;
+     // Overlap stacked trunk rows slightly vertically (+0.02) for zero subpixel hairlines, and use flared crown trunk_top under canopies.
+     // Position trunk slightly recessed behind the z=0 play plane (front face <= -0.14) so coins/actors standing on a lower treetop NEVER clip into a taller tree's trunk behind them!
+     const sy=1+top+0.02;
+     const py=14.5-row+top/2;
+     const trunkZ=this.visualTheme==='snow'||this.visualTheme==='snowTwilight'?-0.22:-0.42;
+     const trunkDepth=this.visualTheme==='snow'||this.visualTheme==='snowTwilight'?Math.min(n,1.2)*0.74/TRUNK_WIDTH:Math.min(n,1.35)*0.76/TRUNK_WIDTH;
+     this.pool(hasTop?'trunk_top':'trunk',theme,palette).add(this.m.makeScale(n*0.96/TRUNK_WIDTH,sy,trunkDepth).setPosition(start+n/2,py,trunkZ));break;}
     if(id===101||id===102){this.pool('cannon_base',theme,palette,undefined,1,id===101?'cannon':'cannon-plain').add(this.m.makeTranslation(col+0.5,14.5-row,0));break;}
     // The stem's top piece sits under a mushroom cap whose underside is 0.38 tile above the cell (plat_mush_*): stretched up to meet it, centre kept in its cell.
     if(id===79){this.pool('mush_stem',theme,palette).add(this.m.makeScale(1,1.4,1).setPosition(col+0.5,14.5-row+0.2,pc.dz??0));}else

@@ -10,8 +10,10 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type {Part} from './kit.js';
 import {toyUniforms} from './toy-uniforms.js';
+import {getToyPbrSet} from './toy-materials.js';
 
 const BASE = import.meta.env.BASE_URL + 'assets3d/diorama/';
 const loader = new THREE.TextureLoader();
@@ -926,6 +928,473 @@ function getDioramaReefShadowParts(): Part[] {
 /**
  * Build real 3D sculpted playable block Parts across ALL 8 Hybrid 2.5D Diorama biomes!
  */
+// ===========================================================================
+// PIXAR STORYBOOK TREETOP CANOPIES & SEAMLESS WORLD-SPACE BARK TRUNKS (1-3, 3-3, 5-3, 6-3)
+// ===========================================================================
+function prepMerge(g: THREE.BufferGeometry): THREE.BufferGeometry {
+ const out = g.index ? g.toNonIndexed() : g.clone();
+ for (const k of Object.keys(out.attributes)) {
+  if (k !== 'position' && k !== 'normal' && k !== 'uv') out.deleteAttribute(k);
+ }
+ if (!out.attributes.normal) out.computeVertexNormals();
+ return out;
+}
+
+const trunkGeoCache = new Map<string, THREE.BufferGeometry>();
+/** Organic fluted redwood/cedar trunk column (diameter = 0.72 = TRUNK_WIDTH). Top rows flare gracefully into a branch crown. */
+function getDioramaTrunkGeo(isTop: boolean): THREE.BufferGeometry {
+ const key = isTop ? 'top' : 'mid';
+ let cached = trunkGeoCache.get(key);
+ if (cached) return cached;
+ const segs = 36, rings = 12;
+ const positions: number[] = [];
+ const uvs: number[] = [];
+ const indices: number[] = [];
+ for (let r = 0; r <= rings; r++) {
+  const t = r / rings; // 0 = bottom (-0.56 so upper trunks plant solidly into lower canopies with zero sliver!), 1 = top (+0.51)
+  const y = -0.56 + t * 1.07;
+  // Graceful organic canopy crown flare on top 46% of the trunk segment directly embracing the treetop!
+  const flareT = isTop ? Math.max(0, (t - 0.54) / 0.46) : 0;
+  const flareX = 1.0 + Math.pow(flareT, 1.6) * 0.22;
+  const flareZ = 1.0 + Math.pow(flareT, 1.6) * 0.12;
+  for (let s = 0; s <= segs; s++) {
+   const u = s / segs;
+   const a = u * Math.PI * 2;
+   // Continuous sculpted redwood vertical flutes across stacked trunk rows
+   const flute = 1.0 + 0.048 * Math.cos(a * 8.0) + 0.026 * Math.sin(a * 5.0 + 0.75);
+   const radX = 0.36 * flute * flareX;
+   const radZ = 0.36 * flute * flareZ;
+   positions.push(Math.cos(a) * radX, y, Math.sin(a) * radZ);
+   uvs.push(u, t);
+  }
+ }
+ const stride = segs + 1;
+ for (let r = 0; r < rings; r++) {
+  for (let s = 0; s < segs; s++) {
+   const a = r * stride + s;
+   const b = a + 1;
+   const c = a + stride;
+   const d = c + 1;
+   indices.push(a, b, d, a, d, c);
+  }
+ }
+ const geo = new THREE.BufferGeometry();
+ geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+ geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+ geo.setIndex(indices);
+ geo.computeVertexNormals();
+ trunkGeoCache.set(key, geo);
+ return geo;
+}
+
+/**
+ * Seamless pillowed top cushion extruded strictly along X (top strictly flat at y = +0.50, rounded front/back Z lip,
+ * ZERO internal bevel creases between adjacent plat_tree_l / plat_tree_m / plat_tree_r tiles!).
+ */
+function makeSeamlessCanopyDeck(xMin: number, xMax: number, roundLeft: boolean, roundRight: boolean): THREE.BufferGeometry {
+ // Cross-section in YZ plane: width in Z = 1.24 (z in [-0.62, +0.62]), height in Y = 0.28 (y in [+0.22, +0.50]), corner radius = 0.11
+ const hz = 0.62, yBot = 0.22, yTop = 0.50, r = 0.11;
+ const shape = new THREE.Shape();
+ shape.moveTo(-hz + r, yBot);
+ shape.lineTo(hz - r, yBot);
+ shape.absarc(hz - r, yBot + r, r, -Math.PI / 2, 0, false);
+ shape.lineTo(hz, yTop - r);
+ shape.absarc(hz - r, yTop - r, r, 0, Math.PI / 2, false);
+ shape.lineTo(-hz + r, yTop);
+ shape.absarc(-hz + r, yTop - r, r, Math.PI / 2, Math.PI, false);
+ shape.lineTo(-hz, yBot + r);
+ shape.absarc(-hz + r, yBot + r, r, Math.PI, Math.PI * 1.5, false);
+
+ const len = xMax - xMin;
+ const ext = new THREE.ExtrudeGeometry(shape, {
+  depth: len,
+  bevelEnabled: false,
+  curveSegments: 6,
+  steps: 1,
+ });
+ // ExtrudeGeometry extrudes XY along +Z (0..len). Rotate so profile X->Z, Y->Y, extrusion Z->X!
+ ext.rotateY(Math.PI / 2);
+ ext.translate(xMin, 0, 0);
+ // Strip internal flat end-cap faces at xMin/xMax so adjacent tiles join with ZERO internal wall / Fresnel seam!
+ const raw = prepMerge(ext);
+ const pos = raw.attributes.position as THREE.BufferAttribute;
+ const nor = raw.attributes.normal as THREE.BufferAttribute;
+ const uv = raw.attributes.uv as THREE.BufferAttribute;
+ const kp: number[] = [], kn: number[] = [], ku: number[] = [];
+ for (let i = 0; i < pos.count; i += 3) {
+  const x0 = pos.getX(i), x1 = pos.getX(i + 1), x2 = pos.getX(i + 2);
+  const atMin = !roundLeft && Math.abs(x0 - xMin) < 1e-3 && Math.abs(x1 - xMin) < 1e-3 && Math.abs(x2 - xMin) < 1e-3;
+  const atMax = !roundRight && Math.abs(x0 - xMax) < 1e-3 && Math.abs(x1 - xMax) < 1e-3 && Math.abs(x2 - xMax) < 1e-3;
+  if (atMin || atMax) continue;
+  for (let k = 0; k < 3; k++) {
+   kp.push(pos.getX(i + k), pos.getY(i + k), pos.getZ(i + k));
+   kn.push(nor.getX(i + k), nor.getY(i + k), nor.getZ(i + k));
+   ku.push(uv.getX(i + k), uv.getY(i + k));
+  }
+ }
+ const clean = new THREE.BufferGeometry();
+ clean.setAttribute('position', new THREE.Float32BufferAttribute(kp, 3));
+ clean.setAttribute('normal', new THREE.Float32BufferAttribute(kn, 3));
+ clean.setAttribute('uv', new THREE.Float32BufferAttribute(ku, 2));
+ // Smooth rounded end-cap ONLY on outer ends (never on inner joining faces!)
+ const parts: THREE.BufferGeometry[] = [clean];
+ if (roundLeft) {
+  const cap = new THREE.SphereGeometry(1, 14, 10);
+  cap.scale(0.18, 0.14, 0.58);
+  cap.translate(xMin, 0.36, 0);
+  parts.push(prepMerge(cap));
+ }
+ if (roundRight) {
+  const cap = new THREE.SphereGeometry(1, 14, 10);
+  cap.scale(0.18, 0.14, 0.58);
+  cap.translate(xMax, 0.36, 0);
+  parts.push(prepMerge(cap));
+ }
+ return parts.length === 1 ? parts[0] : mergeGeometries(parts, false)!;
+}
+
+const treetopGeoCache = new Map<string, { foliage: THREE.BufferGeometry; wood: THREE.BufferGeometry }>();
+/**
+ * Multi-layered Pixar storybook treetop canopy (top walking surface strictly at y = +0.50, zero gameplay change):
+ * - Seamless pillowed top foliage cushion (+0.22..+0.50, ZERO tile-to-tile top seam lines!)
+ * - Plump cloud-like multi-tier overhanging leaf boughs (-0.22..+0.38) wrapping front, back, and rounded outer ends
+ * - Sculpted wooden bough cradle & angled spreading branch limbs underneath (-0.28..+0.18) receiving the flared trunk with ZERO gap!
+ */
+function getDioramaTreetopGeos(side: 'l' | 'm' | 'r'): { foliage: THREE.BufferGeometry; wood: THREE.BufferGeometry } {
+ let cached = treetopGeoCache.get(side);
+ if (cached) return cached;
+
+ const folParts: THREE.BufferGeometry[] = [];
+ const woodParts: THREE.BufferGeometry[] = [];
+
+ // 1. Seamless pillowed top foliage cushion (strictly capped at y = +0.50, completely flush on internal tile joins!)
+ const deck =
+  side === 'm'
+   ? makeSeamlessCanopyDeck(-0.501, 0.501, false, false)
+   : side === 'l'
+     ? makeSeamlessCanopyDeck(-0.44, 0.501, true, false)
+     : makeSeamlessCanopyDeck(-0.501, 0.44, false, true);
+ folParts.push(prepMerge(deck));
+
+ // 2. Plump cloud-like overhanging foliage tiers draping deeper along front & rounded ends (matching W1 Pixar background trees!)
+ const frontPuffs: [number, number, number, number, number, number][] =
+  side === 'm'
+   ? [
+      // Upper-front plush leaf domes
+      [-0.36, 0.17, 0.44, 0.36, 0.26, 0.26],
+      [0.02, 0.12, 0.48, 0.40, 0.29, 0.28],
+      [0.38, 0.16, 0.43, 0.35, 0.25, 0.26],
+      // Deeper second-tier scalloped leaf clusters tucked beneath
+      [-0.22, -0.02, 0.35, 0.32, 0.22, 0.24],
+      [0.22, -0.04, 0.36, 0.34, 0.23, 0.25],
+      // Soft small hanging leaf-tuft accent underneath
+      [0.0, -0.14, 0.28, 0.22, 0.15, 0.18],
+     ]
+   : (() => {
+      const sgn = side === 'l' ? -1 : 1;
+      return [
+       // Bulbous rounded storybook outer bough dome (wraps cleanly around left/right ends)
+       [sgn * 0.38, 0.24, 0.0, 0.34, 0.25, 0.58],
+       [sgn * 0.42, 0.12, 0.28, 0.34, 0.26, 0.32],
+       [sgn * 0.42, 0.12, -0.28, 0.34, 0.26, 0.32],
+       // Plush front-edge bough clusters
+       [sgn * 0.04, 0.11, 0.47, 0.39, 0.28, 0.28],
+       [-sgn * 0.32, 0.16, 0.44, 0.35, 0.25, 0.26],
+       // Deeper overhanging second-tier leaf clusters
+       [sgn * 0.24, -0.04, 0.32, 0.31, 0.22, 0.25],
+       [-sgn * 0.16, -0.02, 0.35, 0.32, 0.22, 0.24],
+       [sgn * 0.10, -0.14, 0.25, 0.21, 0.14, 0.18],
+      ];
+     })();
+
+ for (const [px, py, pz, sx, sy, sz] of frontPuffs) {
+  const puff = new THREE.SphereGeometry(1, 16, 12);
+  puff.scale(sx, sy, sz);
+  puff.translate(px, py, pz);
+  folParts.push(prepMerge(puff));
+ }
+ // Lush back-edge fullness so angled camera view shows rounded treetop volume
+ for (const bx of side === 'm' ? [-0.28, 0.26] : [side === 'l' ? 0.18 : -0.18]) {
+  const bp = new THREE.SphereGeometry(1, 12, 10);
+  bp.scale(0.36, 0.25, 0.26);
+  bp.translate(bx, 0.13, -0.45);
+  folParts.push(prepMerge(bp));
+ }
+
+ // 3. Sculpted wooden bough cradle & curved spreading tree limbs underneath (-0.28 .. +0.18) that merge seamlessly with the flared trunk!
+ const beamW = side === 'm' ? 1.06 : 0.80;
+ const beamX = side === 'l' ? 0.13 : side === 'r' ? -0.13 : 0;
+ const beam = new RoundedBoxGeometry(beamW, 0.38, 0.86, 3, 0.11);
+ beam.translate(beamX, -0.03, -0.26);
+ woodParts.push(prepMerge(beam));
+
+ // Sculpted horizontal bough rib tucked cleanly behind front leaf overhang
+ const brace = new THREE.CylinderGeometry(0.15, 0.18, side === 'm' ? 1.06 : 0.72, 14);
+ brace.rotateZ(Math.PI / 2);
+ brace.translate(beamX, -0.10, -0.04);
+ woodParts.push(prepMerge(brace));
+
+ // Graceful angled wooden Y-branch limb arching smoothly from the trunk cradle into the outer canopy (zero poke-through!)
+ if (side !== 'm') {
+  const sgn = side === 'l' ? -1 : 1;
+  const limb = new THREE.CylinderGeometry(0.10, 0.16, 0.42, 14);
+  limb.rotateZ(sgn * 0.58);
+  limb.translate(-sgn * 0.18, -0.04, -0.26);
+  woodParts.push(prepMerge(limb));
+ }
+
+ const foliage = mergeGeometries(folParts, false)!;
+ const wood = mergeGeometries(woodParts, false)!;
+ cached = { foliage, wood };
+ treetopGeoCache.set(side, cached);
+ return cached;
+}
+
+/** World-space sunlit photographic bark material (warm honey-caramel in day/snow, luminous moonlit silver-cedar at night!). */
+function makeDioramaBarkMaterial(visualTheme: string, isTop: boolean, isBough = false): THREE.MeshStandardMaterial {
+ const bark = getToyPbrSet('tree_bark');
+ const isNight = visualTheme === 'night';
+ const isDusk = visualTheme === 'dusk';
+ const isSnow = visualTheme === 'snow' || visualTheme === 'snowTwilight';
+ const tintHex = isNight ? 0xbcd0ea : isSnow ? 0xefb478 : isDusk ? 0xf2ae78 : 0xecae72;
+ const emissiveHex = isNight ? 0x264068 : isSnow ? 0x422410 : isDusk ? 0x46200e : 0x3e220e;
+ const mat = new THREE.MeshStandardMaterial({
+  name: `M_DioramaBark_${visualTheme}_${isTop ? 'top' : isBough ? 'bough' : 'mid'}`,
+  color: tintHex,
+  map: bark?.albedo ?? null,
+  normalMap: bark?.normal ?? null,
+  normalScale: new THREE.Vector2(1.85, 1.85),
+  roughnessMap: bark?.rough ?? null,
+  roughness: 0.90,
+  metalness: 0.0,
+  envMapIntensity: isNight ? 0.36 : 0.34,
+  emissive: new THREE.Color(emissiveHex),
+  emissiveIntensity: isNight ? 0.44 : isSnow ? 0.22 : 0.18,
+ });
+ const tag = `dio-bark-${visualTheme}-${isTop ? 'top' : isBough ? 'bough' : 'mid'}-v2`;
+ mat.onBeforeCompile = sh => {
+  sh.vertexShader = sh.vertexShader
+   .replace('#include <common>', '#include <common>\nvarying vec3 vBkW;\nvarying vec3 vBkLoc;\nvarying vec3 vBkNor;')
+   .replace(
+    '#include <uv_vertex>',
+    `#include <uv_vertex>
+    {
+     vec4 bw4 = vec4(position, 1.0);
+     #ifdef USE_INSTANCING
+     bw4 = instanceMatrix * bw4;
+     #endif
+     vec3 bw = (modelMatrix * bw4).xyz;
+     vBkW = bw;
+     vBkLoc = position;
+     vBkNor = normal;
+     // Continuous world-space cylindrical bark UVs (zero stretching on wide trunks, zero seams across stacked rows!)
+     float ang = atan(normal.x, max(0.001, abs(normal.z)) * (normal.z >= 0.0 ? 1.0 : -1.0));
+     vec2 buv = ${isBough ? 'vec2(bw.x * 0.55, (bw.z + bw.y) * 0.55)' : 'vec2(bw.x * 0.48 + ang * 0.16, bw.y * 0.42)'};
+     #ifdef USE_MAP
+     vMapUv = buv;
+     #endif
+     #ifdef USE_NORMALMAP
+     vNormalMapUv = buv;
+     #endif
+     #ifdef USE_ROUGHNESSMAP
+     vRoughnessMapUv = buv;
+     #endif
+    }`,
+   );
+  sh.fragmentShader = sh.fragmentShader
+   .replace(
+    '#include <common>',
+    `#include <common>
+    varying vec3 vBkW;varying vec3 vBkLoc;varying vec3 vBkNor;
+    float bkHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float bkNoise(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f);return mix(mix(bkHash(i),bkHash(i+vec2(1,0)),u.x),mix(bkHash(i+vec2(0,1)),bkHash(i+vec2(1,1)),u.x),u.y);}`,
+   )
+   .replace(
+    '#include <color_fragment>',
+    `#include <color_fragment>
+    // Lift the dark scanned PBR bark albedo into warm luminous Pixar storybook wood matching W1 background trees!
+    diffuseColor.rgb = pow(max(vec3(0.002), diffuseColor.rgb), vec3(0.50));
+    diffuseColor.rgb *= ${isNight ? 'vec3(1.12, 1.22, 1.38)' : isSnow ? 'vec3(1.30, 0.98, 0.68)' : isDusk ? 'vec3(1.30, 0.94, 0.64)' : 'vec3(1.28, 0.98, 0.68)'};
+    // Sculpted world-space vertical redwood buttress columns + fine bark furrows so wide trunks feel monumental, never flat!
+    float buttress = 0.5 + 0.5 * sin(vBkW.x * 3.6 + sin(vBkW.y * 0.42) * 0.65);
+    float cleft = smoothstep(0.06, 0.45, buttress);
+    float ridge = bkNoise(vec2(vBkW.x * 5.8 + vBkNor.x * 1.2, vBkW.y * 0.90));
+    float fine = bkNoise(vec2(vBkW.x * 13.0, vBkW.y * 2.4));
+    // Subtle wood-grain knot rings spaced naturally across tall trunks
+    float knot = smoothstep(0.76, 0.90, bkNoise(vec2(vBkW.x * 1.45, vBkW.y * 0.72)));
+    diffuseColor.rgb *= mix(0.70, 1.18, cleft * 0.45 + ridge * 0.35 + fine * 0.20);
+    diffuseColor.rgb *= mix(1.0, 0.78, knot * 0.65);
+    // Warm sunlit left flank, soft storybook shadow on right flank (never crushed black)
+    float sideShade = mix(0.84, 1.14, smoothstep(-0.85, 0.75, -vBkNor.x));
+    diffuseColor.rgb *= sideShade;
+    ${isTop ? `
+    // Soft warm canopy cast-shadow gradient right under the overhanging leafy crown (rich chestnut, never black!)
+    float crownAo = mix(1.0, ${isNight ? '0.68' : '0.58'}, smoothstep(-0.02, 0.48, vBkLoc.y));
+    diffuseColor.rgb *= crownAo;
+    // Subtle velvet moss (day) or sparkling frost (winter/night) nestled at the upper bough junction
+    float moss = smoothstep(0.54, 0.84, bkNoise(vBkW.xy * 2.3)) * smoothstep(0.02, 0.44, vBkLoc.y);
+    diffuseColor.rgb = mix(diffuseColor.rgb, ${isSnow ? 'vec3(0.84, 0.91, 0.98)' : isNight ? 'vec3(0.52, 0.70, 0.92)' : 'vec3(0.28, 0.56, 0.16)'}, moss * 0.44);
+    ` : ''}
+    ${isBough ? `
+    // Under-canopy wooden boughs & spreading limbs sit gently shaded beneath the foliage crown
+    diffuseColor.rgb *= mix(0.68, 0.96, smoothstep(-0.26, 0.14, vBkLoc.y));
+    ` : ''}`,
+   )
+   .replace(
+    '#include <dithering_fragment>',
+    `{
+     float rim = pow(max(1e-4, 1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0)), 2.5);
+     gl_FragColor.rgb += ${isNight ? 'vec3(0.28, 0.46, 0.78)' : isSnow ? 'vec3(0.42, 0.34, 0.24)' : 'vec3(0.40, 0.26, 0.12)'} * rim * ${isNight ? '0.26' : '0.16'};
+    }
+    #include <dithering_fragment>`,
+   );
+ };
+ mat.customProgramCacheKey = () => tag;
+ return mat;
+}
+
+const dioramaTrunkPartsCache = new Map<string, Part[]>();
+function getDioramaTrunkParts(visualTheme: string, isTop: boolean): Part[] {
+ const key = `${visualTheme}:${isTop ? 'top' : 'mid'}`;
+ let cached = dioramaTrunkPartsCache.get(key);
+ if (cached) return cached;
+ const I = new THREE.Matrix4();
+ cached = [{ geometry: getDioramaTrunkGeo(isTop), material: makeDioramaBarkMaterial(visualTheme, isTop, false), matrix: I }];
+ dioramaTrunkPartsCache.set(key, cached);
+ return cached;
+}
+
+const dioramaTreetopPartsCache = new Map<string, Part[]>();
+function getDioramaTreetopParts(side: 'l' | 'm' | 'r', visualTheme: string): Part[] | undefined {
+ // Keep the cozy snow-blanket + glowing hanging lantern timber platforms in 6-3 (snow/snowTwilight)!
+ if (visualTheme === 'snow' || visualTheme === 'snowTwilight') return undefined;
+ const key = `${visualTheme}:${side}`;
+ let cached = dioramaTreetopPartsCache.get(key);
+ if (cached) return cached;
+
+ const gAlb = getDioramaTex('w1_grass_surface_albedo.jpg') ?? getToyPbrSet('foliage_velvet')?.albedo;
+ const gNor = getDioramaTex('w1_grass_surface_normal.jpg') ?? getToyPbrSet('foliage_velvet')?.normal;
+ const gRgh = getDioramaTex('w1_grass_surface_rough.jpg') ?? getToyPbrSet('foliage_velvet')?.rough;
+ const isNight = visualTheme === 'night';
+ const isDusk = visualTheme === 'dusk';
+
+ const folMat = new THREE.MeshStandardMaterial({
+  name: `M_DioramaTreetopFoliage_${visualTheme}`,
+  color: isNight ? 0xb4dcf4 : isDusk ? 0xe8cc84 : 0xffffff,
+  map: gAlb ?? null,
+  normalMap: gNor ?? null,
+  normalScale: new THREE.Vector2(1.65, 1.65),
+  roughnessMap: gRgh ?? null,
+  roughness: isNight ? 0.72 : 0.88,
+  metalness: 0.0,
+  envMapIntensity: isNight ? 0.44 : 0.26,
+  emissive: new THREE.Color(isNight ? 0x1e4066 : isDusk ? 0x241a08 : 0x102408),
+  emissiveIntensity: isNight ? 0.36 : 0.12,
+ });
+ const fTag = `dio-treetop-fol-${visualTheme}-v2`;
+ folMat.onBeforeCompile = sh => {
+  sh.vertexShader = sh.vertexShader
+   .replace('#include <common>', '#include <common>\nvarying vec3 vTfW;\nvarying vec3 vTfLoc;\nvarying vec3 vTfNor;')
+   .replace(
+    '#include <begin_vertex>',
+    `#include <begin_vertex>
+    {
+     vec4 tw0 = vec4(transformed, 1.0);
+     #ifdef USE_INSTANCING
+     tw0 = instanceMatrix * tw0;
+     #endif
+     vec3 tw = (modelMatrix * tw0).xyz;
+     // Organic world-space undulation strictly below the flat walking plane (y < 0.41) so wide canopies NEVER look tiled,
+     // while keeping the playable top surface 100% razor-flat at y = +0.50!
+     float skirtMask = smoothstep(0.41, 0.16, position.y);
+     float waveY = sin(tw.x * 1.62 + 0.55) * 0.068 + sin(tw.x * 3.35 + tw.z * 1.3) * 0.032;
+     float waveZ = cos(tw.x * 1.92 - 0.35) * 0.048;
+     transformed.y += waveY * skirtMask;
+     transformed.z += waveZ * skirtMask * smoothstep(0.0, 0.35, position.z);
+    }`,
+   )
+   .replace(
+    '#include <uv_vertex>',
+    `#include <uv_vertex>
+    {
+     vec4 tw4 = vec4(position, 1.0);
+     #ifdef USE_INSTANCING
+     tw4 = instanceMatrix * tw4;
+     #endif
+     vec3 tw = (modelMatrix * tw4).xyz;
+     vTfW = tw;
+     vTfLoc = position;
+     vTfNor = normal;
+     vec2 fuv = vec2(tw.x * 0.54, (tw.z + tw.y * 0.72) * 0.54);
+     #ifdef USE_MAP
+     vMapUv = fuv;
+     #endif
+     #ifdef USE_NORMALMAP
+     vNormalMapUv = fuv;
+     #endif
+     #ifdef USE_ROUGHNESSMAP
+     vRoughnessMapUv = fuv;
+     #endif
+    }`,
+   );
+  sh.fragmentShader = sh.fragmentShader
+   .replace(
+    '#include <common>',
+    `#include <common>
+    varying vec3 vTfW;varying vec3 vTfLoc;varying vec3 vTfNor;
+    float tfHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+    float tfNoise(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f);return mix(mix(tfHash(i),tfHash(i+vec2(1,0)),u.x),mix(tfHash(i+vec2(0,1)),tfHash(i+vec2(1,1)),u.x),u.y);}`,
+   )
+   .replace(
+    '#include <color_fragment>',
+    `#include <color_fragment>
+    // Vibrant Pixar velvet foliage matching W1 background trees & grass cap (zero horizontal seams!)
+    float dapple = tfNoise(vTfW.xz * 1.35 + vTfW.y * 0.55);
+    float micro = tfNoise(vTfW.xy * 5.2 + vTfW.z * 3.4);
+    ${isNight ? `
+    // Starry Winter Night (3-3): Frosted moonlit alpine-pine crown with sparkling snow blanket on top matching the snowy background pines!
+    vec3 pineCol = diffuseColor.rgb * mix(vec3(0.70, 1.12, 1.10), vec3(1.10, 1.48, 1.42), clamp(dapple * 0.72 + micro * 0.28, 0.0, 1.0));
+    float vertGrad = smoothstep(-0.18, 0.44, vTfLoc.y);
+    pineCol *= mix(0.56, 1.08, vertGrad);
+    float snowMask = smoothstep(0.18, 0.42, vTfLoc.y + (dapple - 0.5) * 0.14) * smoothstep(0.05, 0.62, vTfNor.y);
+    vec3 snowCol = vec3(0.80, 0.90, 1.04) * mix(0.92, 1.06, micro);
+    float spark = pow(max(1e-4, tfHash(floor(vTfW.xz * 22.0 + vTfW.y * 9.0))), 16.0);
+    diffuseColor.rgb = mix(pineCol, snowCol, snowMask) + vec3(0.45, 0.62, 0.80) * spark * snowMask;
+    ` : `
+    // Sunlit Overworld (1-3, 5-3) & Golden Dusk: Plush warm-emerald Pixar velvet foliage matching W1 trees & grass!
+    vec3 warmLeaf = ${isDusk ? 'vec3(1.62, 1.42, 0.88)' : 'vec3(1.62, 1.78, 1.14)'};
+    vec3 deepLeaf = ${isDusk ? 'vec3(0.76, 0.82, 0.48)' : 'vec3(0.74, 1.18, 0.58)'};
+    diffuseColor.rgb *= mix(deepLeaf, warmLeaf, clamp(dapple * 0.72 + micro * 0.28, 0.0, 1.0));
+    // Rich storybook canopy vertical gradient: golden-sunlit crown on top, lush emerald mid-puffs, cool deep shade underneath!
+    float vertGrad = smoothstep(-0.20, 0.46, vTfLoc.y);
+    diffuseColor.rgb *= mix(0.52, 1.08, vertGrad);
+    // Crisp sunlit lip highlight along the playable top rim so the landing ledge reads instantaneously!
+    float topRim = smoothstep(0.30, 0.49, vTfLoc.y) * smoothstep(0.10, 0.75, vTfNor.y);
+    diffuseColor.rgb *= mix(1.0, 1.16, topRim);
+    `}`,
+   )
+   .replace(
+    '#include <dithering_fragment>',
+    `{
+     float fres = pow(max(1e-4, 1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0)), 2.6);
+     gl_FragColor.rgb += ${isNight ? 'vec3(0.28, 0.54, 0.86)' : isDusk ? 'vec3(0.40, 0.24, 0.08)' : 'vec3(0.22, 0.40, 0.07)'} * fres * ${isNight ? '0.26' : '0.20'};
+    }
+    #include <dithering_fragment>`,
+   );
+ };
+ folMat.customProgramCacheKey = () => fTag;
+
+ const woodMat = makeDioramaBarkMaterial(visualTheme, false, true);
+ const geos = getDioramaTreetopGeos(side);
+ const I = new THREE.Matrix4();
+ cached = [
+  { geometry: geos.foliage, material: folMat, matrix: I },
+  { geometry: geos.wood, material: woodMat, matrix: I },
+ ];
+ dioramaTreetopPartsCache.set(key, cached);
+ return cached;
+}
+
 export function dioramaBlockParts(
  name: string,
  visualTheme: string,
@@ -945,6 +1414,16 @@ export function dioramaBlockParts(
  }
  if (name === 'coin_tile') {
   return getGleamingGoldCoinParts();
+ }
+
+ // Pixar storybook treetop canopies & seamless world-space fluted redwood/cedar trunks (1-3, 3-3, 5-3, 6-3!)
+ if (name === 'trunk' || name === 'trunk_top') {
+  return getDioramaTrunkParts(visualTheme, name === 'trunk_top');
+ }
+ if (name === 'plat_tree_l' || name === 'plat_tree_m' || name === 'plat_tree_r') {
+  const side = name.slice(-1) as 'l' | 'm' | 'r';
+  const tt = getDioramaTreetopParts(side, visualTheme);
+  if (tt) return tt;
  }
 
  // Grounded contact shadows on all outdoor carpet themes (ground, dusk, night, snow, snowTwilight)
