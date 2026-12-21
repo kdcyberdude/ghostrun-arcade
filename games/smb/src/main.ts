@@ -116,7 +116,7 @@ function adapt(fps:number,avgDrawMs:number,hitches:number,now:number){
   if(--probe.windows<=0){probe=undefined;learn();}
   return false;
  }
- const struggling=fps<54||avgDrawMs>13.5||hitches>=2;
+ const struggling=fps<52||avgDrawMs>14.0||hitches>=4;
  lowWindows=struggling?lowWindows+1:0;
  if(lowWindows>=2&&i>0&&!capped){
   const target=[...levels.slice(0,i)].reverse().find(l=>cost(l)*deviceFactor<=1000/62)??levels[Math.max(0,i-1)];

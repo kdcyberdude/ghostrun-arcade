@@ -41,7 +41,8 @@ export class Renderer3D{
   this.gl=new THREE.WebGLRenderer({canvas,antialias:false,alpha:false,preserveDrawingBuffer:import.meta.env.DEV,powerPreference:'high-performance'});
   const gpu=detectGpuTier(this.gl.getContext());this.gpuTier=gpu.tier;this.gpuRenderer=gpu.renderer;
   this.gl.info.autoReset=false;this.gl.localClippingEnabled=true;
-  this.atmosphere=new Atmosphere(this.gl,NES_W*this.scale,NES_H*this.scale,(['ultra','low'].includes(query.get('quality')??'')?query.get('quality'):'high') as Quality);
+  const shadowCap=this.gpuTier==='software'?512:this.gpuTier==='low'?1024:2048;
+  this.atmosphere=new Atmosphere(this.gl,NES_W*this.scale,NES_H*this.scale,(['ultra','low'].includes(query.get('quality')??'')?query.get('quality'):'high') as Quality,shadowCap);
   this.hud=new Hud(this.scale);
   if(import.meta.env.DEV)(window as unknown as {render3d:Renderer3D}).render3d=this;
  }
@@ -59,6 +60,29 @@ export class Renderer3D{
   this.world=new World(this.kit);this.entities=new Entities(this.kit,query.has('debug'));
   this.atmosphere.scene.add(this.world.group,this.entities.group,this.props.group,this.lava.group,this.vfx.group);
   this.avatar=new IntroAvatar(this.kit);
+  this.prewarmActors();
+ }
+ /** Compile all actor & clipped bump-block SpritePass shaders upfront during loading so first enemy/mushroom/block spawns never hitch gameplay. */
+ private prewarmActors(){
+  const g=new THREE.Group();
+  let x=2;
+  for(const name of ACTOR_MODELS){
+   const inst=this.kit.instance(name);if(!inst)continue;
+   inst.root.position.set(x,4,0);x+=0.6;
+   g.add(inst.root);
+  }
+  const planes=[new THREE.Plane(new THREE.Vector3(1,0,0),100),new THREE.Plane(new THREE.Vector3(-1,0,0),100),new THREE.Plane(new THREE.Vector3(0,1,0),100),new THREE.Plane(new THREE.Vector3(0,-1,0),100)];
+  for(const model of ['block_used','block_brick']){
+   const parts=this.kit.parts(model);if(!parts)continue;
+   const bg=new THREE.Group();bg.position.set(x,4,0);x+=0.6;
+   for(const part of parts){const m=part.material.clone();m.clippingPlanes=planes;m.clipShadows=true;const mesh=new THREE.Mesh(part.geometry,m);mesh.matrix.copy(part.matrix);mesh.matrixAutoUpdate=false;bg.add(mesh);}
+   g.add(bg);
+  }
+  if(g.children.length){
+   this.atmosphere.setTheme('ground');
+   this.atmosphere.prewarm(g);
+   g.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh&&m.userData._prewarmMat)(m.material as THREE.Material).dispose();});
+  }
  }
  render(s:Simulation){
   this.gl.info.reset();
@@ -83,7 +107,7 @@ export class Renderer3D{
    this.world.group.visible=this.entities.group.visible=this.props.group.visible=this.lava.group.visible=this.vfx.group.visible=!hide;
    this.atmosphere.setBlackout(hide);
    this.atmosphere.place(camPx);
-   if(!hide){this.world.sync(s,camPx);this.entities.sync(s,camPx);this.props.sync(s);this.lava.sync(s,camPx);this.vfx.sync(s,camPx,visualTheme,look.snow);}
+   if(!hide){this.world.sync(s,camPx,warm);this.entities.sync(s,camPx);this.props.sync(s);this.lava.sync(s,camPx);this.vfx.sync(s,camPx,visualTheme,look.snow);}
    const sprites:import('./sprite-pass.js').SpriteDraw[]=[];for(const bank of [this.world.group,this.entities.group,this.props.group])for(const root of bank.children)if(root.visible)sprites.push({root,offset:root.userData.nativeSprite?.offset??255,background:root.userData.nativeSprite?.background??false,clipRow:root.userData.nativeSprite?.clipRow});
    this.atmosphere.spritesFor(sprites.filter(d=>d.root.parent!==this.world.group||d.root.userData.nativeSprite),[this.world.group,this.entities.group,this.props.group]);
    if(screen&&hide){this.gl.setRenderTarget(null);this.gl.setClearColor(!over&&s.nativeBackdrop===0x22?0x6888fc:0x000000);this.gl.clear();}else this.atmosphere.render();

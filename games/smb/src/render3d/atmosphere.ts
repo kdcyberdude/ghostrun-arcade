@@ -286,7 +286,7 @@ export class Atmosphere{
  private fallbackEnv:THREE.Texture|null=null;private pmrem?:THREE.PMREMGenerator;private canHalfFloatRT=false;private builtUltra=false;
  private gtao?:GTAOPass;private fxaa?:ShaderPass;private dofBlur=1.0;
 
- constructor(readonly renderer:THREE.WebGLRenderer,width:number,height:number,private quality:Quality){
+ constructor(readonly renderer:THREE.WebGLRenderer,width:number,height:number,private quality:Quality,private shadowCap=2048){
   renderer.setPixelRatio(1);renderer.setSize(width,height,false);
   renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.02;
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
@@ -334,7 +334,7 @@ export class Atmosphere{
   this.builtUltra=ultra;
   this.gtao?.dispose();this.bloom?.dispose();this.fxaa?.dispose();this.bokeh?.dispose();
   this.gtao=this.bloom=this.fxaa=this.bokeh=undefined;this.composer?.dispose();
-  const shadowRes=ultra?4096:2048;
+  const shadowRes=ultra?Math.min(4096,Math.max(2048,this.shadowCap*2)):this.shadowCap;
   if(this.sun.shadow.mapSize.x!==shadowRes||!this.sun.shadow.map){
    this.sun.shadow.mapSize.set(shadowRes,shadowRes);this.sun.shadow.map?.dispose();this.sun.shadow.map=null;
   }
@@ -485,5 +485,16 @@ export class Atmosphere{
   this.bokeh?.material.uniforms.uResolution.value.set(width,height);
  }
  spritesFor(draws:SpriteDraw[],banks:THREE.Group[]){this.banks.splice(0,this.banks.length,...banks);this.sprites!.draws=draws;}
+ /** Compile shaders for a temporary group of actors/props through both main scene and SpritePass before gameplay starts. */
+ prewarm(group:THREE.Group){
+  this.scene.add(group);
+  this.place(0);
+  const draws:SpriteDraw[]=[];
+  for(const child of group.children)draws.push({root:child,offset:128,background:false});
+  this.spritesFor(draws,[group]);
+  this.composer.render();
+  this.spritesFor([],[]);
+  this.scene.remove(group);
+ }
  render(){this.composer.render();}
 }

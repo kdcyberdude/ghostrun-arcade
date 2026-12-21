@@ -410,7 +410,7 @@ export class World{
  }
  /** Camera position for this frame (as Atmosphere.place puts it). */
  private camera=new THREE.Vector3();
- sync(s:Simulation,camPx:number){
+ sync(s:Simulation,camPx:number,prewarmAll=false){
   this.camera.set((camPx+128)/16,TARGET_Y+DIST*Math.sin(PITCH),DIST*Math.cos(PITCH));
   if(this.area!==s.area){
    this.area=s.area;this.originalTiles=new Map(s.area.tiles.map(([x,y,id])=>[`${x},${y}`,id]));
@@ -449,6 +449,20 @@ export class World{
   // Castle lift ropes run the full column height (as in the 2D picture), not only where the map has rope tiles.
   if(this.ropeArea!==s.area){this.ropeArea=s.area;this.ropes=liftRopeColumns(s.area);}
   for(const col of this.ropes)if(col>=c0&&col<=c1)for(let row=2;row<15;row++)if(!s.tiles.has(`${col},${row}`))this.pool('rope_v',theme).add(this.m.makeTranslation(col+0.5,14.5-row,PIECES[64].dz??0));
+  if(prewarmAll){
+   // Touch one instance of every unique tile type anywhere in this area so shaders compile behind the intro screen, never mid-scroll!
+   const seen=new Set<string>();
+   for(const [k,id] of s.tiles){
+    const [cs,rs]=k.split(',');const col=+cs,row=+rs;
+    const sig=`${id}:${kindOf(s.tiles.get(`${col},${row-1}`)??0)}:${kindOf(s.tiles.get(`${col},${row+1}`)??0)}`;
+    if(seen.has(sig))continue;seen.add(sig);
+    this.tile(s,id,col,row,'');
+   }
+   for(const p of s.freeTiles){const sig=`f:${p.id}:${p.palette??''}`;if(seen.has(sig))continue;seen.add(sig);if(p.y>=32)this.tile(s,p.id,p.x/16,p.y/16,'',p.palette??s.area.palette);}
+   for(const d of s.area.decorations??[]){if(SCENERY.has(kindIn(d.id,theme)))continue;const sig=`d:${d.id}`;if(seen.has(sig))continue;seen.add(sig);if(d.y>=32)this.tile(s,d.id,d.x/16,d.y/16,'',s.area.palette);}
+   // Always pre-create block_used pool so bumping the first '?' block never compiles a shader mid-jump.
+   this.pool('block_used',theme,s.area.palette).add(this.m.makeTranslation(camPx/16+8,-40,0));
+  }
   for(const p of this.pools.values())p.end();
   for(const entry of this.paletteMaterials){const index=rotatedPalette(nativePalettes,entry.palette,s.colorDrawRotations),[r,g,b]=nesPalette.colors[nativePalettes[index][13]];for(const material of entry.materials){
    const lum=(r*0.299+g*0.587+b*0.114)/255;const pulse=0.86+0.22*lum;
