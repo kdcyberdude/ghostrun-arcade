@@ -12,7 +12,6 @@ import {ToyVfx} from './vfx.js';
 import {toyUniforms,resolveVisualTheme} from './toy-uniforms.js';
 import {NES_W,NES_H} from './coords.js';
 import {IntroAvatar} from './avatar.js';
-import {coinGeometry,GOLD} from './proc.js';
 import {TRANSITIONS} from '../simulation.js';
 import {nativeScreenPicture} from '../native-screen-picture.js';
 import {nativeStartupTitleShown} from '../native-startup-picture.js';
@@ -25,14 +24,11 @@ function detectGpuTier(gl:WebGLRenderingContext|WebGL2RenderingContext):{tier:Gp
  const dbg=gl.getExtension('WEBGL_debug_renderer_info');
  const raw=String((dbg?gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL):null)??gl.getParameter(gl.RENDERER)??'');
  const mobile=typeof matchMedia==='function'&&matchMedia('(pointer: coarse)').matches;
- const cores=typeof navigator!=='undefined'?(navigator.hardwareConcurrency||0):0;
- const mem=typeof navigator!=='undefined'?((navigator as {deviceMemory?:number}).deviceMemory||0):0;
- const weakHost=(cores>0&&cores<=4)||(mem>0&&mem<=4);
  if(/swiftshader|llvmpipe|softpipe|software|microsoft basic render/i.test(raw))return {tier:'software',renderer:raw};
- if(!mobile&&!weakHost&&(/nvidia|geforce|\brtx\b|\bgtx\b|quadro|titan|radeon\s*(rx|pro|vii|vega|r9)|rdna|navi|apple\s*m\d/i.test(raw)||(/apple gpu/i.test(raw)&&/mac/i.test(navigator.platform||navigator.userAgent)))){
+ if(!mobile&&(/nvidia|geforce|\brtx\b|\bgtx\b|quadro|titan|radeon\s*(rx|pro|vii|vega|r9)|rdna|navi|apple\s*m\d/i.test(raw)||(/apple gpu/i.test(raw)&&/mac/i.test(navigator.platform||navigator.userAgent)))){
   return {tier:'high',renderer:raw};
  }
- if(mobile||weakHost||/mali|adreno|powervr|immortalis|tegra|xclipse|intel.*(hd|uhd|iris)/i.test(raw))return {tier:'low',renderer:raw};
+ if(mobile||/mali|adreno|powervr|immortalis|tegra|xclipse/i.test(raw))return {tier:'low',renderer:raw};
  return {tier:'mid',renderer:raw};
 }
 export class Renderer3D{
@@ -46,8 +42,7 @@ export class Renderer3D{
   canvas.addEventListener('webglcontextlost',e=>e.preventDefault(),false);
   const gpu=detectGpuTier(this.gl.getContext());this.gpuTier=gpu.tier;this.gpuRenderer=gpu.renderer;
   this.gl.info.autoReset=false;this.gl.localClippingEnabled=true;
-  // Software CPU-only WebGL skips real-time shadow maps (ToyVfx already renders soft projected drop-shadows); weak/integrated GPUs use 1024px (4x fewer shadow pixels, virtually identical soft shadows).
-  const shadowCap=this.gpuTier==='software'?0:this.gpuTier==='low'?1024:this.gpuTier==='mid'?1024:2048;
+  const shadowCap=this.gpuTier==='software'?512:this.gpuTier==='low'?1024:2048;
   this.atmosphere=new Atmosphere(this.gl,NES_W*this.scale,NES_H*this.scale,(['ultra','low'].includes(query.get('quality')??'')?query.get('quality'):'high') as Quality,shadowCap);
   this.hud=new Hud(this.scale);
   if(import.meta.env.DEV)(window as unknown as {render3d:Renderer3D}).render3d=this;
@@ -74,14 +69,9 @@ export class Renderer3D{
   let x=2;
   for(const name of ACTOR_MODELS){
    const inst=this.kit.instance(name);if(!inst)continue;
-   if(name==='piranha')inst.root.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh){const ms=Array.isArray(m.material)?m.material:[m.material];ms.forEach(mat=>{mat.side=THREE.DoubleSide;});}});
    inst.root.position.set(x,4,0);x+=0.6;
    g.add(inst.root);
   }
-  const debrisMesh=new THREE.Mesh(new THREE.BoxGeometry(0.42,0.42,0.42),new THREE.MeshStandardMaterial({color:0xb8521e,roughness:0.55}));
-  debrisMesh.position.set(x,4,0);x+=0.6;debrisMesh.userData._prewarmMat=true;g.add(debrisMesh);
-  const popCoin=new THREE.Mesh(coinGeometry(),GOLD);
-  popCoin.position.set(x,4,0);x+=0.6;popCoin.castShadow=true;g.add(popCoin);
   const planes=[new THREE.Plane(new THREE.Vector3(1,0,0),100),new THREE.Plane(new THREE.Vector3(-1,0,0),100),new THREE.Plane(new THREE.Vector3(0,1,0),100),new THREE.Plane(new THREE.Vector3(0,-1,0),100)];
   for(const model of ['block_used','block_brick']){
    const parts=this.kit.parts(model);if(!parts)continue;
