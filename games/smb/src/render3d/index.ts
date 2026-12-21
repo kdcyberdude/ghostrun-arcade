@@ -12,6 +12,7 @@ import {ToyVfx} from './vfx.js';
 import {toyUniforms,resolveVisualTheme} from './toy-uniforms.js';
 import {NES_W,NES_H} from './coords.js';
 import {IntroAvatar} from './avatar.js';
+import {coinGeometry,GOLD} from './proc.js';
 import {TRANSITIONS} from '../simulation.js';
 import {nativeScreenPicture} from '../native-screen-picture.js';
 import {nativeStartupTitleShown} from '../native-startup-picture.js';
@@ -66,18 +67,30 @@ export class Renderer3D{
  /** Compile all actor & clipped bump-block SpritePass shaders upfront during loading so first enemy/mushroom/block spawns never hitch gameplay. */
  private prewarmActors(){
   const g=new THREE.Group();
-  let x=2;
+  let idx=0;
+  const place=(o:THREE.Object3D)=>{
+   // Keep EVERY prewarmed actor/prop strictly inside the center of the camera & shadow frustum (x in [4..12], y in [3..9]) so Three.js never frustum-culls them during prewarm!
+   const col=idx%9,row=Math.floor(idx/9);idx++;
+   o.position.set(4+col*0.95,3.5+row*1.8,0);
+   g.add(o);
+  };
+  const marioPrewarmClip=[new THREE.Plane(new THREE.Vector3(0,1,0),1000)];
   for(const name of ACTOR_MODELS){
    const inst=this.kit.instance(name);if(!inst)continue;
-   inst.root.position.set(x,4,0);x+=0.6;
-   g.add(inst.root);
+   if(name==='piranha')inst.root.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh){const ms=Array.isArray(m.material)?m.material:[m.material];ms.forEach(mat=>{mat.side=THREE.DoubleSide;});}});
+   if(name==='mario')inst.root.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh){const ms=Array.isArray(m.material)?m.material:[m.material];ms.forEach(mat=>{mat.clippingPlanes=marioPrewarmClip;mat.clipShadows=true;});}});
+   place(inst.root);
   }
+  const debrisMesh=new THREE.Mesh(new THREE.BoxGeometry(0.42,0.42,0.42),new THREE.MeshStandardMaterial({color:0xb8521e,roughness:0.55}));
+  debrisMesh.castShadow=debrisMesh.receiveShadow=true;debrisMesh.userData._prewarmMat=true;place(debrisMesh);
+  const popCoin=new THREE.Mesh(coinGeometry(),GOLD);
+  popCoin.castShadow=true;place(popCoin);
   const planes=[new THREE.Plane(new THREE.Vector3(1,0,0),100),new THREE.Plane(new THREE.Vector3(-1,0,0),100),new THREE.Plane(new THREE.Vector3(0,1,0),100),new THREE.Plane(new THREE.Vector3(0,-1,0),100)];
   for(const model of ['block_used','block_brick']){
    const parts=this.kit.parts(model);if(!parts)continue;
-   const bg=new THREE.Group();bg.position.set(x,4,0);x+=0.6;
-   for(const part of parts){const m=part.material.clone();m.clippingPlanes=planes;m.clipShadows=true;const mesh=new THREE.Mesh(part.geometry,m);mesh.matrix.copy(part.matrix);mesh.matrixAutoUpdate=false;bg.add(mesh);}
-   g.add(bg);
+   const bg=new THREE.Group();
+   for(const part of parts){const m=part.material.clone();m.clippingPlanes=planes;m.clipShadows=true;m.polygonOffset=true;m.polygonOffsetFactor=m.polygonOffsetUnits=-1;const mesh=new THREE.Mesh(part.geometry,m);mesh.castShadow=mesh.receiveShadow=true;mesh.userData._prewarmMat=true;mesh.matrix.copy(part.matrix);mesh.matrixAutoUpdate=false;bg.add(mesh);}
+   place(bg);
   }
   if(g.children.length){
    this.atmosphere.setTheme('ground');
@@ -109,7 +122,7 @@ export class Renderer3D{
    this.atmosphere.setBlackout(hide);
    this.atmosphere.place(camPx);
    if(!hide){this.world.sync(s,camPx,warm);this.entities.sync(s,camPx);this.props.sync(s);this.lava.sync(s,camPx);this.vfx.sync(s,camPx,visualTheme,look.snow);if(warm){this.vfx.prewarm();this.lava.prewarm();this.atmosphere.compile();}}
-   const sprites:import('./sprite-pass.js').SpriteDraw[]=[];for(const bank of [this.world.group,this.entities.group,this.props.group])for(const root of bank.children)if(root.visible)sprites.push({root,offset:root.userData.nativeSprite?.offset??255,background:root.userData.nativeSprite?.background??false,clipRow:root.userData.nativeSprite?.clipRow});
+   const sprites:import('./sprite-pass.js').SpriteDraw[]=[];for(const bank of [this.world.group,this.entities.group,this.props.group])for(const root of bank.children)if(root.visible)sprites.push({root,offset:root.userData.nativeSprite?.offset??255,background:root.userData.nativeSprite?.background??false,clipRow:root.userData.nativeSprite?.clipRow,bgPlaneZ:root.userData.nativeSprite?.bgPlaneZ});
    this.atmosphere.spritesFor(sprites.filter(d=>d.root.parent!==this.world.group||d.root.userData.nativeSprite),[this.world.group,this.entities.group,this.props.group]);
    if(screen&&hide){this.gl.setRenderTarget(null);this.gl.setClearColor(!over&&s.nativeBackdrop===0x22?0x6888fc:0x000000);this.gl.clear();}else this.atmosphere.render();
   }

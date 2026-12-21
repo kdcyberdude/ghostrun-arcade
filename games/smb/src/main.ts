@@ -28,9 +28,8 @@ const ALL_LEVELS:(Level&{manualOnly?:boolean})[]=[{res:'0.5K',tier:'low'},{res:'
 /** Estimated frame time in ms on an Apple M4 laptop (measured): fixed scene cost plus a part per million pixels. Only ratios matter; a measured factor rescales it per device. */
 const COST={low:[5.8,1.5],high:[4,4.5],ultra:[4,15]} as const;
 const cost=(l:Level)=>{const h=heights[l.res],mp=h*h*256/240/1e6;return COST[l.tier][0]+COST[l.tier][1]*mp;};
-let autoRes=false,autoTier=false,current:Level={res:'1K',tier:'high'},autoSettle=0,deviceFactor=1,steadyWindows=0,lowWindows=0,capped=false;
-let probe:{back:Level;windows:number}|undefined,lowered:{from:Level;fps:number}|undefined;
-const ceilingUntil=new Map<string,{until:number;backoffMs:number}>();
+let autoRes=false,autoTier=false,current:Level={res:'1K',tier:'high'},autoSettle=0,deviceFactor=1,lowWindows=0,capped=false;
+let lowered:{from:Level;fps:number}|undefined;
 const key=(l:Level)=>l.res+'/'+l.tier;
 /** The largest preset the screen can show in fullscreen, in physical pixels. */
 function screenPreset(){const physical=Math.min(screen.width*240/256,screen.height)*(devicePixelRatio||1);return LADDER.find(p=>heights[p]<=physical*1.1)??'0.5K';}
@@ -86,20 +85,19 @@ function apply(level:Level,redraw=true,force=false){
  if(tierChanged)view.setQuality(level.tier);
  // Brief 1-window (500ms) settle only when an actual buffer/shader change occurred (low<->high is instant).
  autoSettle=(resChanged||level.tier==='ultra')?2:1;
- steadyWindows=lowWindows=0;
+ lowWindows=0;
  if(loaded&&redraw)draw();
 }
 /** 'auto' or a preset. Choosing Auto again forgets what Auto learned before. */
-function setResolution(choice:string,save=true){if(!('setResolution' in view))return;autoRes=choice==='auto';if(autoRes){try{localStorage.removeItem(LEARNED);}catch{}ceilingUntil.clear();capped=false;probe=undefined;lowered=undefined;}else apply({...current,res:choice});syncPickers();if(save)remember('res',autoRes?null:choice);}
-function setQuality(choice:Tier|'auto'){if(!('setQuality' in view))return;autoTier=choice==='auto';if(autoTier){try{localStorage.removeItem(LEARNED);}catch{}ceilingUntil.clear();capped=false;probe=undefined;lowered=undefined;}else apply({...current,tier:choice as Tier});syncPickers();remember('quality',autoTier?null:choice);}
+function setResolution(choice:string,save=true){if(!('setResolution' in view))return;autoRes=choice==='auto';if(autoRes){try{localStorage.removeItem(LEARNED);}catch{}capped=false;lowered=undefined;}else apply({...current,res:choice});syncPickers();if(save)remember('res',autoRes?null:choice);}
+function setQuality(choice:Tier|'auto'){if(!('setQuality' in view))return;autoTier=choice==='auto';if(autoTier){try{localStorage.removeItem(LEARNED);}catch{}capped=false;lowered=undefined;}else apply({...current,tier:choice as Tier});syncPickers();remember('quality',autoTier?null:choice);}
 /**
- * Proactive continuous Auto scaler, evaluated every 500ms during play.
- * - Downscales immediately (within 1.0s) if FPS drops under 54, mean draw time exceeds 13.5ms, or multiple hitch frames (>28ms) occur.
- * - Continuously upscales (never permanently locked after 20s!) whenever the game runs rock-solid (58+ FPS, fast drawMs, zero hitches)
- *   for 5s straight, using exponential per-level cooldowns (15s -> 30s -> 60s) on levels that didn't hold 60fps so it never oscillates.
- * - Only marks the display as refresh-capped when drawMs is genuinely fast (<7.5ms) and lowering did not increase FPS.
+ * Flicker-free Auto scaler: picks the best setting for the detected hardware upfront and ONLY steps down
+ * if the device genuinely sustains slow rendering (<48 FPS & >16ms draw for 2.0s straight).
+ * Never probes upward or oscillates resolution/graphics mid-gameplay, so there are zero mid-jump
+ * sharpness snaps, framebuffer reallocations, or lighting shifts. Users can always pick any preset manually.
  */
-function adapt(fps:number,avgDrawMs:number,hitches:number,now:number){
+function adapt(fps:number,avgDrawMs:number,hitches:number,_now:number){
  if(!('setResolution' in view)||!(autoRes||autoTier)||sim.phase!=='play')return false;
  if(fps<57||avgDrawMs>12)deviceFactor=Math.max(0.25,Math.min(12,Math.max(1000/Math.max(fps,10),avgDrawMs*1.15)/cost(current)));
  const levels=ladder(),i=levels.findIndex(l=>key(l)===key(current));
@@ -109,30 +107,12 @@ function adapt(fps:number,avgDrawMs:number,hitches:number,now:number){
   // Only revert as display-capped (e.g. 30 Hz battery saver) when the GPU itself is genuinely fast and idle.
   if(fps<56&&fps<before*1.08&&avgDrawMs<7.5&&hitches===0){capped=true;apply(from,false);learn();return true;}
  }
- if(probe){
-  if(fps<56||avgDrawMs>13.5||hitches>=2){
-   const failedKey=key(current),prev=ceilingUntil.get(failedKey),backoffMs=Math.min(60000,(prev?.backoffMs??7500)*2);
-   ceilingUntil.set(failedKey,{until:now+backoffMs,backoffMs});
-   const back=probe.back;probe=undefined;apply(back,false);learn();return true;
-  }
-  if(--probe.windows<=0){probe=undefined;learn();}
-  return false;
- }
- const struggling=fps<52||avgDrawMs>14.0||hitches>=4;
+ // Require 4 consecutive 500ms windows (2.0s) of genuinely sustained struggle so brief OS hiccups never trigger a needless switch.
+ const struggling=(fps<48&&avgDrawMs>16.0)||fps<36;
  lowWindows=struggling?lowWindows+1:0;
- if(lowWindows>=2&&i>0&&!capped){
+ if(lowWindows>=4&&i>0&&!capped){
   const target=[...levels.slice(0,i)].reverse().find(l=>cost(l)*deviceFactor<=1000/62)??levels[Math.max(0,i-1)];
   lowered={from:current,fps};apply(target,false);learn();return true;
- }
- const smooth=fps>=57.5&&avgDrawMs<10.5&&hitches===0;
- steadyWindows=smooth?steadyWindows+1:0;
- const next=levels[i+1];
- const blocked=next?ceilingUntil.get(key(next)):undefined;
- if(steadyWindows>=10&&next&&(!blocked||now>=blocked.until)){
-  // Skip probing directly into Ultra unless we have strong GPU headroom (Ultra rebuilds MSAA+GTAO).
-  const gpuTier='gpuTier' in view?view.gpuTier:'mid';
-  if(next.tier==='ultra'&&(gpuTier==='low'||gpuTier==='software'||avgDrawMs>(gpuTier==='high'?9.5:6.5)))return false;
-  probe={back:current,windows:4};apply(next,false);return true;
  }
  return false;
 }

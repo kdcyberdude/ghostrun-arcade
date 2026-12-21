@@ -485,18 +485,23 @@ export class Atmosphere{
   this.bokeh?.material.uniforms.uResolution.value.set(width,height);
  }
  spritesFor(draws:SpriteDraw[],banks:THREE.Group[]){this.banks.splice(0,this.banks.length,...banks);this.sprites!.draws=draws;}
- /** Compile shaders for a temporary group of actors/props through both main scene and SpritePass before gameplay starts. */
+ /** Compile shaders for a temporary group of actors/props through both main scene and SpritePass (normal & background-priority) before gameplay starts. */
  prewarm(group:THREE.Group){
   this.scene.add(group);
   this.place(0);
   const draws:SpriteDraw[]=[];
-  for(const child of group.children)draws.push({root:child,offset:128,background:false});
+  for(let i=0;i<group.children.length;i++)draws.push({root:group.children[i],offset:128,background:i===0});
   this.spritesFor(draws,[group]);
   this.composer.render();
   this.spritesFor([],[]);
   this.scene.remove(group);
  }
- /** Compile every material currently in the scene (ignoring frustum culling) behind the intro screen so scrolling never stalls. */
- compile(){this.renderer.compile(this.scene,this.camera);}
+ /** Compile every material currently in the scene against the active EffectComposer HDR render target behind the intro screen so scrolling never stalls. */
+ compile(){
+  const prev=this.renderer.getRenderTarget();
+  this.renderer.setRenderTarget(this.composer.renderTarget1);
+  this.renderer.compile(this.scene,this.camera);
+  this.renderer.setRenderTarget(prev);
+ }
  render(){this.composer.render();}
 }

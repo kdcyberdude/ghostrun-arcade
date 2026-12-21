@@ -47,16 +47,52 @@ export const SMALL_SCALE=0.6,SMALL_CHIBI=0.5;const DEATH_FREEZE=15;  // death-ru
 export const PALETTE={mario:['#d8241c','#2a4fc8'],luigi:['#2fae3a','#1d2f7a'],fire:['#f4f0e6','#d8241c']};
 const STAR:Record<string,string[]>={'star-dark':['#1a1a1a','#d86a1c'],'star-white':['#f4f0e6','#d8241c'],'star-green':['#2fae3a','#e8c020']};
 const std=(c:number)=>new THREE.MeshStandardMaterial({color:c,roughness:0.55});
+const UP_NORMAL=new THREE.Vector3(0,1,0),LEFT_NORMAL=new THREE.Vector3(-1,0,0);
+/** Locate the world-space mouth top Y of a vertical pipe Mario is descending into or rising out of. */
+function findVerticalPipeTopY(s:Simulation,cx:number,feet:number):number|undefined{
+ const colCenter=Math.floor(cx);let best:number|undefined,bestDist=Infinity;
+ const consider=(topY:number)=>{
+  if(topY<feet-0.5||topY>feet+8.5)return;
+  const d=Math.abs(topY-(feet+1));
+  if(d<bestDist){bestDist=d;best=topY;}
+ };
+ for(let c=colCenter-1;c<=colCenter+1;c++)for(let r=2;r<15;r++){
+  const id=s.tiles.get(`${c},${r}`);
+  if(id===16||id===17||id===18||id===19)consider(15-r);
+ }
+ for(let i=0;i<s.freeTiles.length;i++){
+  const t=s.freeTiles[i];
+  if((t.id===16||t.id===17||t.id===18||t.id===19)&&Math.abs(t.x/16+0.5-cx)<=1.6)consider(15-t.y/16);
+ }
+ return best;
+}
+/** Locate the world-space mouth X of a horizontal side pipe Mario is walking right into. */
+function findSidePipeMouthX(s:Simulation,px:number,py:number):number|undefined{
+ const col=Math.floor(px/16),footRow=Math.floor((py-1)/16);let best:number|undefined,bestDist=Infinity;
+ const consider=(mouthX:number)=>{
+  const d=Math.abs(mouthX-px/16);
+  if(d<bestDist){bestDist=d;best=mouthX;}
+ };
+ for(let c=col-3;c<=col+3;c++)for(let r=footRow-2;r<=footRow+1;r++){
+  const id=s.tiles.get(`${c},${r}`);
+  if(id===28||id===31||id===107||id===108)consider(c);
+ }
+ for(let i=0;i<s.freeTiles.length;i++){
+  const t=s.freeTiles[i];
+  if((t.id===28||t.id===31||t.id===107||t.id===108)&&Math.abs(t.x/16-px/16)<=3.5&&Math.abs(t.y/16-footRow)<=2.5)consider(t.x/16);
+ }
+ return best;
+}
 export class Entities{
  readonly group=new THREE.Group();private debug=new THREE.Group();private cache=new Map<string,THREE.Mesh[]>();private used=new Map<string,number>();
  private hitboxes:THREE.LineSegments[]=[];private hbUsed=0;private pools=new Map<string,ActorPool>();
- private mario?:Actor;private marioYaw=yawFor(1);private walkPhase=0;private lastX=NaN;private lastFrame=-1;private lastVariant='';
+ private mario?:Actor;private marioClip=[new THREE.Plane(UP_NORMAL.clone(),1000)];private marioYaw=yawFor(1);private walkPhase=0;private lastX=NaN;private lastFrame=-1;private lastVariant='';
  private enemyYaw=new WeakMap<Enemy,{frame:number;yaw:number}>();private coins:THREE.Mesh[]=[];private coinsUsed=0;readonly standIns=new Set<string>();
  constructor(private kit:Kit,private debugBoxes:boolean){
   this.group.add(this.debug);
-  const inst=kit.instance('mario');if(inst){this.mario=new Actor(inst.root,inst.clips);this.group.add(this.mario.root);}
+  const inst=kit.instance('mario');if(inst){this.mario=new Actor(inst.root,inst.clips);for(const mats of this.mario.materials.values())for(const m of mats){m.clippingPlanes=this.marioClip;m.clipShadows=true;}this.group.add(this.mario.root);}
  }
- private draw:{offset:number;background:boolean;clipRow?:number}={offset:255,background:false};
+ private draw:{offset:number;background:boolean;clipRow?:number;bgPlaneZ?:number}={offset:255,background:false};
  private mark<T extends THREE.Object3D>(root:T){root.userData.nativeSprite={...this.draw};return root;}
  private pool(name:string){let p=this.pools.get(name);if(!p){p=new ActorPool(this.kit,name,this.group);this.pools.set(name,p);}return p;}
  private take(key:string,make:()=>THREE.Mesh){
@@ -82,8 +118,23 @@ export class Entities{
   this.lastFrame=s.frame;
  }
  private player(s:Simulation,advanced:boolean){
-  this.draw={offset:s.spriteShuffle.offsets[0],background:s.playerDrawBackgroundPriority};
   const p=s.player,feet=(239-p.y)/16,x=(p.x+8)/16;
+  const inPipe=s.pipeRising||s.phase==='pipe';
+  this.draw={offset:s.spriteShuffle.offsets[0],background:s.playerDrawBackgroundPriority||inPipe,bgPlaneZ:inPipe?-0.04:undefined};
+  // Clip Mario cleanly at the hollow pipe mouth plane so limbs/cap/boots never protrude through pipe walls, shafts, or ground bricks.
+  if(inPipe){
+   const vertical=s.pipeRising||s.verticalPipeGraphics;
+   const side=s.sidePipeGraphics;
+   const topY=side?undefined:findVerticalPipeTopY(s,x,feet);
+   const mouthX=vertical?undefined:findSidePipeMouthX(s,p.x,p.y);
+   if(vertical&&topY!==undefined)this.marioClip[0].set(UP_NORMAL,-(topY-0.12));
+   else if(side&&mouthX!==undefined)this.marioClip[0].set(LEFT_NORMAL,mouthX+0.16);
+   else if(mouthX!==undefined)this.marioClip[0].set(LEFT_NORMAL,mouthX+0.16);
+   else if(topY!==undefined)this.marioClip[0].set(UP_NORMAL,-(topY-0.12));
+   else this.marioClip[0].set(UP_NORMAL,1000);
+  }else{
+   this.marioClip[0].set(UP_NORMAL,1000);
+  }
   const visible=playerVisible(s);
   const appearance=playerCell(s),change=s.powerChange;
   const size=appearance.cell===24?0.5:appearance.cell<12||appearance.cell===25?1:0;
