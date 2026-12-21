@@ -496,5 +496,7 @@ export class Atmosphere{
   this.spritesFor([],[]);
   this.scene.remove(group);
  }
+ /** Compile every material currently in the scene (ignoring frustum culling) behind the intro screen so scrolling never stalls. */
+ compile(){this.renderer.compile(this.scene,this.camera);}
  render(){this.composer.render();}
 }

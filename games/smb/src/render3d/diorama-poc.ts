@@ -1202,6 +1202,58 @@ export function dioramaBlockParts(
 }
 
 /** Create an animated, color-accurate Pixar diorama sprite card with baked base grounding AO (zero floating shadow quads!). */
+const PROP_GEO_NORMAL = (() => { const g = new THREE.PlaneGeometry(1, 1, 2, 6); g.translate(0, 0.5, 0); return g; })();
+const PROP_GEO_FLIP = (() => {
+ const g = new THREE.PlaneGeometry(1, 1, 2, 6); g.translate(0, 0.5, 0);
+ const uv = g.attributes.uv;
+ for (let i = 0; i < uv.count; i++) uv.setX(i, 1.0 - uv.getX(i));
+ uv.needsUpdate = true;
+ return g;
+})();
+const SHADOW_GEO = (() => { const g = new THREE.PlaneGeometry(1, 1); g.rotateX(-Math.PI / 2); return g; })();
+const SHADOW_MATS = new Map<string, THREE.MeshBasicMaterial>();
+const PROP_VS = `
+   uniform float uToyTime,uSwayAmp,uSwaySpeed;
+   varying vec2 vUv;
+   varying vec3 vW;
+   void main(){
+    vUv=uv;
+    vec3 p=position;
+    vec4 wp0=modelMatrix*vec4(0.0,0.0,0.0,1.0);
+    float h=clamp(uv.y,0.0,1.0);
+    float sway=sin(uToyTime*uSwaySpeed+wp0.x*0.55+wp0.z*0.35+h*1.8)*uSwayAmp*(h*h);
+    vec4 wp=modelMatrix*vec4(p,1.0);
+    wp.x+=sway;
+    vW=wp.xyz;
+    gl_Position=projectionMatrix*viewMatrix*wp;
+   }`;
+const PROP_FS = `
+   uniform sampler2D uMap;
+   uniform float uToyTime,uWater;
+   uniform vec3 uTint;
+   varying vec2 vUv;
+   varying vec3 vW;
+   ${INV_ACES_GLSL}
+   float caust(vec2 p,float t){
+    vec2 a=p*1.9+vec2(t*0.5,-t*0.3);
+    vec2 b=p*3.0+vec2(-t*0.4,t*0.45);
+    float w1=abs(sin(a.x+sin(a.y+t*0.65))*cos(a.y+cos(a.x-t*0.55)));
+    float w2=abs(sin(b.x-cos(b.y-t*0.48))*cos(b.y+sin(b.x+t*0.72)));
+    return clamp(pow(max(1e-4,1.0-clamp(w1,0.0,1.0)),14.0)*0.65+pow(max(1e-4,1.0-clamp(w2,0.0,1.0)),14.0)*0.55,0.0,1.0);
+   }
+   void main(){
+    vec4 s=texture2D(uMap,vUv);
+    if(s.a<0.42)discard;
+    vec3 col=invACES(s.rgb)*uTint;
+    // Soft grounded base contact AO right where the prop meets the grass or stone ledge!
+    col*=mix(0.76,1.0,smoothstep(0.0,0.16,vUv.y));
+    if(uWater>0.5){
+     float cw=caust(vW.xy*0.85+vec2(uToyTime*0.05,0.0),uToyTime*0.52);
+     col+=vec3(0.32,0.86,0.92)*cw*0.20;
+    }
+    gl_FragColor=vec4(col,s.a);
+   }`;
+
 export function makeDioramaPropMesh(
  file: string,
  width: number,
@@ -1213,13 +1265,6 @@ export function makeDioramaPropMesh(
  tintHex = 0xffffff,
 ): THREE.Mesh {
  const tex = getDioramaTex(file);
- const geo = new THREE.PlaneGeometry(width, height, 2, 6);
- geo.translate(0, height * 0.5, 0);
- if (flipX) {
-  const uv = geo.attributes.uv;
-  for (let i = 0; i < uv.count; i++) uv.setX(i, 1.0 - uv.getX(i));
-  uv.needsUpdate = true;
- }
  const tint = new THREE.Color(tintHex);
  const mat = new THREE.ShaderMaterial({
   uniforms: {
@@ -1233,49 +1278,13 @@ export function makeDioramaPropMesh(
   transparent: true,
   depthWrite: true,
   side: THREE.DoubleSide,
-  vertexShader: `
-   uniform float uToyTime,uSwayAmp,uSwaySpeed;
-   varying vec2 vUv;
-   varying vec3 vW;
-   void main(){
-    vUv=uv;
-    vec3 p=position;
-    vec4 wp0=modelMatrix*vec4(0.0,0.0,0.0,1.0);
-    float h=clamp(uv.y,0.0,1.0);
-    float sway=sin(uToyTime*uSwaySpeed+wp0.x*0.55+wp0.z*0.35+h*1.8)*uSwayAmp*(h*h);
-    p.x+=sway;
-    vec4 wp=modelMatrix*vec4(p,1.0);
-    vW=wp.xyz;
-    gl_Position=projectionMatrix*viewMatrix*wp;
-   }`,
-  fragmentShader: `
-   uniform sampler2D uMap;
-   uniform float uToyTime,uWater;
-   uniform vec3 uTint;
-   varying vec2 vUv;
-   varying vec3 vW;
-   ${INV_ACES_GLSL}
-   float caust(vec2 p,float t){
-    vec2 a=p*1.9+vec2(t*0.5,-t*0.3);
-    vec2 b=p*3.0+vec2(-t*0.4,t*0.45);
-    float w1=abs(sin(a.x+sin(a.y+t*0.65))*cos(a.y+cos(a.x-t*0.55)));
-    float w2=abs(sin(b.x-cos(b.y-t*0.48))*cos(b.y+sin(b.x+t*0.72)));
-    return clamp(pow(1.0-clamp(w1,0.0,1.0),14.0)*0.65+pow(1.0-clamp(w2,0.0,1.0),14.0)*0.55,0.0,1.0);
-   }
-   void main(){
-    vec4 s=texture2D(uMap,vUv);
-    if(s.a<0.42)discard;
-    vec3 col=invACES(s.rgb)*uTint;
-    // Soft grounded base contact AO right where the prop meets the grass or stone ledge!
-    col*=mix(0.76,1.0,smoothstep(0.0,0.16,vUv.y));
-    if(uWater>0.5){
-     float cw=caust(vW.xy*0.85+vec2(uToyTime*0.05,0.0),uToyTime*0.52);
-     col+=vec3(0.32,0.86,0.92)*cw*0.20;
-    }
-    gl_FragColor=vec4(col,s.a);
-   }`,
+  vertexShader: PROP_VS,
+  fragmentShader: PROP_FS,
  });
- const mesh = new THREE.Mesh(geo, mat);
+ mat.customProgramCacheKey = () => 'diorama-prop-v1';
+ const mesh = new THREE.Mesh(flipX ? PROP_GEO_FLIP : PROP_GEO_NORMAL, mat);
+ mesh.scale.set(width, height, 1);
+ mesh.userData.sharedGeo = true;
  mesh.renderOrder = 1;
  return mesh;
 }
@@ -1316,15 +1325,22 @@ function getTealShadowTex() {
 }
 
 export function makeContactShadow(w: number, d: number, opacity = 0.85, teal = false): THREE.Mesh {
- const geo = new THREE.PlaneGeometry(w, d);
- geo.rotateX(-Math.PI / 2);
- const mat = new THREE.MeshBasicMaterial({
-  map: teal ? getTealShadowTex() : getContactShadowTex(),
-  transparent: true,
-  opacity,
-  depthWrite: false,
- });
- return new THREE.Mesh(geo, mat);
+ const key = `${teal ? 't' : 'g'}:${opacity.toFixed(2)}`;
+ let mat = SHADOW_MATS.get(key);
+ if (!mat) {
+  mat = new THREE.MeshBasicMaterial({
+   map: teal ? getTealShadowTex() : getContactShadowTex(),
+   transparent: true,
+   opacity,
+   depthWrite: false,
+  });
+  mat.userData.sharedMat = true;
+  SHADOW_MATS.set(key, mat);
+ }
+ const mesh = new THREE.Mesh(SHADOW_GEO, mat);
+ mesh.scale.set(w, 1, d);
+ mesh.userData.sharedGeo = true;
+ return mesh;
 }
 
 const rand = (seed: number) => () => {

@@ -327,9 +327,9 @@ export function disposeGroup(g:THREE.Object3D){
  g.traverse(o=>{
   const m=o as THREE.Mesh;
   if(m.isMesh){
-   // Never dispose shared Kit geometries — only procedurally created ones (which have no userData.shared).
-   if(!m.geometry.userData.sharedKit)m.geometry.dispose();
-   const mm=m.material;(Array.isArray(mm)?mm:[mm]).forEach(x=>x.dispose());
+   // Never dispose shared Kit/prop geometries or cached materials.
+   if(!m.geometry.userData.sharedKit&&!m.userData.sharedGeo)m.geometry.dispose();
+   const mm=m.material;(Array.isArray(mm)?mm:[mm]).forEach(x=>{if(!x.userData.sharedMat)x.dispose();});
   }
  });
 }
