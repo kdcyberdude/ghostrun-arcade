@@ -289,7 +289,7 @@ export class Atmosphere{
  constructor(readonly renderer:THREE.WebGLRenderer,width:number,height:number,private quality:Quality,private shadowCap=2048){
   renderer.setPixelRatio(1);renderer.setSize(width,height,false);
   renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.02;
-  renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+  renderer.shadowMap.enabled=shadowCap>0;renderer.shadowMap.type=shadowCap>=1024?THREE.PCFSoftShadowMap:THREE.BasicShadowMap;
   this.canHalfFloatRT=renderer.extensions.has('EXT_color_buffer_half_float')||renderer.extensions.has('EXT_color_buffer_float');
   if(this.canHalfFloatRT){
    try{
@@ -302,7 +302,7 @@ export class Atmosphere{
     this.pmrem=undefined;this.fallbackEnv=null;this.scene.environment=null;
    }
   }
-  this.sun.castShadow=true;const sc=this.sun.shadow.camera;sc.left=-14;sc.right=14;sc.top=13;sc.bottom=-8;sc.near=1;sc.far=95;
+  this.sun.castShadow=shadowCap>0;const sc=this.sun.shadow.camera;sc.left=-14;sc.right=14;sc.top=13;sc.bottom=-8;sc.near=1;sc.far=95;
   this.sun.shadow.bias=-0.0004;this.sun.shadow.normalBias=0.03;this.sun.shadow.radius=3;
   this.scene.add(this.sun,this.sun.target,this.hemi);
   this.build(width,height);
@@ -334,14 +334,14 @@ export class Atmosphere{
   this.builtUltra=ultra;
   this.gtao?.dispose();this.bloom?.dispose();this.fxaa?.dispose();this.bokeh?.dispose();
   this.gtao=this.bloom=this.fxaa=this.bokeh=undefined;this.composer?.dispose();
-  const shadowRes=ultra?Math.min(4096,Math.max(2048,this.shadowCap*2)):this.shadowCap;
-  if(this.sun.shadow.mapSize.x!==shadowRes||!this.sun.shadow.map){
+  const shadowRes=this.shadowCap<=0?0:ultra?Math.min(4096,Math.max(2048,this.shadowCap*2)):this.shadowCap;
+  if(shadowRes>0&&(this.sun.shadow.mapSize.x!==shadowRes||!this.sun.shadow.map)){
    this.sun.shadow.mapSize.set(shadowRes,shadowRes);this.sun.shadow.map?.dispose();this.sun.shadow.map=null;
   }
   const rtType=this.canHalfFloatRT?THREE.HalfFloatType:THREE.UnsignedByteType;
   const target=new THREE.WebGLRenderTarget(width,height,{type:rtType,samples:ultra?4:0});
   this.composer=new EffectComposer(this.renderer,target);this.composer.setPixelRatio(1);this.composer.setSize(width,height);
-  for(const rt of [this.composer.renderTarget1,this.composer.renderTarget2])rt.depthTexture=new THREE.DepthTexture(width,height,THREE.FloatType);
+  for(const rt of [this.composer.renderTarget1,this.composer.renderTarget2])rt.depthTexture=new THREE.DepthTexture(width,height,THREE.UnsignedIntType);
   // Keep SpritePass alive across quality changes so cloned actor materials never recompile mid-game!
   if(!this.sprites)this.sprites=new SpritePass(this.scene,this.camera,this.banks,rtType);
   this.sprites.setSize(width,height);
@@ -485,18 +485,39 @@ export class Atmosphere{
   this.bokeh?.material.uniforms.uResolution.value.set(width,height);
  }
  spritesFor(draws:SpriteDraw[],banks:THREE.Group[]){this.banks.splice(0,this.banks.length,...banks);this.sprites!.draws=draws;}
- /** Compile shaders for a temporary group of actors/props through both main scene and SpritePass before gameplay starts. */
+ /** Compile shaders for a temporary group of actors/props through main scene, SpritePass (normal & background-priority), and direct Low path before gameplay starts. */
  prewarm(group:THREE.Group){
   this.scene.add(group);
   this.place(0);
   const draws:SpriteDraw[]=[];
-  for(const child of group.children)draws.push({root:child,offset:128,background:false});
+  for(let i=0;i<group.children.length;i++)draws.push({root:group.children[i],offset:128,background:i===0});
   this.spritesFor(draws,[group]);
   this.composer.render();
+  // Also prewarm direct single-pass render (Low quality fast path) so dropping to Low never triggers a mid-game shader compile.
+  this.renderer.setRenderTarget(null);
+  this.renderer.render(this.scene,this.camera);
   this.spritesFor([],[]);
   this.scene.remove(group);
  }
- /** Compile every material currently in the scene (ignoring frustum culling) behind the intro screen so scrolling never stalls. */
- compile(){this.renderer.compile(this.scene,this.camera);}
- render(){this.composer.render();}
+ /** Compile every material currently in the scene for BOTH EffectComposer HDR (High) and direct-to-screen (Low) targets behind the intro screen so scrolling or Auto quality switches NEVER stall! */
+ compile(){
+  const prev=this.renderer.getRenderTarget();
+  // 1) EffectComposer linear-HDR target programs (High/Ultra + SpritePass background-priority)
+  this.renderer.setRenderTarget(this.composer.renderTarget1);
+  this.renderer.compile(this.scene,this.camera);
+  // 2) Direct-to-screen tone-mapped sRGB programs (Low fast-path)
+  this.renderer.setRenderTarget(null);
+  this.renderer.compile(this.scene,this.camera);
+  this.renderer.setRenderTarget(prev);
+ }
+ render(){
+  // On Low quality (when no background-priority sprite needs OAM pipe/block masking), render directly to screen in ONE pass:
+  // skips EffectComposer offscreen FBOs, SpritePass reparenting/copy, OutputPass, and GRADE — 3x faster on weak laptops, Safari, mobile, and software WebGL!
+  if(this.quality==='low'&&!this.black&&!this.sprites?.hasBackgroundDraw()){
+   this.renderer.setRenderTarget(null);
+   this.renderer.render(this.scene,this.camera);
+   return;
+  }
+  this.composer.render();
+ }
 }

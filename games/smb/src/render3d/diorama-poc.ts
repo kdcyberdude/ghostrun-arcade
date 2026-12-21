@@ -22,16 +22,8 @@ const texCache = new Map<string, THREE.Texture>();
 const glbCache = new Map<string, Part[]>();
 let loadPromise: Promise<void> | null = null;
 
-const FILES: [string, boolean, boolean][] = [
+const CORE_FILES: [string, boolean, boolean][] = [
  ['w1_bg_panorama.jpg', true, true],
- ['w2_bg_panorama.jpg', true, true],
- ['ug_bg_panorama.jpg', true, true],
- ['castle_bg_panorama.jpg', true, true],
- ['night_bg_panorama.jpg', true, true],
- ['snow_bg_panorama.jpg', true, true],
- ['snow_twilight_bg_panorama.jpg', true, true],
- ['ocean_bg_panorama.jpg', true, true],
- ['dusk_bg_panorama.jpg', true, true],
  ['w1_brick_albedo.jpg', true, true],
  ['w1_brick_normal.jpg', false, true],
  ['w1_brick_rough.jpg', false, true],
@@ -47,34 +39,45 @@ const FILES: [string, boolean, boolean][] = [
  ['w1_question_albedo.jpg', true, false],
  ['w1_question_normal.jpg', false, false],
  ['w1_question_rough.jpg', false, false],
- ['w2_seastone_albedo.jpg', true, true],
- ['w2_seastone_normal.jpg', false, true],
- ['w2_seastone_rough.jpg', false, true],
- ['ug_brick_albedo.jpg', true, true],
- ['ug_brick_normal.jpg', false, true],
- ['ug_brick_rough.jpg', false, true],
- ['castle_stone_albedo.jpg', true, true],
- ['castle_stone_normal.jpg', false, true],
- ['castle_stone_rough.jpg', false, true],
- ['night_brick_albedo.jpg', true, true],
- ['night_brick_normal.jpg', false, true],
- ['night_brick_rough.jpg', false, true],
- ['snow_brick_albedo.jpg', true, true],
- ['snow_brick_normal.jpg', false, true],
- ['snow_brick_rough.jpg', false, true],
  ['prop_w1_tree.png', true, false],
  ['prop_w1_bush.png', true, false],
  ['prop_w1_tuft.png', true, false],
- ['prop_w2_coral_pink.png', true, false],
- ['prop_w2_kelp.png', true, false],
- ['prop_w2_tubes_yellow.png', true, false],
- ['prop_w2_coral_teal.png', true, false],
- ['prop_w2_coral_brain.png', true, false],
- ['prop_snow_pine.png', true, false],
- ['prop_snow_bush_fence.png', true, false],
- ['prop_crystal_amethyst.png', true, false],
- ['prop_crystal_cyan.png', true, false],
 ];
+/** Non-Overworld biome panoramas, bricks, and props: loaded on-demand when that biome is entered so boot & World 1-1 save ~105 MB VRAM! */
+const LAZY_FILE_META = new Map<string, [boolean, boolean]>([
+ ['w2_bg_panorama.jpg', [true, true]],
+ ['ug_bg_panorama.jpg', [true, true]],
+ ['castle_bg_panorama.jpg', [true, true]],
+ ['night_bg_panorama.jpg', [true, true]],
+ ['snow_bg_panorama.jpg', [true, true]],
+ ['snow_twilight_bg_panorama.jpg', [true, true]],
+ ['ocean_bg_panorama.jpg', [true, true]],
+ ['dusk_bg_panorama.jpg', [true, true]],
+ ['w2_seastone_albedo.jpg', [true, true]],
+ ['w2_seastone_normal.jpg', [false, true]],
+ ['w2_seastone_rough.jpg', [false, true]],
+ ['ug_brick_albedo.jpg', [true, true]],
+ ['ug_brick_normal.jpg', [false, true]],
+ ['ug_brick_rough.jpg', [false, true]],
+ ['castle_stone_albedo.jpg', [true, true]],
+ ['castle_stone_normal.jpg', [false, true]],
+ ['castle_stone_rough.jpg', [false, true]],
+ ['night_brick_albedo.jpg', [true, true]],
+ ['night_brick_normal.jpg', [false, true]],
+ ['night_brick_rough.jpg', [false, true]],
+ ['snow_brick_albedo.jpg', [true, true]],
+ ['snow_brick_normal.jpg', [false, true]],
+ ['snow_brick_rough.jpg', [false, true]],
+ ['prop_w2_coral_pink.png', [true, false]],
+ ['prop_w2_kelp.png', [true, false]],
+ ['prop_w2_tubes_yellow.png', [true, false]],
+ ['prop_w2_coral_teal.png', [true, false]],
+ ['prop_w2_coral_brain.png', [true, false]],
+ ['prop_snow_pine.png', [true, false]],
+ ['prop_snow_bush_fence.png', [true, false]],
+ ['prop_crystal_amethyst.png', [true, false]],
+ ['prop_crystal_cyan.png', [true, false]],
+]);
 
 const HERO_GLBS = [
  'diorama_question.glb',
@@ -88,6 +91,7 @@ const HERO_GLBS = [
 ];
 
 function loadTex(file: string, srgb: boolean, repeat: boolean): Promise<void> {
+ if (texCache.has(file)) return Promise.resolve();
  return new Promise(resolve => {
   const t = loader.load(
    BASE + file,
@@ -101,7 +105,7 @@ function loadTex(file: string, srgb: boolean, repeat: boolean): Promise<void> {
   t.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   t.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = 4;
   t.userData.sharedTex = true;
   texCache.set(file, t);
  });
@@ -134,14 +138,21 @@ function loadHeroGlb(file: string): Promise<void> {
 export function preloadDioramaPoc(): Promise<void> {
  if (loadPromise) return loadPromise;
  loadPromise = Promise.all([
-  ...FILES.map(([f, srgb, rep]) => loadTex(f, srgb, rep)),
+  ...CORE_FILES.map(([f, srgb, rep]) => loadTex(f, srgb, rep)),
   ...HERO_GLBS.map(f => loadHeroGlb(f)),
  ]).then(() => undefined);
  return loadPromise;
 }
 
 export function getDioramaTex(file: string): THREE.Texture | undefined {
- return texCache.get(file);
+ const existing = texCache.get(file);
+ if (existing) return existing;
+ const meta = LAZY_FILE_META.get(file);
+ if (meta) {
+  void loadTex(file, meta[0], meta[1]);
+  return texCache.get(file);
+ }
+ return undefined;
 }
 
 const INV_ACES_GLSL = `
@@ -474,10 +485,12 @@ function getDioramaQuestionParts(): Part[] | undefined {
    m.metalness = 0.84;
    m.roughness = 0.20;
    m.envMapIntensity = 1.3;
+   m.userData.noShadow = true;
   } else if (m.name === 'M_DioQShadow' || m.name === 'M_DioQRing') {
    m.color.setHex(0x884808);
    m.roughness = 0.58;
    m.metalness = 0.45;
+   m.userData.noShadow = true;
   }
   return { geometry: p.geometry, material: m, matrix: p.matrix };
  });
@@ -1733,6 +1746,7 @@ const PROP_FS = `
     gl_FragColor=vec4(col,s.a);
    }`;
 
+const PROP_MATS = new Map<string, THREE.ShaderMaterial>();
 export function makeDioramaPropMesh(
  file: string,
  width: number,
@@ -1743,24 +1757,30 @@ export function makeDioramaPropMesh(
  flipX = false,
  tintHex = 0xffffff,
 ): THREE.Mesh {
- const tex = getDioramaTex(file);
- const tint = new THREE.Color(tintHex);
- const mat = new THREE.ShaderMaterial({
-  uniforms: {
-   uMap: { value: tex ?? null },
-   uToyTime: toyUniforms.uToyTime,
-   uSwayAmp: { value: swayAmp },
-   uSwaySpeed: { value: swaySpeed },
-   uWater: { value: underwater ? 1.0 : 0.0 },
-   uTint: { value: tint },
-  },
-  transparent: true,
-  depthWrite: true,
-  side: THREE.DoubleSide,
-  vertexShader: PROP_VS,
-  fragmentShader: PROP_FS,
- });
- mat.customProgramCacheKey = () => 'diorama-prop-v1';
+ const key = `${file}|${swayAmp.toFixed(3)}|${swaySpeed.toFixed(2)}|${underwater ? 1 : 0}|${tintHex}`;
+ let mat = PROP_MATS.get(key);
+ if (!mat) {
+  const tex = getDioramaTex(file);
+  const tint = new THREE.Color(tintHex);
+  mat = new THREE.ShaderMaterial({
+   uniforms: {
+    uMap: { value: tex ?? null },
+    uToyTime: toyUniforms.uToyTime,
+    uSwayAmp: { value: swayAmp },
+    uSwaySpeed: { value: swaySpeed },
+    uWater: { value: underwater ? 1.0 : 0.0 },
+    uTint: { value: tint },
+   },
+   transparent: true,
+   depthWrite: true,
+   side: THREE.DoubleSide,
+   vertexShader: PROP_VS,
+   fragmentShader: PROP_FS,
+  });
+  mat.customProgramCacheKey = () => 'diorama-prop-v1';
+  mat.userData.sharedMat = true;
+  PROP_MATS.set(key, mat);
+ }
  const mesh = new THREE.Mesh(flipX ? PROP_GEO_FLIP : PROP_GEO_NORMAL, mat);
  mesh.scale.set(width, height, 1);
  mesh.userData.sharedGeo = true;

@@ -61,7 +61,7 @@ function loadOne(file: string, srgb: boolean): Promise<THREE.Texture> {
   );
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = 4;
   t.userData.sharedTex = true;
  });
 }

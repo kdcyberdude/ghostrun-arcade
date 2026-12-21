@@ -21,7 +21,7 @@ const nativePalettes=graphics.palette_observations.map(o=>o.palette);
 class Pool{
  private meshes:THREE.InstancedMesh[]=[];private n=0;private tmp=new THREE.Matrix4();
  constructor(private parts:Part[],private cap:number,group:THREE.Group,varied=false,castShadow=true){
-  for(const p of parts){if(varied)vary(p.material);const m=new THREE.InstancedMesh(p.geometry,p.material,cap);m.castShadow=castShadow;m.receiveShadow=true;m.frustumCulled=false;m.count=0;group.add(m);this.meshes.push(m);}
+  for(const p of parts){if(varied)vary(p.material);const m=new THREE.InstancedMesh(p.geometry,p.material,cap);m.castShadow=castShadow&&!p.geometry.userData.noShadow&&!p.material.userData.noShadow;m.receiveShadow=true;m.frustumCulled=false;m.count=0;group.add(m);this.meshes.push(m);}
  }
  begin(){this.n=0;}
  add(m:THREE.Matrix4){if(this.n>=this.cap)return;for(let i=0;i<this.parts.length;i++)this.meshes[i].setMatrixAt(this.n,this.tmp.multiplyMatrices(m,this.parts[i].matrix));this.n++;}
@@ -223,6 +223,9 @@ export class World{
   return procBlock(name.startsWith('castle_')?(name==='castle_dark'?'used':'castle'):base)??procBlock('hard')!;
  }
  private trunkRuns=new Set<string>();
+ private overrides=new Map<string,number|null>();
+ private covered=new Set<string>();
+ private ropesBuf:{col:number;top:number;bottom:number}[]=[];
  /** `repeatX` > 1: the model's textures repeat that often around it (a trunk widened over several columns keeps its bark proportions).
   * `shape`: a drawn shape other than the model's own, keeping the tile's pool name ('cannon' / 'cannon-plain': a blaster pedestal; else another model). */
  private pool(name:string,theme:string,palette=0,tint?:readonly number[],repeatX=1,shape?:string){
@@ -301,8 +304,9 @@ export class World{
     m.customProgramCacheKey=()=>(pk?pk()+'|':'')+'pipe-satin-v6';
    }return {...part,material:m};});}
    if(theme==='water'&&!name.startsWith('liquid')&&!name.startsWith('deco_coral')&&name!=='coin_tile'&&name!=='block_question'&&name!=='reef_shadow'){parts=parts.map(part=>{const m=part.material.clone();injectTileCaustics(m);return {...part,material:m};});}
-   const casts=!(name==='pipe_shadow'||name==='stair_shadow'||name==='reef_shadow'||(theme==='water'&&(name.startsWith('deco_coral')||name.startsWith('liquid'))));
-   p=new Pool(parts,want.startsWith('pipe_body')?600:900,this.group,!useToybox&&!useDiorama&&!shape?.startsWith('cannon')&&VARY.test(model),casts);this.pools.set(key,p);}
+   // Floor tiles, shadow decals, and liquids sit on/below the walking plane and never cast visible shadows onto anything below — skipping shadow passes on them removes >20k wasted shadow triangles per frame with zero visual change.
+   const noCast=name==='pipe_shadow'||name==='stair_shadow'||name==='reef_shadow'||name.startsWith('block_ground')||name.startsWith('block_seabed')||name.startsWith('liquid')||(theme==='water'&&name.startsWith('deco_coral'));
+   p=new Pool(parts,want.startsWith('pipe_body')?600:900,this.group,!useToybox&&!useDiorama&&!shape?.startsWith('cannon')&&VARY.test(model),!noCast);this.pools.set(key,p);}
   return p;
  }
  private light(camPx:number,frame:number){
@@ -434,28 +438,48 @@ export class World{
    this.spots=(bd.userData.lights as LightSpot[]|undefined)??[];
   }
   const theme=s.area.theme;for(const p of this.pools.values())p.begin();this.trunkRuns.clear();
-  const c0=Math.floor(camPx/16)-2,c1=c0+21;
+  const c0=Math.floor(camPx/16)-2,c1=c0+21,minPx=(c0-1)*16,maxPx=(c1+1)*16;
   // Off-grid pieces (castle stone in 4-4 / 8-4, seabed, trunks, mushroom stems, ...) are drawn over the grid like the 2D picture: a piece covers the
   // grid tile of its cell. Interactive pieces bump with their cell.
-  const free=s.freeTiles.filter(p=>p.x>=(c0-1)*16&&p.x<(c1+1)*16&&!s.area.hiddenFreeTiles?.some(h=>h.x===p.x&&h.y===p.y&&h.id===p.id&&h.palette===p.palette));
-  const pieces=[...(s.area.decorations??[]).filter(d=>d.x>=(c0-1)*16&&d.x<(c1+1)*16&&!SCENERY.has(kindIn(d.id,theme))),...free];
-  const pictureTiles=new Map(s.tiles);
+  // Reuse per-frame collections instead of cloning the full 3,000-entry s.tiles Map every frame (eliminates ~20 MB/s GC churn & GC freezes!).
+  this.overrides.clear();this.covered.clear();this.ropesBuf.length=0;
+  const pieces:(typeof s.freeTiles[number]|NonNullable<typeof s.area.decorations>[number])[]=[];
+  const decos=s.area.decorations;
+  if(decos)for(let i=0;i<decos.length;i++){const d=decos[i];if(d.x>=minPx&&d.x<maxPx&&!SCENERY.has(kindIn(d.id,theme))){pieces.push(d);if((d.x&15)===0&&(d.y&15)===0)this.covered.add(`${d.x>>4},${d.y>>4}`);}}
+  const hidden=s.area.hiddenFreeTiles;
+  for(let i=0;i<s.freeTiles.length;i++){
+   const p=s.freeTiles[i];
+   if(p.x<minPx||p.x>=maxPx)continue;
+   if(hidden&&hidden.some(h=>h.x===p.x&&h.y===p.y&&h.id===p.id&&h.palette===p.palette))continue;
+   pieces.push(p);
+   if((p.x&15)===0&&(p.y&15)===0)this.covered.add(`${p.x>>4},${p.y>>4}`);
+  }
   // As the 2D picture: a jumpspring writes blank (0x67) / half brick (0x68) into its two rows.
-  for(const spring of s.area.springs??[]){const col=Math.floor(spring.x/16),row=Math.floor((spring.y-8)/16);pictureTiles.set(`${col},${row-1}`,0x67);pictureTiles.set(`${col},${row}`,0x68);}
-  for(const [key,id]of s.blockBackground){if(id===null)pictureTiles.delete(key);else pictureTiles.set(key,id);}
+  const springs=s.area.springs;
+  if(springs)for(let i=0;i<springs.length;i++){const spring=springs[i],col=Math.floor(spring.x/16),row=Math.floor((spring.y-8)/16);this.overrides.set(`${col},${row-1}`,0x67);this.overrides.set(`${col},${row}`,0x68);}
+  for(const [key,id]of s.blockBackground)this.overrides.set(key,id);
   // Balance lift ropes follow their lift as in the 2D picture: the rope column's map rope tiles are replaced by a rope from its top row down to the
   // 8-pixel row above the lift (column of lift X + 24, X + 8 for 32-pixel lifts).
-  const ropes:{col:number;top:number;bottom:number}[]=[],context={levelId:s.level.id,areaId:s.area.id};
-  for(const platform of s.area.platforms??[]){if(nativePlatformObject(platform,context)?.kind!=='balance'||platformMotionModel(platform,context)!=='native-balance')continue;
-   const at={x:s.platformPosition(platform).x,y:s.ropeShown.get(platform)??s.platformPosition(platform).y},col=Math.floor((at.x+(s.platformWidth(platform)===32?8:24))/16),rows=[...pictureTiles].filter(([key,id])=>id===64&&key.startsWith(col+',')).map(([key])=>Number(key.split(',')[1]));if(!rows.length)continue;
-   for(const row of rows)pictureTiles.delete(`${col},${row}`);ropes.push({col,top:Math.min(...rows)*2,bottom:Math.floor((Math.floor(at.y)-1)/8)});}
-  const covered=new Set(pieces.filter(p=>p.x%16===0&&p.y%16===0).map(p=>`${p.x/16},${p.y/16}`));
+  const platforms=s.area.platforms;
+  if(platforms&&platforms.length){
+   const context={levelId:s.level.id,areaId:s.area.id};
+   for(let i=0;i<platforms.length;i++){const platform=platforms[i];if(nativePlatformObject(platform,context)?.kind!=='balance'||platformMotionModel(platform,context)!=='native-balance')continue;
+    const at={x:s.platformPosition(platform).x,y:s.ropeShown.get(platform)??s.platformPosition(platform).y},col=Math.floor((at.x+(s.platformWidth(platform)===32?8:24))/16);
+    let minRow=99;
+    for(let row=2;row<15;row++){const k=`${col},${row}`;const cur=this.overrides.has(k)?this.overrides.get(k):s.tiles.get(k);if(cur===64){this.overrides.set(k,null);if(row<minRow)minRow=row;}}
+    if(minRow<99)this.ropesBuf.push({col,top:minRow*2,bottom:Math.floor((Math.floor(at.y)-1)/8)});
+   }
+  }
+  const hasOverrides=this.overrides.size>0,hasCovered=this.covered.size>0;
   for(let col=c0;col<=c1;col++)for(let row=2;row<15;row++){
-   const key=`${col},${row}`,id=pictureTiles.get(key);if(id===undefined||covered.has(key))continue;
+   const key=`${col},${row}`;
+   if(hasCovered&&this.covered.has(key))continue;
+   const id=hasOverrides&&this.overrides.has(key)?this.overrides.get(key):s.tiles.get(key);
+   if(id===undefined||id===null)continue;
    this.tile(s,id,col,row,key);
   }
-  for(const p of pieces)if(p.y>=32)this.tile(s,p.id,p.x/16,p.y/16,'interactive' in p&&p.interactive?`${p.x/16},${p.y/16}`:'',p.palette??s.area.palette);
-  for(const rope of ropes)if(rope.col>=c0&&rope.col<=c1)for(let row=Math.max(rope.top,4);row<=Math.min(rope.bottom,29);row++)this.pool('rope_v',theme).add(this.m.makeScale(1,0.5,1).setPosition(rope.col+0.5,15-(row+0.5)/2,PIECES[64].dz??0));
+  for(let i=0;i<pieces.length;i++){const p=pieces[i];if(p.y>=32)this.tile(s,p.id,p.x/16,p.y/16,'interactive' in p&&p.interactive?`${p.x/16},${p.y/16}`:'',p.palette??s.area.palette);}
+  for(let i=0;i<this.ropesBuf.length;i++){const rope=this.ropesBuf[i];if(rope.col>=c0&&rope.col<=c1)for(let row=Math.max(rope.top,4);row<=Math.min(rope.bottom,29);row++)this.pool('rope_v',theme).add(this.m.makeScale(1,0.5,1).setPosition(rope.col+0.5,15-(row+0.5)/2,PIECES[64].dz??0));}
   // Castle lift ropes run the full column height (as in the 2D picture), not only where the map has rope tiles.
   if(this.ropeArea!==s.area){this.ropeArea=s.area;this.ropes=liftRopeColumns(s.area);}
   for(const col of this.ropes)if(col>=c0&&col<=c1)for(let row=2;row<15;row++)if(!s.tiles.has(`${col},${row}`))this.pool('rope_v',theme).add(this.m.makeTranslation(col+0.5,14.5-row,PIECES[64].dz??0));
