@@ -22,7 +22,9 @@ const TIER_OPTIONS='<option value="auto">Auto · adjusts to your device</option>
 // Auto walks one ladder of resolution and graphics together, ordered by how good it looks to play rather than by cost:
 // a sharp 2K picture at 30+ fps beats a soft one at 60, High graphics at 2K beat Low at 4K, and dropping to Low graphics
 // comes before dropping to 0.5K. Low-resolution Ultra is only for a hand-picked Ultra (Auto never trades resolution for it).
-const ALL_LEVELS:(Level&{manualOnly?:boolean})[]=[{res:'0.5K',tier:'low'},{res:'0.5K',tier:'high'},{res:'1K',tier:'low'},{res:'1K',tier:'high'},{res:'2K',tier:'low'},{res:'4K',tier:'low'},{res:'2K',tier:'high'},{res:'4K',tier:'high'},{res:'0.5K',tier:'ultra',manualOnly:true},{res:'1K',tier:'ultra',manualOnly:true},{res:'2K',tier:'ultra'},{res:'4K',tier:'ultra'}];
+// Ultra (4x MSAA + GTAO + 4096 shadows) rebuilds the post-processing pipeline and compiles GTAO shaders, so keep Ultra manual-only
+// while Auto scales instantaneously with zero hitches across 0.5K Low -> 4K High.
+const ALL_LEVELS:(Level&{manualOnly?:boolean})[]=[{res:'0.5K',tier:'low'},{res:'0.5K',tier:'high'},{res:'1K',tier:'low'},{res:'1K',tier:'high'},{res:'2K',tier:'low'},{res:'4K',tier:'low'},{res:'2K',tier:'high'},{res:'4K',tier:'high'},{res:'0.5K',tier:'ultra',manualOnly:true},{res:'1K',tier:'ultra',manualOnly:true},{res:'2K',tier:'ultra',manualOnly:true},{res:'4K',tier:'ultra',manualOnly:true}];
 /** Estimated frame time in ms on an Apple M4 laptop (measured): fixed scene cost plus a part per million pixels. Only ratios matter; a measured factor rescales it per device. */
 const COST={low:[5.8,1.5],high:[4,4.5],ultra:[4,15]} as const;
 const cost=(l:Level)=>{const h=heights[l.res],mp=h*h*256/240/1e6;return COST[l.tier][0]+COST[l.tier][1]*mp;};
