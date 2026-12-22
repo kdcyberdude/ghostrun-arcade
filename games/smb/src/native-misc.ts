@@ -22,6 +22,13 @@ export function nativeHammerBox(x:number,y:number,camera:number,checkX=x):Native
  else if(l>=160){if(r>=128)r=0;l=0;}
  return [l,y&255,r,(y+8)&255];
 }
+/** BoundBoxCtrlData id 8 ($06, $04, $0A, $08): fireball tight 4x4 collision core. */
+export function nativeFireballBox(x:number,y:number,camera:number):NativeBox{
+ let l=(x-camera+6)&255,r=(x-camera+10)&255;
+ if(x>=camera+128){if(r<128){if(l<128)l=255;r=255;}}
+ else if(l>=160){if(r>=128)r=0;l=0;}
+ return [l,(y+4)&255,r,(y+8)&255];
+}
 export function nativePlayerBox(x:number,feet:number,size:number,duck:boolean,camera:number):NativeBox{
  const small=size===0,left=small?3:2,top=small||duck?20:8,screen=Math.floor(x)-camera,y=Math.floor(feet)-32;
  return [(screen+left)&255,(y+top)&255,(screen+(small?13:14))&255,(y+32)&255];

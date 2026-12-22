@@ -81,7 +81,7 @@ import {hammerBroStep,nativeHammerBroContact,nativeHammerBroBox} from './hammer-
 import {nativeLakituBox,nativeLakituContact} from './lakitu-contact';
 import {NativeSpecialSlot,type AreaControl} from './native-special-slot';
 import nativeAreaControls from '../data/native-area-controls.json';
-import {nativeCoinSlot,nativeMiscGravity,nativeMiscOffscreen,nativeBoxesOverlap,nativeHammerBox,nativePlayerBox,nativeHammerContact,nativeAboveCoinStart,nativeCoinBlockStartY,type NativeBox} from './native-misc';
+import {nativeCoinSlot,nativeMiscGravity,nativeMiscOffscreen,nativeBoxesOverlap,nativeFireballBox,nativeHammerBox,nativePlayerBox,nativeHammerContact,nativeAboveCoinStart,nativeCoinBlockStartY,type NativeBox} from './native-misc';
 import waterActorData from '../data/native-water-actors.json';
 import bulletData from '../data/native-bullets.json';
 import deathRules from '../data/death-rules.json';
@@ -3837,6 +3837,27 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   }
   if(any)this.items=this.items.filter(i=>i.kind!=='fireball'||i.life>0);
  }
+ // BlockBufferCollision ($DB4E) does not clamp row 13 (hitY+8 in 240..247, i.e. hitY in 232..239):
+ // Block_Buffer_1 ($0500+$D0+col) reads Block_Buffer_2 row 0 ($05D0+col), and
+ // Block_Buffer_2 ($05D0+$D0+col) reads $06A0 (parser column & 31) and $06A1..$06AD (MetatileBuffer[0..12] of the last parsed column).
+ private fireballRow13Hit(x:number){
+  const col=Math.floor(x/16),colLow=col&15,pCol=this.parserColumnX>>4;
+  if((col&16)===0){
+   const target=16|colLow,c2=pCol-1-((pCol-1-target)&31);
+   if(c2<0)return null;
+   const c=this.collisionAt(c2*16+8,32,true);
+   if(c)return c;
+   const id=this.tileAt(c2*16+8,32);
+   return id===194||id===195?{x:col*16,y:240,width:16,height:16,id}:null;
+  }
+  if(colLow===0)return (pCol&31)!==0?{x:col*16,y:240,width:16,height:16,id:pCol&31}:null;
+  if(colLow<=13){
+   const lastCol=pCol-1;if(lastCol<0)return null;
+   const id=this.tileAt(lastCol*16,(colLow+1)*16);
+   return id!==0?{x:col*16,y:240,width:16,height:16,id}:null;
+  }
+  return null;
+ }
  private moveFireball(i:Item){
   const arc=POWERUPS.fireballArc,fb=i as Item&{fbSlot?:number;fbMove?:{y:number;speed:number;force:number;fraction:number};drawY?:number},m=fb.fbMove;
   const fbCam=Math.floor(this.camera+this.lakituScroll);
@@ -3847,7 +3868,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    i.x+=i.vx;
    hitY=m.y;fb.drawY=hitY;i.y=m.y;i.vy=m.speed+m.force/256;
    const off=nativeMiscOffscreen(Math.floor(i.x),hitY,fbCam);
-   const hit=hitY>=24?this.collisionAt(i.x+4,hitY+8):null;
+   const hit=hitY>=24&&hitY<232?this.collisionAt(i.x+4,hitY+8):hitY>=232&&hitY<240?this.fireballRow13Hit(i.x+4):null;
    if(!hit){
     if(fb.fbSlot!==undefined)this.fbSlotBounce[fb.fbSlot]=0;
    }else if(m.speed<0||(fb.fbSlot!==undefined&&this.fbSlotBounce[fb.fbSlot]!==0)){
@@ -3871,7 +3892,27 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  private fireballHits(i:Item,hitY=i.y,cam=Math.floor(this.camera+this.lakituScroll)){
     if(this.random.frame&1)return;
     const fbox:NativeBox=nativeHammerBox(Math.floor(i.x),Math.floor(hitY),cam);
+    const smallWraps:{slot:number;box:NativeBox}[]=[];
+    for(const [plat,sl] of this.platformSlots){
+     if(sl>4)continue;
+     const o=nativePlatformObject(plat as PlatformSpec,this.platformMotion.context);
+     if(!o||(o.nativeId!==43&&o.nativeId!==44))continue;
+     const pos=this.platformMotion.collisionPosition(plat as PlatformSpec,this.platformFrame-1);
+     const px=Math.floor(pos.x),py=Math.floor(pos.y)&255;
+     if(nativeMiscOffscreen(px,py,cam)&0xcc)continue;
+     const l=(px-cam)&255;
+     smallWraps.push({slot:sl,box:[l,py,(l+24)&255,(py+6)&255]});
+    }
+    for(const fl of this.items){
+     if(!fl.nativeFlame||fl.life<=0||fl.nativeFlame.slot>4||fl.nativeFlame.born===this.frame)continue;
+     const fx=Math.floor(fl.x),fy=Math.floor(fl.y),dx=fx-cam;
+     if(nativeMiscOffscreen(fx,fy,cam)&(dx>0?0x48:0x44))continue;
+     smallWraps.push({slot:fl.nativeFlame.slot,box:nativeFireballBox(fx,fy,cam)});
+    }
     const targets=this.enemies.filter(e=>e.active&&!e.dead&&e.kind!=='podoboo'&&e.kind!=='bullet').sort((a,b)=>(b.enemySlot??-1)-(a.enemySlot??-1));
+    for(const sw of smallWraps.sort((a,b)=>b.slot-a.slot)){
+     if(nativeBoxesOverlap(sw.box,fbox)){i.exploding=7;i.vx=0;i.vy=0;this.soundQueues[0]=0x02;this.emit('sfx_bump');return;}
+    }
     for(const e of targets){
      if(e.kind==='bowser'){
       const cachedB=(e as Enemy&{prevBowserBoxes?:(NativeBox|null)[]}).prevBowserBoxes;
