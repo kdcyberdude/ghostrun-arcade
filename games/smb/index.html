@@ -130,6 +130,7 @@
 
         <div class="hero-footnote">
           <button id="quick-controls" type="button" class="quick-keys">← → Move · Space Jump · Shift Run</button>
+          <span id="lobby-gamepad" class="gamepad-pill" hidden><span class="gamepad-dot" aria-hidden="true"></span><span id="lobby-gamepad-text">Controller ready · Press Start</span></span>
           <span class="footnote-sep" aria-hidden="true">·</span>
           <span class="launch-note">No download · Early preview</span>
         </div>
@@ -246,6 +247,23 @@
       <div id="bindings"></div>
       <p id="binding-message" role="status">Your controls are saved on this browser.</p>
       <button id="reset-controls" type="button" class="text-button">Reset controls to defaults</button>
+      <div class="controller-section">
+        <div class="section-heading">
+          <span>CONTROLLER</span>
+          <span id="gamepad-status" class="gamepad-status" data-connected="false">
+            <span class="gamepad-dot" aria-hidden="true"></span>
+            <span id="gamepad-name">Press any button to connect</span>
+          </span>
+        </div>
+        <div class="controller-layout-row">
+          <label for="gamepad-layout">Button layout</label>
+          <select id="gamepad-layout" aria-label="Controller button layout">
+            <option value="standard">Standard (A Jump · X/B Run)</option>
+            <option value="nintendo">Nintendo (East Jump · South Run)</option>
+          </select>
+        </div>
+        <div id="gamepad-bindings" class="gamepad-bindings"></div>
+      </div>
       <div class="shortcut-note">Always available: <kbd>Esc</kbd> Menu <kbd>P</kbd> Pause <kbd>M</kbd> Sound <kbd>F</kbd> Fullscreen</div>
     </section>
     <section id="display-panel" role="tabpanel" aria-labelledby="display-tab" hidden>
@@ -259,7 +277,7 @@
       <div class="setting-row">
         <div>
           <h3>Players</h3>
-          <p>Two players take turns on one keyboard.<br>Applies when you start a new game.</p>
+          <p>Two players take turns on keyboard or controllers.<br>Applies when you start a new game.</p>
         </div>
         <select id="players" aria-label="Number of players">
           <option value="1">1 player</option>

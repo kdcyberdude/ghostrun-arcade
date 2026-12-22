@@ -4,6 +4,7 @@ import {observedLevels} from './levels.js';
 import {AudioEngine} from './audio.js';
 import type {Button} from './types.js';
 import {GameShell} from './shell.js';
+import {GamepadController,formatGamepadName} from './gamepad.js';
 const canvas=document.querySelector<HTMLCanvasElement>('#game')!;
 const status=document.querySelector<HTMLParagraphElement>('#status')!;
 const viewParam=new URLSearchParams(location.search).get('view');
@@ -12,7 +13,9 @@ document.body.dataset.view=is3D?'3d':'2d';
 const sim=new Simulation(observedLevels());const view=is3D?new (await import('./render3d/index.js')).Renderer3D(canvas):new GameRenderer(canvas);const audio=new AudioEngine();
 const heldKeys=new Set<string>();const heldPointers=new Map<number,Button>();
 // Presses since the last game frame, so a tap shorter than one drawn frame still reaches the game.
-const tappedKeys=new Set<string>();const tappedPointers=new Set<Button>();let controlled=false;let muted=false;let loaded=false;let menuStart:{players:number;release:boolean}|undefined;
+const tappedKeys=new Set<string>();const tappedPointers=new Set<Button>();
+const gamepad=new GamepadController();let gamepadButtons:[Button[],Button[]]=[[],[]];const tappedGamepad:[Set<Button>,Set<Button>]=[new Set(),new Set()];let gamepadCount=0;
+let controlled=false;let muted=false;let loaded=false;let menuStart:{players:number;release:boolean}|undefined;
 const shell=new GameShell({pause:setPaused,isPaused:()=>sim.paused,clear:clearInput,restart:()=>{sim.reset();soundEvents();draw();},focus:()=>canvas.focus()});
 const keyMaps=shell.maps;
 const heights:Record<string,number>={'4K':2160,'2K':1440,'1K':960,'0.5K':480};
@@ -116,23 +119,23 @@ function adapt(fps:number,avgDrawMs:number,hitches:number,_now:number){
  }
  return false;
 }
-function clearInput(){heldKeys.clear();heldPointers.clear();tappedKeys.clear();tappedPointers.clear();menuStart=undefined;}
+function clearInput(){heldKeys.clear();heldPointers.clear();tappedKeys.clear();tappedPointers.clear();gamepadButtons=[[],[]];tappedGamepad[0].clear();tappedGamepad[1].clear();gamepad.resetEdges();menuStart=undefined;}
 function setPaused(paused:boolean){sim.paused=paused;audio.setPaused(paused);if(loaded)draw();}
 function heldButtons(player:number){
  const keys=Array.from(new Set([...heldKeys,...tappedKeys]),key=>keyMaps[player][key]).filter((button):button is Button=>button!==undefined);
  const active=sim.onTitle||!sim.twoPlayer?0:sim.currentPlayer;
- return [...new Set([...keys,...(player===active?[...heldPointers.values(),...tappedPointers]:[])])];
+ return [...new Set([...keys,...gamepadButtons[player],...tappedGamepad[player],...(player===active?[...heldPointers.values(),...tappedPointers]:[])])];
 }
 const eventAliases:Record<string,string>={silence:'command_silence',sfx_jump_small:'sfx_small_jump',sfx_jump_big:'sfx_big_jump',sfx_swim:'sfx_swim_stomp',sfx_stomp:'sfx_swim_stomp',sfx_pipe:'sfx_pipe_down_injury',sfx_powerup:'sfx_powerup_collected',sfx_kick:'sfx_enemy_smack',sfx_1up:'sfx_extra_life'};
 function soundEvents(){for(const raw of sim.events.splice(0)){const id=eventAliases[raw]??raw;if(id==='command_silence')audio.stopMusic();else if(id.startsWith('music_'))audio.playMusic(id);else if(id!=='pause'&&id!=='unpause')audio.effect(id);}audio.setPaused(sim.paused);}
-function draw(){if(!sim.onTitle&&!shell.playing)shell.enterGame();view.render(sim);status.textContent=sim.paused?'Paused · P or Enter to resume':sim.onTitle?'Enter to start · Tab selects 1 or 2 players':sim.phase==='intro'?`World ${sim.level.id} · Get ready`:sim.phase==='gameover'?'Game over · Enter to return to title':`${sim.currentPlayer?'Luigi':'Mario'} · ${sim.lives} lives · World ${sim.level.id}`;const pauseButton=document.querySelector('#pause')!;pauseButton.textContent=sim.paused?'Resume · P':'Pause · P';pauseButton.setAttribute('aria-pressed',String(sim.paused));}
+function draw(){if(!sim.onTitle&&!shell.playing)shell.enterGame();view.render(sim);status.textContent=sim.paused?(gamepadCount>0?'Paused · P, Enter, or Start to resume':'Paused · P or Enter to resume'):sim.onTitle?(gamepadCount>0?'Enter or Start · Tab or Select for 1P/2P':'Enter to start · Tab selects 1 or 2 players'):sim.phase==='intro'?`World ${sim.level.id} · Get ready`:sim.phase==='gameover'?'Game over · Enter to return to title':`${sim.currentPlayer?'Luigi':'Mario'} · ${sim.lives} lives · World ${sim.level.id}`;const pauseButton=document.querySelector('#pause')!;pauseButton.textContent=sim.paused?'Resume · P':'Pause · P';pauseButton.setAttribute('aria-pressed',String(sim.paused));}
 function resize(){const scale=Math.min(innerWidth/256,innerHeight/240);canvas.style.width=256*scale+'px';canvas.style.height=240*scale+'px';}
 function pause(){if((sim.phase==='play'||sim.phase==='flag')&&!sim.titleDemo){setPaused(!sim.paused);shell.wake();}}
 function mute(){muted=!muted;audio.setMuted(muted);document.querySelector('#mute')!.textContent=muted?'Muted · M':'Sound on · M';document.querySelector('#mute')!.setAttribute('aria-pressed',String(muted));}
-async function activate(){try{await audio.unlock();}catch{shell.notify('Sound couldn’t start. You can keep playing and try sound again.');}if(!shell.blocking)canvas.focus();}
-function start(){
+async function activate(silent=false){try{await audio.unlock();}catch{if(!silent)shell.notify('Sound couldn’t start. You can keep playing and try sound again.');}if(!shell.blocking)canvas.focus();}
+function start(fromGamepad=false){
  if(document.body.classList.contains('loading'))return;
- shell.requestFullscreen();shell.enterGame();
+ shell.requestFullscreen(fromGamepad);shell.enterGame();
  if(sim.onTitle&&sim.nativeStartup){
   if(sim.nativeStartup.unsupported)sim.reset();
   menuStart={players:document.querySelector<HTMLSelectElement>('#players')!.value==='2'?1:0,release:false};sim.paused=false;controlled=false;
@@ -140,7 +143,7 @@ function start(){
   if(sim.onTitle){sim.twoPlayer=document.querySelector<HTMLSelectElement>('#players')!.value==='2';sim.paused=false;}
   if(sim.phase==='title'||sim.phase==='play'||sim.phase==='flag'||sim.phase==='gameover'||sim.phase==='ending'){sim.step(['start']);sim.step([]);}
  }
- void activate();soundEvents();draw();
+ void activate(fromGamepad);soundEvents();draw();
 }
 addEventListener('keydown',event=>{
  if(shell.blocking||document.body.classList.contains('loading'))return;
@@ -159,7 +162,7 @@ addEventListener('keydown',event=>{
 addEventListener('keyup',event=>heldKeys.delete(event.code));
 addEventListener('blur',()=>{clearInput();if(sim.phase==='play'&&!controlled){setPaused(true);shell.wake();}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){clearInput();if(shell.playing&&!controlled)setPaused(true);}});
-document.querySelector('#start')!.addEventListener('click',start);
+document.querySelector('#start')!.addEventListener('click',()=>start());
 // Level select: scrollable strip of all 32 playable levels + full 8-world modal selector.
 {const STAGE_NAMES:Record<string,string>={
   '1-1':'Overworld','1-2':'Underground','1-3':'Treetops','1-4':'Castle',
@@ -292,6 +295,46 @@ function frameButtons():Button[]{
  if(n.players!==menuStart.players){menuStart.release=true;return ['select'];}
  menuStart=undefined;return ['start'];
 }
+function pollGamepads(){
+ if(controlled){gamepadButtons=[[],[]];tappedGamepad[0].clear();tappedGamepad[1].clear();return;}
+ const active=sim.onTitle||!sim.twoPlayer?0:sim.currentPlayer;
+ const gp=gamepad.poll({twoPlayer:sim.twoPlayer,activePlayer:active,layout:shell.gamepadLayout});
+ if(gp.connectedChanged){
+  gamepadCount=gp.connected.length;
+  shell.setGamepads(gp.connected);
+  if(loaded){
+   if(gp.newlyConnected.length>0)shell.notify(`Controller connected: ${formatGamepadName(gp.newlyConnected[0].id)}`);
+   else if(gp.newlyDisconnected.length>0)shell.notify(`Controller disconnected: ${gp.newlyDisconnected[0]}`);
+   draw();
+  }
+ }
+ if(document.hidden){gamepadButtons=[[],[]];tappedGamepad[0].clear();tappedGamepad[1].clear();return;}
+ if(gp.anyPressed)void activate(true);
+ if(shell.blocking){
+  gamepadButtons=[[],[]];tappedGamepad[0].clear();tappedGamepad[1].clear();
+  if(gp.cancelPressed&&!shell.listening){
+   const levelsDlg=document.querySelector<HTMLDialogElement>('#levels-dialog');
+   gamepad.suppress(['a','b','start']);
+   if(levelsDlg?.open)levelsDlg.close();else shell.close();
+  }
+  return;
+ }
+ if(!shell.playing){
+  gamepadButtons=[[],[]];tappedGamepad[0].clear();tappedGamepad[1].clear();
+  if(gp.confirmPressed&&!document.body.classList.contains('loading')){
+   gamepad.suppress(['a','start']);
+   start(true);
+  }
+  return;
+ }
+ gamepadButtons=gp.players;
+ for(const button of gp.players[0])tappedGamepad[0].add(button);
+ for(const button of gp.players[1])tappedGamepad[1].add(button);
+ if(gp.startPressed)shell.wake();
+}
+addEventListener('gamepadconnected',()=>pollGamepads());
+addEventListener('gamepaddisconnected',()=>pollGamepads());
+pollGamepads();
 let last=performance.now(),accumulator=0,consecutiveSkips=0;
 // Frame skipping: advance up to 4 simulation steps per drawn frame in 3D (2 in 2D) so gameplay never hangs or slows during brief GPU spikes.
 const MAX_STEPS_PER_DRAW=is3D?4:2;
@@ -299,12 +342,13 @@ const MAX_STEPS_PER_DRAW=is3D?4:2;
 function animate(now:number){
  let steps=0,drew=false,drawMs=0;
  const frameGapMs=now-last;
+ pollGamepads();
  if(!controlled&&!shell.blocking){
   accumulator+=Math.min(250,Math.max(0,frameGapMs));
   const dt=1000/NATIVE_HZ;
   for(;accumulator>=dt&&steps<MAX_STEPS_PER_DRAW;steps++){
    sim.step(frameButtons(),1,heldButtons(1));
-   tappedKeys.clear();tappedPointers.clear();
+   tappedKeys.clear();tappedPointers.clear();tappedGamepad[0].clear();tappedGamepad[1].clear();
    accumulator-=dt;
   }
   accumulator=Math.min(accumulator,dt);

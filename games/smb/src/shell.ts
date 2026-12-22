@@ -1,13 +1,26 @@
 import {CONTROL_STORAGE,defaultBindings,readBindings,rebind,keysFor,type Bindings} from './controls.js';
+import {GAMEPAD_LAYOUT_STORAGE,formatGamepadName,gamepadLegend,readGamepadLayout,type GamepadLayout,type GamepadLike} from './gamepad.js';
 import type {Button} from './types.js';
 type Actions={pause:(paused:boolean)=>void;isPaused:()=>boolean;clear:()=>void;restart:()=>void;focus:()=>void};
 const ACTIONS:[Button,string][]=[['left','Move left'],['right','Move right'],['up','Look up / climb'],['down','Crouch / pipe'],['a','Jump / swim'],['b','Run / fire'],['start','Start / pause'],['select','Select players']];
 export class GameShell{
  readonly maps:Bindings;private player=0;private pending?:Button;private beforeMenu=false;private idleTimer=0;private toastTimer=0;
+ private _gamepadLayout:GamepadLayout='standard';
  private dialog=document.querySelector<HTMLDialogElement>('#settings')!;
  constructor(private actions:Actions){
-  let saved:string|null=null;try{saved=localStorage.getItem(CONTROL_STORAGE);}catch{/* Controls still work when browser storage is unavailable. */}
-  this.maps=readBindings(saved);this.renderBindings();
+  let saved:string|null=null,savedLayout:string|null=null;
+  try{saved=localStorage.getItem(CONTROL_STORAGE);savedLayout=localStorage.getItem(GAMEPAD_LAYOUT_STORAGE);}catch{/* Controls still work when browser storage is unavailable. */}
+  this.maps=readBindings(saved);this._gamepadLayout=readGamepadLayout(savedLayout);
+  this.renderBindings();this.renderGamepadBindings();
+  const layoutSelect=document.querySelector<HTMLSelectElement>('#gamepad-layout');
+  if(layoutSelect){
+   layoutSelect.value=this._gamepadLayout;
+   layoutSelect.addEventListener('change',()=>{
+    this._gamepadLayout=readGamepadLayout(layoutSelect.value);
+    try{localStorage.setItem(GAMEPAD_LAYOUT_STORAGE,this._gamepadLayout);}catch{}
+    this.renderGamepadBindings();
+   });
+  }
   for(const id of ['controls-open','top-controls','quick-controls','menu','settings-open'])document.getElementById(id)?.addEventListener('click',()=>this.open(id==='settings-open'?'display':'controls'));
   document.querySelector('.brand')!.addEventListener('click',e=>{e.preventDefault();this.open('controls');});
   document.querySelector('#settings-close')!.addEventListener('click',()=>this.close());
@@ -32,6 +45,34 @@ export class GameShell{
  }
  get playing(){return document.body.classList.contains('playing');}
  get blocking(){return this.dialog.open||Boolean(document.querySelector<HTMLDialogElement>('#levels-dialog')?.open);}
+ get listening(){return this.pending!==undefined;}
+ get gamepadLayout():GamepadLayout{return this._gamepadLayout;}
+ setGamepads(pads:readonly GamepadLike[]){
+  const statusEl=document.querySelector<HTMLElement>('#gamepad-status');
+  const nameEl=document.querySelector<HTMLElement>('#gamepad-name');
+  const lobbyPill=document.querySelector<HTMLElement>('#lobby-gamepad');
+  const lobbyText=document.querySelector<HTMLElement>('#lobby-gamepad-text');
+  const connected=pads.length>0;
+  if(statusEl)statusEl.dataset.connected=String(connected);
+  if(nameEl){
+   if(!connected)nameEl.textContent='Press any button to connect';
+   else if(pads.length===1)nameEl.textContent=formatGamepadName(pads[0].id);
+   else nameEl.textContent=`${pads.length} controllers connected`;
+  }
+  if(lobbyPill)lobbyPill.hidden=!connected;
+  if(lobbyText&&connected)lobbyText.textContent=pads.length===1?`${formatGamepadName(pads[0].id)} · Press Start`:`${pads.length} controllers ready · Press Start`;
+ }
+ private renderGamepadBindings(){
+  const root=document.querySelector('#gamepad-bindings');
+  if(!root)return;
+  root.replaceChildren();
+  for(const [label,keys] of gamepadLegend(this._gamepadLayout)){
+   const row=document.createElement('div');row.className='gamepad-row';
+   const text=document.createElement('span');text.textContent=label;
+   const badge=document.createElement('kbd');badge.textContent=keys;
+   row.append(text,badge);root.append(row);
+  }
+ }
  private message(text:string){document.querySelector('#binding-message')!.textContent=text;}
  private save(){try{localStorage.setItem(CONTROL_STORAGE,JSON.stringify(this.maps));this.message('Your controls are saved on this browser.');}catch{this.message('Controls updated for this session. Browser storage is unavailable.');}}
  private renderBindings(){
@@ -46,9 +87,9 @@ export class GameShell{
  home(){document.body.classList.remove('playing','idle');document.querySelector<HTMLButtonElement>('#start')!.focus();}
  wake(){document.body.classList.remove('idle');window.clearTimeout(this.idleTimer);if(this.playing&&!this.dialog.open)this.idleTimer=window.setTimeout(()=>{if(!this.actions.isPaused()&&!this.dialog.open)document.body.classList.add('idle');},3000);}
  notify(message:string){const t=document.querySelector<HTMLElement>('#toast')!;t.textContent=message;t.hidden=false;window.clearTimeout(this.toastTimer);this.toastTimer=window.setTimeout(()=>t.hidden=true,5000);}
- async fullscreen(){
-  try{if(document.fullscreenElement)await document.exitFullscreen();else if(document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen();else this.notify('Fullscreen isn’t available here. You can still play in this window.');}
-  catch{this.notify('Fullscreen wasn’t available. The game is ready in this window.');}
+ async fullscreen(silent=false){
+  try{if(document.fullscreenElement)await document.exitFullscreen();else if(document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen();else if(!silent)this.notify('Fullscreen isn’t available here. You can still play in this window.');}
+  catch{if(!silent)this.notify('Fullscreen wasn’t available. The game is ready in this window.');}
  }
- requestFullscreen(){if(!document.fullscreenElement)void this.fullscreen();}
+ requestFullscreen(silent=false){if(!document.fullscreenElement)void this.fullscreen(silent);}
 }
