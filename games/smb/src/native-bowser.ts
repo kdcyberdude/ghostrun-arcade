@@ -41,8 +41,18 @@ export function stepNativeBowser(m:NativeBowser,input:{frame:number;byte:number;
 }
 
 /** BowserGfxHandler runs PlayerEnemyCollision once for each 16px half, bounding-box control10. */
-export function nativeBowserHit(m:NativeBowser,p:{x:number;y:number;size:number;duck:boolean},counter:number){
+export function nativeBowserHit(m:NativeBowser,p:{x:number;y:number;size:number;duck:boolean;star?:number},counter:number,collisionBits?:number[],frontSlot?:number){
  const y=Math.floor(p.y)-32;if(counter&1||y<0||y>=208)return false;
  const x=Math.floor(p.x),small=p.size===0,left=x+(small?3:2),right=x+(small?13:14),top=y+(small||p.duck?20:8),bottom=y+32;
- return [[m.x,m.y],[m.x+(m.direction&1?-16:16),m.y+8]].some(([bx,by])=>left<=bx+16&&bx<=right&&top<=by+21&&by+2<=bottom);
+ const halves:readonly[number,number,number|undefined][]=[[m.x,m.y,frontSlot],[m.x+(m.direction&1?-16:16),m.y+8,m.rearSlot]];
+ let hit=false;
+ for(const [bx,by,slot] of halves){
+  const overlaps=left<=bx+16&&bx<=right&&top<=by+21&&by+2<=bottom;
+  if(!collisionBits||slot===undefined){if(overlaps)hit=true;continue;}
+  if(!overlaps){collisionBits[slot]&=254;continue;}
+  if(p.star){hit=true;continue;}
+  if(collisionBits[slot]&1)continue;
+  collisionBits[slot]|=1;hit=true;
+ }
+ return hit;
 }

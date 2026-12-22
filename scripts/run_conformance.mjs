@@ -1,0 +1,841 @@
+#!/usr/bin/env node
+/**
+ * Fast, headless Node.js conformance runner for SMB (simulation + 2D Three.js GameRenderer).
+ *
+ * Usage:
+ *   node scripts/run_conformance.mjs --game smb --tier smoke|full|stress|all
+ *   node scripts/run_conformance.mjs --game smb --case smoke_fast --max-frame 200
+ *   node scripts/run_conformance.mjs --game smb --case smoke_fast --frame 0 --save-png /tmp/f0.png
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import {fork} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {PNG} from 'pngjs';
+import {register} from 'tsx/esm/api';
+
+register();
+
+const BASE_URL = process.env.CONFORMANCE_URL || 'http://127.0.0.1:8790';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SMB_ROOT = path.join(ROOT, 'games/smb');
+const GFX_ROOT = path.join(SMB_ROOT, 'assets/graphics');
+
+function parseArgs(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const k = a.slice(2);
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) {
+        opts[k] = true;
+      } else {
+        opts[k] = next;
+        i++;
+      }
+    }
+  }
+  return opts;
+}
+
+// ---------------------------------------------------------------------------
+// Minimal headless Canvas2D + DOM + fetch shim so games/smb/src/renderer.ts
+// runs verbatim in pure Node.js with zero browser overhead.
+// ---------------------------------------------------------------------------
+class HeadlessImageData {
+  constructor(width, height, data) {
+    this.width = width;
+    this.height = height;
+    this.data = data || new Uint8ClampedArray(width * height * 4);
+  }
+}
+
+class HeadlessCanvas2D {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.stack = [];
+    this.tx = 0;
+    this.ty = 0;
+    this.sx = 1;
+    this.sy = 1;
+  }
+  save() {
+    this.stack.push([this.tx, this.ty, this.sx, this.sy]);
+  }
+  restore() {
+    const s = this.stack.pop();
+    if (s) [this.tx, this.ty, this.sx, this.sy] = s;
+  }
+  translate(x, y) {
+    this.tx += x * this.sx;
+    this.ty += y * this.sy;
+  }
+  scale(x, y) {
+    this.sx *= x;
+    this.sy *= y;
+  }
+  clearRect(x, y, w, h) {
+    const {width, height, data} = this.canvas._ensureData();
+    const x0 = Math.max(0, Math.floor(x)), y0 = Math.max(0, Math.floor(y));
+    const x1 = Math.min(width, Math.floor(x + w)), y1 = Math.min(height, Math.floor(y + h));
+    for (let yy = y0; yy < y1; yy++) {
+      const row = yy * width * 4;
+      data.fill(0, row + x0 * 4, row + x1 * 4);
+    }
+  }
+  drawImage(img, ...args) {
+    const srcW = img.width, srcH = img.height, srcData = img.data;
+    let sx = 0, sy = 0, sw = srcW, sh = srcH, dx = 0, dy = 0, dw = srcW, dh = srcH;
+    if (args.length === 2) {
+      [dx, dy] = args;
+    } else if (args.length === 4) {
+      [dx, dy, dw, dh] = args;
+    } else if (args.length === 8) {
+      [sx, sy, sw, sh, dx, dy, dw, dh] = args;
+    }
+    const {width: dstW, height: dstH, data: dstData} = this.canvas._ensureData();
+    const flipX = this.sx < 0;
+    const flipY = this.sy < 0;
+    const ox = Math.round(this.tx + dx * this.sx);
+    const oy = Math.round(this.ty + dy * this.sy);
+    for (let py = 0; py < dh; py++) {
+      const iy = sy + Math.floor((py * sh) / dh);
+      if (iy < 0 || iy >= srcH) continue;
+      const outY = flipY ? oy - 1 - py : oy + py;
+      if (outY < 0 || outY >= dstH) continue;
+      for (let px = 0; px < dw; px++) {
+        const ix = sx + Math.floor((px * sw) / dw);
+        if (ix < 0 || ix >= srcW) continue;
+        const outX = flipX ? ox - 1 - px : ox + px;
+        if (outX < 0 || outX >= dstW) continue;
+        const si = (iy * srcW + ix) * 4;
+        const sa = srcData[si + 3];
+        if (sa === 0) continue;
+        const di = (outY * dstW + outX) * 4;
+        if (sa === 255) {
+          dstData[di] = srcData[si];
+          dstData[di + 1] = srcData[si + 1];
+          dstData[di + 2] = srcData[si + 2];
+          dstData[di + 3] = 255;
+        } else {
+          const a = sa / 255, ia = 1 - a;
+          dstData[di] = Math.round(srcData[si] * a + dstData[di] * ia);
+          dstData[di + 1] = Math.round(srcData[si + 1] * a + dstData[di + 1] * ia);
+          dstData[di + 2] = Math.round(srcData[si + 2] * a + dstData[di + 2] * ia);
+          dstData[di + 3] = Math.min(255, Math.round(sa + dstData[di + 3] * ia));
+        }
+      }
+    }
+  }
+  getImageData(x, y, w, h) {
+    const {width, height, data} = this.canvas._ensureData();
+    const out = new Uint8ClampedArray(w * h * 4);
+    for (let py = 0; py < h; py++) {
+      const sy = y + py;
+      if (sy < 0 || sy >= height) continue;
+      for (let px = 0; px < w; px++) {
+        const sx = x + px;
+        if (sx < 0 || sx >= width) continue;
+        const si = (sy * width + sx) * 4;
+        const di = (py * w + px) * 4;
+        out[di] = data[si];
+        out[di + 1] = data[si + 1];
+        out[di + 2] = data[si + 2];
+        out[di + 3] = data[si + 3];
+      }
+    }
+    return new HeadlessImageData(w, h, out);
+  }
+  putImageData(imgData, dx, dy) {
+    const {width, height, data} = this.canvas._ensureData();
+    const sw = imgData.width, sh = imgData.height, src = imgData.data;
+    for (let py = 0; py < sh; py++) {
+      const ty = dy + py;
+      if (ty < 0 || ty >= height) continue;
+      for (let px = 0; px < sw; px++) {
+        const tx = dx + px;
+        if (tx < 0 || tx >= width) continue;
+        const si = (py * sw + px) * 4;
+        const di = (ty * width + tx) * 4;
+        data[di] = src[si];
+        data[di + 1] = src[si + 1];
+        data[di + 2] = src[si + 2];
+        data[di + 3] = src[si + 3];
+      }
+    }
+  }
+}
+
+class HeadlessCanvas {
+  constructor() {
+    this._width = 0;
+    this._height = 0;
+    this.data = new Uint8ClampedArray(0);
+    this._ctx = new HeadlessCanvas2D(this);
+  }
+  get width() { return this._width; }
+  set width(v) { this._width = v; this.data = new Uint8ClampedArray(this._width * this._height * 4); }
+  get height() { return this._height; }
+  set height(v) { this._height = v; this.data = new Uint8ClampedArray(this._width * this._height * 4); }
+  _ensureData() {
+    if (this.data.length !== this._width * this._height * 4) {
+      this.data = new Uint8ClampedArray(this._width * this._height * 4);
+    }
+    return this;
+  }
+  getContext(kind) {
+    if (kind === '2d') return this._ctx;
+    return null;
+  }
+}
+
+function installHeadlessShims(THREE) {
+  // 1. Minimal document.createElement('canvas')
+  if (!globalThis.document) {
+    globalThis.document = {
+      createElement(tag) {
+        if (tag === 'canvas') return new HeadlessCanvas();
+        return {};
+      },
+    };
+  }
+  // 2. Patch global fetch so /assets/graphics/... reads straight from disk
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (typeof url === 'string' && url.startsWith('/assets/graphics/')) {
+      const rel = url.slice('/assets/graphics/'.length);
+      const fp = path.join(GFX_ROOT, rel);
+      const buf = fs.readFileSync(fp);
+      return {
+        ok: true,
+        status: 200,
+        async json() { return JSON.parse(buf.toString('utf8')); },
+        async text() { return buf.toString('utf8'); },
+        async arrayBuffer() { return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength); },
+      };
+    }
+    return origFetch(url, opts);
+  };
+  // 3. Patch THREE.TextureLoader.prototype.loadAsync to decode PNGs via pngjs
+  THREE.TextureLoader.prototype.loadAsync = async function loadAsync(url) {
+    const rel = url.replace(/^\/?assets\/graphics\//, '');
+    const fp = path.join(GFX_ROOT, rel);
+    const png = PNG.sync.read(fs.readFileSync(fp));
+    const tex = new THREE.Texture({width: png.width, height: png.height, data: png.data});
+    tex.needsUpdate = true;
+    return tex;
+  };
+  // 4. Patch THREE.WebGLRenderer to a pure-Node software rasterizer
+  //    that renders the exact Three.js orthographic pixel scene (256x240)
+  //    with z-buffer, transparentSort, flipX/flipY, and stencil support.
+  class SoftwareWebGLRenderer {
+    constructor() {
+      this.width = 256;
+      this.height = 240;
+      this.clearR = 0;
+      this.clearG = 0;
+      this.clearB = 0;
+      this.transparentSort = null;
+      this.outputColorSpace = THREE.SRGBColorSpace;
+      this.toneMapping = THREE.NoToneMapping;
+      this.fb = new Uint8Array(256 * 240 * 3);
+      this.depth = new Float32Array(256 * 240);
+      this.stencil = new Uint8Array(256 * 240);
+      this.cropRgb = new Uint8Array(240 * 224 * 3);
+      this.domElement = { width: 256, height: 240 };
+    }
+    setPixelRatio() {}
+    setSize(w, h) {
+      this.width = w;
+      this.height = h;
+    }
+    setTransparentSort(fn) {
+      this.transparentSort = fn;
+    }
+    setClearColor(color) {
+      const c = color instanceof THREE.Color ? color : new THREE.Color(color);
+      // Note: THREE.Color converts sRGB hex strings to linear internally; convert back to sRGB bytes!
+      const s = c.clone().convertLinearToSRGB();
+      this.clearR = Math.round(Math.max(0, Math.min(1, s.r)) * 255);
+      this.clearG = Math.round(Math.max(0, Math.min(1, s.g)) * 255);
+      this.clearB = Math.round(Math.max(0, Math.min(1, s.b)) * 255);
+      this._clearColor = c;
+    }
+    getClearColor(target) {
+      if (this._clearColor) target.copy(this._clearColor);
+      else target.setRGB(0, 0, 0);
+      return target;
+    }
+    render(scene, camera) {
+      const W = 256, H = 240;
+      const fb = this.fb, depth = this.depth, stencil = this.stencil;
+      const cr = this.clearR, cg = this.clearG, cb = this.clearB;
+      for (let i = 0, p = 0; i < W * H; i++, p += 3) {
+        fb[p] = cr; fb[p + 1] = cg; fb[p + 2] = cb;
+      }
+      depth.fill(-1e9);
+      stencil.fill(0);
+
+      const opaque = [];
+      const transparent = [];
+      const camZ = camera.position.z;
+      const children = scene.children;
+      for (let i = 0; i < children.length; i++) {
+        const obj = children[i];
+        const mat = obj.material;
+        if (!mat) continue;
+        const item = {
+          object: obj,
+          groupOrder: 0,
+          renderOrder: obj.renderOrder || 0,
+          z: camZ - obj.position.z, // camera-space depth (smaller = closer)
+          posZ: obj.position.z,
+          drawOrder: obj.userData?.drawOrder ?? i,
+        };
+        if (mat.transparent) transparent.push(item);
+        else opaque.push(item);
+      }
+
+      // Draw opaque meshes (lower z first, then drawOrder; depth test >= ensures higher z wins)
+      opaque.sort((a, b) => (a.posZ - b.posZ) || (a.drawOrder - b.drawOrder));
+      for (let i = 0; i < opaque.length; i++) {
+        this._drawMesh(opaque[i].object, true);
+      }
+
+      // Draw transparent meshes using GameRenderer's exact transparentSort
+      if (this.transparentSort) transparent.sort(this.transparentSort);
+      else transparent.sort((a, b) => (b.z - a.z) || (a.drawOrder - b.drawOrder));
+      for (let i = 0; i < transparent.length; i++) {
+        this._drawMesh(transparent[i].object, false);
+      }
+    }
+    _drawMesh(mesh, isOpaque) {
+      const W = 256, H = 240;
+      const mat = mesh.material;
+      const geom = mesh.geometry;
+      const params = geom.parameters;
+      const baseW = params.width;
+      const baseH = params.height;
+      const scaleX = mesh.scale.x;
+      const scaleY = mesh.scale.y;
+      const flipX = scaleX < 0;
+      const flipY = scaleY < 0;
+      const w = Math.round(baseW * Math.abs(scaleX));
+      const h = Math.round(baseH * Math.abs(scaleY));
+      const dx = Math.round(mesh.position.x - w / 2);
+      const dy = Math.round(H - mesh.position.y - h / 2);
+      const z = mesh.position.z;
+
+      const x0 = Math.max(0, dx);
+      const y0 = Math.max(0, dy);
+      const x1 = Math.min(W, dx + w);
+      const y1 = Math.min(H, dy + h);
+      if (x0 >= x1 || y0 >= y1) return;
+
+      const fb = this.fb, depth = this.depth, stencil = this.stencil;
+      const stencilWrite = mat.stencilWrite === true;
+      const stencilEqual = stencilWrite && mat.stencilFunc === THREE.EqualStencilFunc;
+      const stencilReplace = stencilWrite && mat.stencilZPass === THREE.ReplaceStencilOp;
+      const stencilRef = mat.stencilRef ?? 1;
+      const depthWrite = isOpaque || mat.depthWrite === true;
+
+      const map = mat.map;
+      if (!map) {
+        // Solid color quad (skyBand / splitBackdrops)
+        const s = mat.color.clone().convertLinearToSRGB();
+        const r = Math.round(Math.max(0, Math.min(1, s.r)) * 255);
+        const g = Math.round(Math.max(0, Math.min(1, s.g)) * 255);
+        const b = Math.round(Math.max(0, Math.min(1, s.b)) * 255);
+        for (let py = y0; py < y1; py++) {
+          let idx = py * W + x0;
+          let p = idx * 3;
+          for (let px = x0; px < x1; px++, idx++, p += 3) {
+            if (z < depth[idx]) continue;
+            if (stencilEqual && stencil[idx] !== stencilRef) continue;
+            fb[p] = r; fb[p + 1] = g; fb[p + 2] = b;
+            if (depthWrite) depth[idx] = z;
+            if (stencilReplace) stencil[idx] = stencilRef;
+          }
+        }
+        return;
+      }
+
+      const img = map.image;
+      const imgW = img.width, imgH = img.height, src = img.data;
+      // Cache integer source rect on geometry to avoid recomputing from Float32 UVs
+      let rect = geom._pixelRect;
+      if (!rect) {
+        const uv = geom.attributes.uv.array;
+        const sx = Math.round(uv[0] * imgW);
+        const sy = Math.round((1 - uv[1]) * imgH);
+        rect = geom._pixelRect = [sx, sy];
+      }
+      const sx0 = rect[0], sy0 = rect[1];
+      const alphaCut = mat.alphaTest > 0 ? Math.round(mat.alphaTest * 255) : (mat.transparent ? 1 : 0);
+
+      for (let py = y0; py < y1; py++) {
+        const ly = py - dy;
+        const sy = sy0 + (flipY ? h - 1 - ly : ly);
+        if (sy < 0 || sy >= imgH) continue;
+        const srcRow = sy * imgW;
+        let idx = py * W + x0;
+        let p = idx * 3;
+        for (let px = x0; px < x1; px++, idx++, p += 3) {
+          const lx = px - dx;
+          const sx = sx0 + (flipX ? w - 1 - lx : lx);
+          if (sx < 0 || sx >= imgW) continue;
+          const si = (srcRow + sx) * 4;
+          if (alphaCut > 0 && src[si + 3] < alphaCut) continue;
+          if (z < depth[idx]) continue;
+          if (stencilEqual && stencil[idx] !== stencilRef) continue;
+          fb[p] = src[si];
+          fb[p + 1] = src[si + 1];
+          fb[p + 2] = src[si + 2];
+          if (depthWrite) depth[idx] = z;
+          if (stencilReplace) stencil[idx] = stencilRef;
+        }
+      }
+    }
+    /** Return the center 240x224x3 RGB24 crop (x in [8..247], y in [8..231]). */
+    croppedRgb24() {
+      const fb = this.fb, out = this.cropRgb;
+      let dst = 0;
+      for (let y = 8; y < 232; y++) {
+        const srcStart = (y * 256 + 8) * 3;
+        out.set(fb.subarray(srcStart, srcStart + 240 * 3), dst);
+        dst += 240 * 3;
+      }
+      return out;
+    }
+  }
+  return SoftwareWebGLRenderer;
+}
+
+// ---------------------------------------------------------------------------
+// Action decoding: 81-action space (9 dpad x 3 A-modes x 3 B-modes)
+//   dpad = aid % 9: 0=none, 1=U, 2=UR, 3=R, 4=DR, 5=D, 6=DL, 7=L, 8=UL
+//   aMode = floor(aid / 9) % 3: 0=off, 1=hold, 2=turbo (1010)
+//   bMode = floor(aid / 27) % 3: 0=off, 1=hold, 2=turbo (1010)
+// ---------------------------------------------------------------------------
+const DPAD_BUTTONS = [
+  [],
+  ['up'],
+  ['up', 'right'],
+  ['right'],
+  ['down', 'right'],
+  ['down'],
+  ['down', 'left'],
+  ['left'],
+  ['up', 'left'],
+];
+
+const ACTION_FRAMES_CACHE = new Map();
+function actionButtonsForSubFrame(aid, subFrame) {
+  let entry = ACTION_FRAMES_CACHE.get(aid);
+  if (!entry) {
+    const dpad = DPAD_BUTTONS[aid % 9] || [];
+    const aMode = Math.floor(aid / 9) % 3;
+    const bMode = Math.floor(aid / 27) % 3;
+    entry = [0, 1, 2, 3].map((k) => {
+      const btns = [...dpad];
+      if (aMode === 1 || (aMode === 2 && (k & 1) === 0)) btns.push('a');
+      if (bMode === 1 || (bMode === 2 && (k & 1) === 0)) btns.push('b');
+      return btns;
+    });
+    ACTION_FRAMES_CACHE.set(aid, entry);
+  }
+  return entry[subFrame & 3];
+}
+
+// ---------------------------------------------------------------------------
+// Case fetching with local SHA-256 verified disk cache
+// ---------------------------------------------------------------------------
+async function getJson(urlPath) {
+  const res = await fetch(`${BASE_URL}${urlPath}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function loadCase(game, caseInfo, cacheDir) {
+  if (caseInfo._cachePath && fs.existsSync(caseInfo._cachePath)) {
+    return JSON.parse(fs.readFileSync(caseInfo._cachePath, 'utf8'));
+  }
+  const cachePath = path.join(cacheDir, `${caseInfo.case_id}.${caseInfo.sha256.slice(0, 12)}.json`);
+  if (fs.existsSync(cachePath)) {
+    return JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  }
+  const data = await getJson(`/case/${encodeURIComponent(game)}/${encodeURIComponent(caseInfo.case_id)}`);
+  fs.writeFileSync(cachePath, JSON.stringify(data));
+  return data;
+}
+
+function listCachedCases(cacheDir, tier) {
+  const byId = new Map();
+  for (const name of fs.readdirSync(cacheDir)) {
+    if (!name.endsWith('.json')) continue;
+    const full = path.join(cacheDir, name);
+    const stat = fs.statSync(full);
+    const parts = name.split('.');
+    const id = parts[0];
+    const prev = byId.get(id);
+    if (!prev || stat.mtimeMs > prev.mtimeMs) byId.set(id, {full, mtimeMs: stat.mtimeMs, sha: parts[1] || ''});
+  }
+  const out = [];
+  for (const [id, info] of byId) {
+    const raw = fs.readFileSync(info.full, 'utf8');
+    // Fast header parse without parsing giant trace if needed, or just JSON.parse
+    const d = JSON.parse(raw);
+    if (tier && d.tier !== tier) continue;
+    out.push({case_id: d.case_id || id, tier: d.tier, sha256: info.sha, n_frames: d.total_frames || 0, _cachePath: info.full});
+  }
+  return out;
+}
+
+function evaluateLocal(cases, outDir, cacheDir, requirePixels, maxFrame) {
+  const FIELDS = ['level', 'x', 'y', 'vx', 'vy', 'camera_x', 'power', 'lives', 'coins'];
+  let passed = 0, totalEvents = 0, totalFrames = 0, pxChecked = 0, pxExact = 0;
+  const failures = [];
+  for (const c of cases) {
+    const tracePath = path.join(outDir, `${c.case_id}.jsonl`);
+    if (!fs.existsSync(tracePath)) continue;
+    const cp = c._cachePath || path.join(cacheDir, `${c.case_id}.${c.sha256.slice(0, 12)}.json`);
+    const ref = JSON.parse(fs.readFileSync(cp, 'utf8'));
+    const candLines = fs.readFileSync(tracePath, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const candByF = new Map(candLines.map((r) => [r.f, r]));
+    let ev = 0, first = null, firstPx = null, missing = 0, cPxChecked = 0, cPxExact = 0;
+    for (const r of ref.trace) {
+      if (r.f > maxFrame) break;
+      totalFrames++;
+      const g = candByF.get(r.f);
+      if (!g) { missing++; continue; }
+      let diffField = null;
+      for (const k of FIELDS) {
+        if (r[k] !== g[k]) { diffField = k; break; }
+      }
+      if (diffField) {
+        ev++;
+        if (!first) first = {f: r.f, level: r.level, field: diffField, exp: r[diffField], got: g[diffField], ref: r, gotRow: g};
+      }
+      if (Array.isArray(r.px_sha4) && r.px_sha4.length === 4 && Array.isArray(g.px_sha4) && g.px_sha4.length === 4) {
+        for (let s = 0; s < 4; s++) {
+          pxChecked++; cPxChecked++;
+          if (g.px_sha4[s] === r.px_sha4[s]) { pxExact++; cPxExact++; }
+          else if (!firstPx) firstPx = {f: r.f - 3 + s, sub: s, level: r.level, exp: r.px_sha4[s], got: g.px_sha4[s]};
+        }
+      } else if (g.px_sha && r.px_sha) {
+        pxChecked++; cPxChecked++;
+        if (g.px_sha === r.px_sha) { pxExact++; cPxExact++; }
+        else if (!firstPx) firstPx = {f: r.f, sub: 3, level: r.level, exp: r.px_sha, got: g.px_sha};
+      }
+    }
+    totalEvents += ev;
+    const ok = ev === 0 && missing === 0 && (!requirePixels || (cPxChecked > 0 && cPxExact === cPxChecked));
+    if (ok) passed++;
+    else failures.push({case_id: c.case_id, ev, missing, first, firstPx, cPxChecked, cPxExact});
+  }
+  const pxPct = pxChecked ? ((100 * pxExact) / pxChecked).toFixed(2) + '%' : 'N/A';
+  console.log(`=== LOCAL GATE : ${passed}/${cases.length} passed | Frames: ${totalFrames} | Events: ${totalEvents} | Pixels: ${pxExact}/${pxChecked} (${pxPct}) ===`);
+  failures.sort((a, b) => (a.first?.f ?? Infinity) - (b.first?.f ?? Infinity));
+  for (const x of failures) {
+    if (x.first) {
+      const f = x.first;
+      console.log(`  ${x.case_id.padEnd(36)} ev=${String(x.ev).padStart(6)} f=${String(f.f).padStart(6)} lvl=${f.level} ${f.field}: exp=${f.exp} got=${f.got} (x=${f.ref.x}->${f.gotRow.x} y=${f.ref.y}->${f.gotRow.y} vx=${f.ref.vx}->${f.gotRow.vx} vy=${f.ref.vy}->${f.gotRow.vy})`);
+    } else if (x.firstPx) {
+      console.log(`  ${x.case_id.padEnd(36)} px=${x.cPxExact}/${x.cPxChecked} first_px_mismatch f=${x.firstPx.f} (sub=${x.firstPx.sub}) lvl=${x.firstPx.level} exp=${x.firstPx.exp} got=${x.firstPx.got}`);
+    } else {
+      console.log(`  ${x.case_id.padEnd(36)} missing=${x.missing}`);
+    }
+  }
+}
+
+function renderPixelHash(sim, renderer) {
+  renderer.render(sim);
+  const rgb = renderer.renderer.croppedRgb24();
+  return crypto.createHash('sha256').update(rgb).digest('hex').slice(0, 16);
+}
+
+function recordSnapshot(sim, f, pxSha4) {
+  const rawY = Math.floor(sim.player.y) - 32;
+  const wrappedY = (rawY < 0 && rawY >= -24) ? rawY : (rawY & 255);
+  const areaOff = sim.nativeAreaOffset || 0;
+  const rec = {
+    f,
+    level: sim.level.id,
+    x: Math.floor(sim.player.x) - areaOff,
+    y: (sim.phase === 'intro' && sim.player.y < -100) ? 0 : wrappedY,
+    vx: Math.floor(Math.round(sim.player.vx * 4096) / 256),
+    vy: Math.floor(sim.player.vy),
+    camera_x: (Math.floor(sim.camera) - areaOff) & 0xffff,
+    power: sim.powerChange ? sim.powerChange.to : sim.player.size,
+    lives: sim.lives - 1,
+    coins: sim.coins,
+  };
+  if (pxSha4) {
+    rec.px_sha = pxSha4[3];
+    rec.px_sha4 = pxSha4;
+  }
+  return rec;
+}
+
+function saveRgb24Png(rgb24, outPath) {
+  const png = new PNG({width: 240, height: 224});
+  for (let i = 0, s = 0, d = 0; i < 240 * 224; i++, s += 3, d += 4) {
+    png.data[d] = rgb24[s];
+    png.data[d + 1] = rgb24[s + 1];
+    png.data[d + 2] = rgb24[s + 2];
+    png.data[d + 3] = 255;
+  }
+  fs.writeFileSync(outPath, PNG.sync.write(png));
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const game = opts.game || 'smb';
+  const tier = opts.tier === 'all' ? '' : (opts.tier || (opts.case ? '' : 'smoke'));
+  const targetCase = opts.case || '';
+  const maxFrame = opts['max-frame'] !== undefined ? Number(opts['max-frame']) : Infinity;
+  const outDir = path.resolve(ROOT, opts['out-dir'] || '.tmp_conformance_traces');
+  const cacheDir = path.join(outDir, '.cache');
+  const computePixels = !opts['no-pixels'];
+  const savePngPath = opts['save-png'] || '';
+  const savePngFrame = opts.frame !== undefined ? Number(opts.frame) : -1;
+
+  fs.mkdirSync(cacheDir, {recursive: true});
+
+  const t0 = performance.now();
+  const isWorker = Boolean(opts['worker']);
+  const maxJobs = opts.jobs !== undefined ? Number(opts.jobs) : Math.min(24, os.cpus().length);
+
+  if (!isWorker) {
+    const q = tier ? `&tier=${encodeURIComponent(tier)}` : '';
+    let allCases;
+    try {
+      const listing = await getJson(`/cases?game=${encodeURIComponent(game)}${q}`);
+      allCases = listing.cases.map((c) => {
+        const cp = path.join(cacheDir, `${c.case_id}.${c.sha256.slice(0, 12)}.json`);
+        return fs.existsSync(cp) ? {...c, _cachePath: cp} : c;
+      });
+    } catch {
+      allCases = listCachedCases(cacheDir, tier);
+      console.log(`[run_conformance] Server unreachable; using ${allCases.length} cached case(s) from ${cacheDir}`);
+    }
+    const cases = targetCase
+      ? allCases.filter((c) => c.case_id === targetCase)
+      : allCases;
+
+    if (!cases.length) {
+      throw new Error(`No matching cases for game=${game} tier=${tier || 'all'} case=${targetCase || '*'}`);
+    }
+
+    if (cases.length > 1 && maxJobs > 1 && !savePngPath) {
+      // Pre-populate cache sequentially only for missing cases, then fan out across workers with dynamic work queue
+      const sorted = [...cases].sort((a, b) => (b.n_frames || b.frames || 0) - (a.n_frames || a.frames || 0));
+      let nextIdx = 0;
+      let totalFramesSimulated = 0;
+      let totalSnapshots = 0;
+      const numWorkers = Math.min(maxJobs, sorted.length);
+      const scriptPath = fileURLToPath(import.meta.url);
+      const workerArgs = ['--worker', '--game', game, '--out-dir', outDir];
+      if (!computePixels) workerArgs.push('--no-pixels');
+      if (Number.isFinite(maxFrame)) workerArgs.push('--max-frame', String(maxFrame));
+
+      await new Promise((resolve, reject) => {
+        let alive = numWorkers;
+        let failed = false;
+        for (let w = 0; w < numWorkers; w++) {
+          const child = fork(scriptPath, workerArgs, {stdio: ['ignore', 'inherit', 'inherit', 'ipc']});
+          const sendNext = () => {
+            if (failed || nextIdx >= sorted.length) {
+              child.send({type: 'done'});
+            } else {
+              child.send({type: 'case', info: sorted[nextIdx++]});
+            }
+          };
+          child.on('message', (msg) => {
+            if (msg.type === 'ready') sendNext();
+            else if (msg.type === 'result') {
+              totalFramesSimulated += msg.frames;
+              totalSnapshots += msg.snapshots;
+              sendNext();
+            } else if (msg.type === 'error') {
+              failed = true;
+              reject(new Error(msg.error));
+            }
+          });
+          child.on('exit', (code) => {
+            if (code !== 0 && !failed) {
+              failed = true;
+              reject(new Error(`Worker exited with code ${code}`));
+              return;
+            }
+            if (--alive === 0 && !failed) resolve();
+          });
+        }
+      });
+
+      const elapsedMs = Math.round(performance.now() - t0);
+      console.log(`[run_conformance] ${cases.length} case(s), ${totalFramesSimulated} frames, ${totalSnapshots} snapshots (${computePixels ? 'with pixels' : 'logic only'}, ${numWorkers} workers) in ${elapsedMs}ms`);
+      if (opts['check'] || opts['check-pixels']) evaluateLocal(cases, outDir, cacheDir, Boolean(opts['check-pixels']), maxFrame);
+      return;
+    }
+
+    const THREE = await import('three');
+    const SoftwareWebGLRenderer = installHeadlessShims(THREE);
+    const {Simulation} = await import('../games/smb/src/simulation.ts');
+    const {observedLevels} = await import('../games/smb/src/levels.ts');
+    const {GameRenderer} = await import('../games/smb/src/renderer.ts');
+    const levels = observedLevels();
+    let renderer = null;
+    if (computePixels || savePngPath) {
+      renderer = new GameRenderer({}, new SoftwareWebGLRenderer());
+      await renderer.load();
+    }
+    let totalFramesSimulated = 0;
+    let totalSnapshots = 0;
+    for (const c of cases) {
+      const r = await runOneCase({game, c, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels, savePngPath, savePngFrame});
+      totalFramesSimulated += r.frames;
+      totalSnapshots += r.snapshots;
+    }
+    const elapsedMs = Math.round(performance.now() - t0);
+    console.log(`[run_conformance] ${cases.length} case(s), ${totalFramesSimulated} frames, ${totalSnapshots} snapshots (${computePixels ? 'with pixels' : 'logic only'}) in ${elapsedMs}ms`);
+    if (opts['check'] || opts['check-pixels']) evaluateLocal(cases, outDir, cacheDir, Boolean(opts['check-pixels']), maxFrame);
+    return;
+  }
+
+  // Worker mode
+  const THREE = await import('three');
+  const SoftwareWebGLRenderer = installHeadlessShims(THREE);
+  const {Simulation} = await import('../games/smb/src/simulation.ts');
+  const {observedLevels} = await import('../games/smb/src/levels.ts');
+  const {GameRenderer} = await import('../games/smb/src/renderer.ts');
+  const levels = observedLevels();
+  let renderer = null;
+  if (computePixels) {
+    renderer = new GameRenderer({}, new SoftwareWebGLRenderer());
+    await renderer.load();
+  }
+  process.on('message', async (msg) => {
+    if (msg.type === 'done') {
+      process.exit(0);
+    } else if (msg.type === 'case') {
+      try {
+        const r = await runOneCase({game, c: msg.info, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels, savePngPath: '', savePngFrame: -1});
+        process.send({type: 'result', frames: r.frames, snapshots: r.snapshots});
+      } catch (err) {
+        process.send({type: 'error', error: err.stack || String(err)});
+        process.exit(1);
+      }
+    }
+  });
+  process.send({type: 'ready'});
+}
+
+async function runOneCase({game, c, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels, savePngPath, savePngFrame}) {
+  const data = await loadCase(game, c, cacheDir);
+  const wantedFrames = new Set(data.trace.map((t) => t.f));
+  const firstWanted = data.trace.length ? data.trace[0].f : 0;
+  const lastWanted = Math.min(maxFrame, data.trace.length ? data.trace[data.trace.length - 1].f : 0);
+  // Determine which exact 60-FPS frames need rendering for px_sha4: [h(f-3), h(f-2), h(f-1), h(f)]
+  const renderFrames = new Set();
+  if (computePixels && renderer) {
+    for (const t of data.trace) {
+      if (t.f > lastWanted) break;
+      renderFrames.add(t.f);
+      if (t.f > firstWanted) {
+        if (t.f - 1 >= 0) renderFrames.add(t.f - 1);
+        if (t.f - 2 >= 0) renderFrames.add(t.f - 2);
+        if (t.f - 3 >= 0) renderFrames.add(t.f - 3);
+      }
+    }
+  }
+
+  function resetConformingSim(s) {
+    s.reset(true);
+    // Conformance oracle replays inputs with 0-frame input queue latency, odd FrameCounter ($09), GameTimerCtrlTimer=20 (timerFrames=4), and IntervalTimerControl=18 on f=0.
+    s.inputs = [];
+    s.broClock += 1;
+    s.random.frame = (s.random.frame + 1) & 255;
+    s.timerFrames = 4;
+    s.intervalControl = 18;
+    s.alignLifeClock(18);
+    s.random.bytes = [0x7c, 0x68, 0x90, 0x41, 0x61, 0xe3, 0x20];
+    s.random.prev = [0xf8, 0xd1, 0x20, 0x82, 0xc3, 0xc6, 0x41];
+  }
+  const sim = new Simulation(levels);
+  resetConformingSim(sim);
+
+  const outLines = [];
+  const hashByFrame = new Map();
+  let frames = 0;
+  let snapshots = 0;
+  if (renderFrames.has(0)) {
+    hashByFrame.set(0, renderPixelHash(sim, renderer));
+  }
+  if (wantedFrames.has(0)) {
+    const h0 = hashByFrame.get(0);
+    const pxSha4 = h0 ? [h0, h0, h0, h0] : null;
+    outLines.push(JSON.stringify(recordSnapshot(sim, 0, pxSha4)));
+    snapshots++;
+  }
+  if (savePngPath && savePngFrame === 0) {
+    renderer.render(sim);
+    saveRgb24Png(renderer.renderer.croppedRgb24(), savePngPath);
+  }
+
+  let f = 0;
+  outer: for (const [aid, _mask, count] of data.inputs_rle) {
+    for (let k = 0; k < count; k++) {
+      if (f >= lastWanted) break outer;
+      const btns = actionButtonsForSubFrame(aid, k & 3);
+      sim.step(btns, 1);
+      f++;
+      frames++;
+      if (sim.phase === 'gameover' && (f & 3) === 0) {
+        resetConformingSim(sim);
+      }
+      if (renderFrames.has(f)) {
+        hashByFrame.set(f, renderPixelHash(sim, renderer));
+      }
+      if (wantedFrames.has(f)) {
+        let pxSha4 = null;
+        if (computePixels && renderer) {
+          const hf = hashByFrame.get(f);
+          if (f === firstWanted) {
+            pxSha4 = [hf, hf, hf, hf];
+          } else {
+            pxSha4 = [
+              hashByFrame.get(f - 3) ?? hf,
+              hashByFrame.get(f - 2) ?? hf,
+              hashByFrame.get(f - 1) ?? hf,
+              hf,
+            ];
+          }
+          hashByFrame.delete(f - 3);
+          hashByFrame.delete(f - 2);
+          hashByFrame.delete(f - 1);
+          hashByFrame.delete(f);
+        }
+        outLines.push(JSON.stringify(recordSnapshot(sim, f, pxSha4)));
+        snapshots++;
+      }
+      if (savePngPath && f === savePngFrame) {
+        renderer.render(sim);
+        saveRgb24Png(renderer.renderer.croppedRgb24(), savePngPath);
+      }
+    }
+  }
+
+  const outPath = path.join(outDir, `${c.case_id}.jsonl`);
+  fs.writeFileSync(outPath, outLines.join('\n') + '\n');
+  return {frames, snapshots};
+}
+
+main().catch((err) => {
+  console.error('[run_conformance] ERROR:', err);
+  process.exit(1);
+});

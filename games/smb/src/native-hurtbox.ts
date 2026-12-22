@@ -13,7 +13,7 @@ export function nativeHurtReachX(kind:string){return ['koopa','redKoopa','beetle
 
 /** Is this enemy at touching height? Kinds without native deaths (Bowser, Lakitu) answer `unmeasured`. */
 export function nativeHurtHeight(kind:string,dy:number,big:boolean,unmeasured:boolean){
- const below=kind==='piranha'&&big?20:BELOW[kind]; // big Piranha contacts keep their previous unmeasured bottom
+ const below=BELOW[kind];
  if(below===undefined)return unmeasured;
  return dy<=below&&(big||dy>=aboveSmall(kind));
 }

@@ -18,7 +18,7 @@ export const nativeLargePlatformWidth=(id:number|undefined,castle:boolean,hard:b
 
 export function nativePlatformLanding(feet:number,vy:number,x:number,prior:PlatformPosition,width:number,small:boolean,wide=false):number|undefined{
  if(vy<0)return undefined;
- const y=feet-32;if(y<0||y>=0xd0)return undefined;
+ const y=feet-32;if(feet<=0||y>=0xd0)return undefined;
  if(!platformSupportsX(x,prior.x,width,wide))return undefined;
  for(const offset of small?[0,128]:[0]){
   const top=small?(Math.floor(prior.y)+offset)&255:Math.floor(prior.y);
@@ -33,8 +33,8 @@ export function nativePlatformLanding(feet:number,vy:number,x:number,prior:Platf
  * platform bottom (top + 13, BoundBoxCtrlData rows 5/6) minus player box top (y + 8 big, y + 20 small or crouching) 0..3 sets the speed to 1
  * (the move force stays). In feet terms: feet - top 34..37 big, 22..25 small (mod 256). */
 export function nativePlatformHeadBump(feet:number,big:boolean,x:number,prior:PlatformPosition,width:number,wide=big,bottom=13):boolean{
- if(!platformSupportsX(x,prior.x,width,wide))return false;
- const d=(Math.floor(prior.y)+bottom-(feet-32+(big?8:20)))&255; // 8-bit box bytes: above the screen top (Player_Y_HighPos 0) Mario still bumps (981b9c61 2-4 row 19613: Mario y 229, lift 244 + 6 - (229 + 20) = 1, speed -> 1)
+ if(feet<0||!platformSupportsX(x,prior.x,width,wide))return false;
+ const d=(Math.floor(prior.y)+bottom-(feet-32+(big?8:20)))&255; // 8-bit box bytes: above the screen top (Player_Y_HighPos 0, feet >= 0) Mario still bumps (981b9c61 2-4 row 19613: Mario y 229, lift 244 + 6 - (229 + 20) = 1, speed -> 1)
  return d<4;
 }
 

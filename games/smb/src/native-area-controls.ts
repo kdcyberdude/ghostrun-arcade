@@ -6,6 +6,7 @@ export class NativeAreaControls {
  bowserPalette=false;
  readonly castleGraphics:{column:number;row:number;id:number;erase:number}[]=[];
  private commands:{column:number;command:number}[]=[];
+ get hasLock(){return this.commands.length>0;}
  constructor(level:string,area:string,screenLeft=0){
   const binding=(data.bindings as Record<string,{stream:string;origin:number}>)[`${level}/${area}`];
   if(binding){this.origin=binding.origin;const objects=(data.streams as Record<string,{objects:{column:number;command:number}[]}>)[binding.stream].objects;this.commands=objects.filter(o=>o.command>=5&&o.command<=7).map(o=>({...o,column:o.column-binding.origin}));

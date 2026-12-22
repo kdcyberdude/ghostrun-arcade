@@ -7,7 +7,7 @@
  * - slot j is compared with every lower slot i; a touching pair reacts once (the lower slot keeps a bit for the higher one in Enemy_CollisionBits $0491,
  *   set on contact and cleared on the first odd frame without it), and both turn: the higher slot before its own move this frame, the lower one after it
  *   (2-1 v2 rows 250-251: the Koopa in slot 2 touches the shell in slot 1 on even row 250, turns on odd row 251 and steps +0.5 that row). */
-export type CollisionBody={slot:number,x:number,y:number,tall:boolean,turns:boolean,reacts:boolean};
+export type CollisionBody={slot:number,x:number,y:number,tall:boolean,turns:boolean,reacts:boolean,erasedThisFrame?:boolean};
 export const ENEMY_BOX={tall:{left:2,top:9,right:14,bottom:21},small:{left:3,top:14,right:13,bottom:20}};
 
 function box(b:CollisionBody,camera:number){
@@ -30,7 +30,7 @@ export function nativeEnemiesCollision(bodies:CollisionBody[],camera:number,fram
  for(let j=0;j<5;j++){
   const second=bySlot.get(j),bj=second&&box(second,camera);if(!second||!bj)continue;
   for(let i=j-1;i>=0;i--){
-   const first=bySlot.get(i),bi=first&&box(first,camera);if(!first||!bi)continue;
+   const first=bySlot.get(i),bi=first&&!first.erasedThisFrame&&box(first,camera);if(!first||!bi)continue;
    const mask=0x80>>j;
    if(!(bi.l<=bj.r&&bj.l<=bi.r&&bi.t<=bj.b&&bj.t<=bi.b)){bits[i]&=~mask;continue;}
    if(bits[i]&mask)continue;

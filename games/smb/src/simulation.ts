@@ -33,6 +33,7 @@ import {nativeEntranceSetup,nativeEntranceAction} from './native-entrance.js';
 import {NativePalette} from './native-palette.js';
 import {emptyNativeEndLevelMusic,tickNativeEndLevelMusic} from './native-event-music.js';
 import {nativeSoundEngine,nativeNmiTiming} from './native-nmi-timing.js';
+import {countItemsForCycleBudget,estimateGameCoreCycles,GAME_CORE_CYCLE_BUDGET} from './native-cpu-budget.js';
 import {nativeIntervalStep,nativeStarMusic,nativeStarPalette,NATIVE_STAR_PICKUP} from './native-interval.js';
 import {nativeSpring,advanceNativeSpring,type NativeSpring} from './native-spring.js';
 import {nativeFrenzyControllers,retainNativeFrenzyController,nativeWarpZoneRelease,seedNativePageControllers,type NativeFrenzyController} from './native-frenzy-controllers.js';
@@ -256,7 +257,7 @@ export class Simulation {
  /** Floatey-number points: native FloateyNumbersRoutine adds them when FloateyNum_Timer, set to $30, reaches $2B, five frames after the award (4-3 v2: stomps at 187/203 pay at 192/208; coins and bricks pay at once). */
  private pendingScore:{value:number|'1up',left:number,slot?:number}[]=[];private floateyPaid:{slot:number,value:number,busy:boolean,buffer:boolean}[]=[];
  private stompedThisStep=false;
- private activatedHidden1ups=new Set<string>();
+ private activatedHidden1ups=new Set<string>();private hidden1UpFlag=true;private coinTallyFor1Ups=0;
  private brickCoinTimer=0;private brickCoinStarted=false;private brickCoinTickedAt=-1; // BrickCoinTimer $079D, BrickCoinTimerFlag $06BC
  swimPoseFrame=0;
  lives=3; score=0; coins=0; time=400; paused=false; muted=false; twoPlayer=false; currentPlayer=0;
@@ -282,11 +283,11 @@ export class Simulation {
  private playerXScroll=0;private pipeTimer=0;
  private pipeRise=0;private enemyContactOff=false;broClock=0;random=new NativeRandom();secondaryHardMode=false;primaryHardMode=false;recordedRoute=false; /* set by the route comparison: its fish and cannons replay the recorded attempts, whose hidden slot state a re-seeded replay cannot reproduce */private swimTimer=0;private swimBag=0;private marioMotion=1;private cannonTable:{cannon:CannonSpec;timer:number}[]=[];private cannonsLoaded=0;private cannonOffset=0;private nativeAreaOffset=0;private slotFrameTimers=[0,0,0,0,0];private frameTimersAt=-1;
 
- private platformMotion=new PlatformMotion({levelId:'',areaId:''});private platformFrame=0;
+ private platformMotion=new PlatformMotion({levelId:'',areaId:''});private platformFrame=0;private platformPlayerPose?:{x:number;feet:number};
  private flameFrenzy=false;private flameTimer=0;private flameTimerCounter=0;private mouthFlame?:Enemy;
  private firebarMotors=new Map<FirebarSpec,{state:FirebarMotor;geometry:FirebarGeometry}>();private firebarDeathFrame=0;private deathMove?:NativeMoveState;private firebarMarioScreenX=0;private firebarSlots?:FirebarSlots;
  private bridge:string[]=[];private springTimers=new Map<SpringSpec,NativeSpring>();private erasedVineSlots=new Set<number>();private mazeStates:MazeState[]=[];private mazeSource!:Area;
- vines:Vine[]=[];private climbingVine?:Vine;private vineProgress=new Map<string,number>();private vineDetached=false;private entryVineActive=false;private autoVineActive=false;private entryVineStage:'grow'|'climb'|'right'|'fall'='climb';
+ vines:Vine[]=[];private climbingVine?:Vine;private vineProgress=new Map<string,number>();private vineDetached=false;private entryVineActive=false;private autoVineActive=false;private entryVineStage:'grow'|'climb'|'right'|'fall'='climb';private entryVineWait=0;
  warpZoneActive=false;
  /** The Piranha Plants the warp zone object erased this frame, after the engine drew them (3802a107 1-2 RAM 5650: slots cleared, six entries still drawn). */
  warpErased?:{frame:number;enemies:Enemy[]};
@@ -305,7 +306,7 @@ export class Simulation {
  /** The first controlled swim frame of a room load or respawn counts a held A as a fresh press (native rows: the stroke lands on the first control row whatever was held before). */
  private swimFreshA=false;
  private enemyBumpCells=new Map<string,number>();
- bump=new Map<string,number>(); readonly usedBlockRehits=new Set<string>(); private destination?:{area:string;sourceX?:number;level?:string;spawn:[number,number];camera?:number;direction:string;frames:number;smallPlayerRoomPreviewFrames?:number;smallPlayerRoomEntry?:{transitionFrames:number;spawnFeetY:number;initialVy:number;gravity:number};ordinaryEnemyFrontier?:number;returnCloudOffsetX?:number;riseFrames?:number}; private inputs:Set<Button>[]=[new Set(),new Set()]; private pauseCooldown=0;private airRunning=false;private mediumJump=false;private runJump=false;private headBumped=false;private brokenBrick?:{key:string;rows:number};private bouncing=false; private braking=PHYSICS.brake;private skidAccel=0; private jumpHeld=0;private jumpArc=false;private landJump:'inactive'|'held'|'released'='inactive'; private lastFire=-12;
+ bump=new Map<string,number>(); readonly usedBlockRehits=new Set<string>(); private destination?:{area:string;sourceX?:number;level?:string;spawn:[number,number];camera?:number;direction:string;frames:number;smallPlayerRoomPreviewFrames?:number;smallPlayerRoomEntry?:{transitionFrames:number;spawnFeetY:number;initialVy:number;gravity:number};ordinaryEnemyFrontier?:number;returnCloudOffsetX?:number;riseFrames?:number}; private inputs:Set<Button>[]=[new Set(),new Set()]; private pauseCooldown=0;private airRunning=false;private mediumJump=false;private runJump=false;private headBumped=false;private brokenBrick?:{key:string;rows:number};private bouncing=false; private braking=PHYSICS.brake;private skidAccel=0; private jumpHeld=0;private jumpArc=false;private jumpOriginY=0;private landJump:'inactive'|'held'|'released'='inactive'; private lastFire=-12;private fireballCounter=0;
  constructor(levels:Level[]){if(!levels.length)throw new Error('No observed level data');this.levels=levels;this.reset();}
  get level(){return this.levels[this.levelIndex];}
  get height(){return this.player.size>0&&!this.player.duck?28:12;}
@@ -355,24 +356,29 @@ export class Simulation {
  get entryTimerHidden(){return Boolean(this.area.entryFall&&this.entryTimerDelay!==0);}
  // The castle-walk scroll fraction ($0768) is only written by that scroll: the next castle starts from what the last one left (2-4 738f9c75 row 22157: 128 from 1-4).
  private victoryScrollFraction=0;
+ /** Hardware NES CPU lag-frame state: when GameCoreRoutine exceeds the NTSC cycle budget,
+  * the next VBlank NMI is missed (1 frame frozen state, scrolled HUD). */
+ private lagFramesPending=0;
+ lagFrameGlitch=false;
  reset(playing=false){
+  this.lagFramesPending=0;this.lagFrameGlitch=false;
   this.victoryScrollFraction=0;this.continueWorld=0;this.titleDemo=undefined;this.titleReturn=undefined;this.loseLife=false;
   this.nativeStartup=undefined;this.coldStartup=undefined;this.nativeStartupPicture.reset();this.random=new NativeRandom();this.intervalControl=20;
   this.frame=0;this.timerBank=new NativeTimerBank();this.timerBank.set(0x09,0x18,-1);this.nativeTopScore=0;this.nativeJoypadMask=0;this.padBits=0;this.sprite0KeptFrame=-1;this.playerColorsFrame=-1;this.warpTextRow={frame:-1,offset:0};this.lifeRow=0;this.lifeFrozen=0;this.lifeIntro=undefined;this.timeUpDeath=false;this.lateDeath=false;this.offscreenDeathRows=0;this.firebarDeathFrame=0;this.deathMove=undefined;this.playerAnimNmiTimer=0;this.playerAnimNmiCtrl=0;this.lastJumpFallForce=0.5625;this.scrollCrossCamera=0;this.slotCamera=0;this.marioMotion=1;this.firebarMarioScreenX=0;this.flagAwardFrame=-1;this.flagScrollLocked=true;this.placedBankFrame=-1;this.nativeBankItemFrame=-1;this.slotScroll=false;this.jumpArc=false;this.springPrevA=false;this.swimDirection=0;this.swimMovingDir=0;this.bounceGravity=0.5625;this.springPinX=0;this.springPinY=0;this.springLaunchSpeed=0;this.waterCollisionPose=undefined;this.water=new NativeWater();this.paletteClock.buffer1.data.fill(0);this.offscreenPitDeath=false;this.offscreenLavaDeath=false;this.colorRotationPending=false;this.graphicsBuffer1=false;this.wallSpeed=undefined;this.wallSide=undefined;this.wallBackOut=false;this.sidePipeContact=undefined;this.swimPull=0;this.headBumped=false;this.deathLoad=undefined;this.levelLoad=undefined;this.warpHudLevel=undefined;this.nativeGameOver=undefined;this.gameOverDispatch=false;this.levelIndex=0;this.lives=3;this.score=0;this.pendingScore=[];this.coins=0;this.currentPlayer=0;this.checkpoint=false;this.introFromGameover=false;
   this.activatedCheckpointArea=undefined;
   this.nativeEndLevelMusic=emptyNativeEndLevelMusic();this.soundQueues.fill(0);this.soundRam.fill(0);this.flagpoleSoundQueue=0;
   this.slots=[0,1].map(()=>({level:0,lives:3,score:0,coins:0,size:0,checkpoint:false}));this.previous.clear();this.inputs=[new Set(),new Set()];this.events=[];this.paused=false;this.pauseCooldown=0;
-  this.destination=undefined;this.pipeLoad=undefined;this.lastFire=-12;this.airRunning=false;this.runJump=false;this.mediumJump=false;this.bouncing=false;this.braking=PHYSICS.brake;this.skidAccel=0;this.motor.reset();this.jumpHeld=0;this.landJump='inactive';
-  this.vineProgress.clear();this.climbingVine=undefined;this.activatedHidden1ups.clear();this.graphicsScratch.clear();
+  this.destination=undefined;this.pipeLoad=undefined;this.lastFire=-12;this.fireballCounter=0;this.airRunning=false;this.runJump=false;this.mediumJump=false;this.bouncing=false;this.braking=PHYSICS.brake;this.skidAccel=0;this.motor.reset();this.jumpHeld=0;this.landJump='inactive';
+  this.vineProgress.clear();this.climbingVine=undefined;this.activatedHidden1ups.clear();this.hidden1UpFlag=true;this.coinTallyFor1Ups=0;this.graphicsScratch.clear();
   this.collectedPicture=undefined;this.loopVertical.clear();this.warpErased=undefined;this.headTileHit=false;this.cannonPassDue=false;this.cannonStartX.clear(); // nothing from a previous session: its collected mushroom's frame number can come round again (audit page: 981b9c61 2-1 picture 10272 drew a 2-2 mushroom of an earlier recording)
   if(this.player)this.player.size=0;this.loadArea(this.level.main);this.timerFrames=this.level.id==='1-1'?TRANSITIONS.freshReferenceResetTimerFrames:0;if(this.level.id==='1-1'){this.areaFrame=FLAG_COMPLETION.freshAreaFrame;this.broClock=HAMMER_NATIVE.freshClock;}this.fetchGameTimer=!playing;if(!playing){this.time=0;this.timerFrames=24;this.events=['command_silence'];}this.phase=playing?'play':'title';this.phaseFrame=0;this.titleFrame=0;this.hud.seed(hudDigits(this.score,this.coins));
   if(!playing&&this.level.id==='1-1'){this.inputs=[];this.coldStartup=new NativeColdStartup();this.nativeStartup=nativeTitleControlsFromRam(this.coldStartup.ram);this.nativeStartup.initializing=true;this.syncStartupClocks(this.nativeStartup,true);this.nativeStartupPicture.step(this.nativeStartup);}
  }
  // Standalone snapshots have completed preload; InitializeArea defers its terrain callbacks to Screen8.
  loadArea(id:string,spawn?:[number,number],camera?:number,preserveTimer=false,lifeEntry=false,deferTerrain=lifeEntry){
-  this.piranhaTouchFeetY=undefined;this.fallGravity=FALL_GRAVITY_AFTER_LOAD;this.landingFraction=0;this.walkingOff=false;
+  this.piranhaTouchFeetY=undefined;this.fallGravity=FALL_GRAVITY_AFTER_LOAD;this.landingFraction=0;this.walkingOff=false;this.jumpArc=false;this.bouncing=false;this.runJump=false;this.mediumJump=false;this.landJump='inactive';
   this.fallingThroughCastleLava=false;this.pitMusic=false;
-  this.spinyTimer=0;this.spinyBuffer=false;this.lakituReappearCount=0;this.nativeStompTimer=0;this.specialSlot5=new NativeSpecialSlot();this.nativeFrenzyTurn=undefined;this.slotBroJump=[0,0,0,0,0];this.miscHammerBytes=Array.from({length:9},()=>({force:0,fraction:0,collision:false}));this.miscOffscreen=0;this.hammerPlayerBox=undefined;this.miscPositions=Array.from({length:9},()=>({x:0,y:0}));this.blockControl=0;this.nativeBlockBounce=0;this.nativeBlocks=Array.from({length:4},(_,slot)=>({slot,x:0,y:0,state:0,speed:0,force:0,fraction:0,origX:0})); // InitializeArea clears the timers ($0780-$07A1) and the frenzy buffer (8-2 row 684 after a death: $078F 0, $06CB 0)
+  this.spinyTimer=0;this.spinyBuffer=false;this.fireballCounter=0;this.fbSlotFrac=[0,0];this.fbSlotForce=[0,0];this.lakituReappearCount=0;this.nativeStompTimer=0;this.specialSlot5=new NativeSpecialSlot();this.nativeFrenzyTurn=undefined;this.slotBroJump=[0,0,0,0,0];this.miscHammerBytes=Array.from({length:9},()=>({force:0,fraction:0,collision:false}));this.miscOffscreen=0;this.hammerPlayerBox=undefined;this.miscPositions=Array.from({length:9},()=>({x:0,y:0}));this.blockControl=0;this.nativeBlockBounce=0;this.nativeBlocks=Array.from({length:4},(_,slot)=>({slot,x:0,y:0,state:0,speed:0,force:0,fraction:0,origX:0})); // InitializeArea clears the timers ($0780-$07A1) and the frenzy buffer (8-2 row 684 after a death: $078F 0, $06CB 0)
   const [world,course]=this.level.id.split('-').map(Number);this.secondaryHardMode=world>5||world===5&&course>=3;
   const source=this.level.areas.find(a=>a.id===id);if(!source)throw new Error(`Unmapped area ${this.level.id}/${id}`);
   this.nativeAreaOffset=/^[1-8]-[1-4]$/.test(this.level.id)?nativeAreaBindings(this.level).bindings.find(b=>b.area===id)?.offset??0:0;
@@ -389,8 +395,10 @@ export class Simulation {
   if(this.firebarSlots){this.firebarSlots.canInitialize=()=>!this.parserClock.blocked;this.firebarSlots.busy=slot=>{if(slot===5&&this.specialSlot5.flag)return true;const enemies=new Set(this.enemies.flatMap(e=>e.active&&e.enemySlot!==undefined&&!e.slotFreed?[e.enemySlot]:[]));return enemies.has(slot)||this.objectSlots(enemies).has(slot);}; /* lifts hold slots too (2-4 row 536: lifts 43/44 in slots 2, 3, bar in 4) */this.firebarSlots.slotByte=slot=>this.slotYSpeed[slot];this.firebarSlots.release=(slot,byte,low)=>{this.slotYSpeed[slot]=byte;if(this.placedCastle&&low!==undefined)this.castleSlotXSpeed[slot]=low;};}
   this.firebarMotors.clear();
   for(const bar of area.firebars??[])if(bar.motor&&bar.length===6)this.firebarMotors.set(bar,{state:createFirebarMotor(bar.motor),geometry:{x:bar.x,y:bar.y,length:6}});
-  // Activation consumes a hidden1up across ordinary deaths; its used block reloads blank.
-  for(const[key,id]of this.tiles)if(id===96&&this.activatedHidden1ups.has(`${this.currentPlayer}/${this.level.id}/${area.id}/${key}`))this.tiles.delete(key);
+  // Native Hidden1UpFlag ($075D): hidden 1-up blocks ($60 = 96) only spawn while Hidden1UpFlag is set
+  // (starts true on 1-1, cleared on activation or on finishing X-3 without collecting all X-3 coins).
+  if(course===3&&!preserveTimer)this.coinTallyFor1Ups=0;
+  for(const[key,id]of this.tiles)if(id===96&&(!this.hidden1UpFlag||this.activatedHidden1ups.has(`${this.currentPlayer}/${this.level.id}/${area.id}/${key}`)))this.tiles.delete(key);
   this.warpZoneActive=false;
   this.vines=(area.vines??[]).map(v=>{const height=this.vineProgress.get(this.vineKey(v.id))??v.initialHeight??0;return {...v,height,growing:height>0&&height<v.baseY-v.topY};});this.climbingVine=undefined;this.vineDetached=false;
   for(const block of area.blockContents??[])if(block.kind==='vine'&&this.vineProgress.has(this.vineKey(block.vineId)))this.tiles.set(`${block.col},${block.row}`,196);
@@ -501,11 +509,22 @@ export class Simulation {
   if(!Number.isInteger(frames)||frames<0||frames>18000)throw new Error('frames must be an integer in 0..18000');
   const held=[new Set(buttons),new Set(buttons2)];
   for(let i=0;i<frames;i++){
+   if(this.lagFramesPending>0){this.lagFramesPending--;this.lagFrameGlitch=true;continue;}
+   this.lagFrameGlitch=false;
    const player=this.phase==='title'||!this.twoPlayer?0:this.currentPlayer;
    this.inputs.push(new Set(held[player]));const effective=this.inputs.shift()!;
    for(const key of ['start','select'] as Button[]){if(held[0].has(key)||(this.phase==='title'&&held[1].has(key)))effective.add(key);else effective.delete(key);}
    this.nmiBookkeeping(held[0]);
+   const cpuTrack=this.phase==='play'&&!this.paused&&!this.recordedRoute;
+   const prevCoreEnemies=cpuTrack?this.enemies.filter(e=>e.active&&e.enemySlot!==undefined&&e.enemySlot>=0&&!e.slotFreed):[];
+   const prevItems=cpuTrack?countItemsForCycleBudget(this.items):undefined;
+   const prevParserTask=cpuTrack?this.parserClock.task:0;
    {this.paletteClock.buffer1.beginFrame();this.colorRotationPending=false;const starBefore=this.player.star,bowserPaletteBefore=this.bowserPalette,warpBefore=this.warpZoneActive,paletteBefore=this.starPalette,areaBefore=this.area,cameraBefore=this.camera,phaseBefore=this.phase,engineBefore=!['title','intro','gameover','ending','castle'].includes(this.phase),fresh=this.freshA,grace=this.phase==='play'&&this.controlGrace>0;if(grace){effective.delete('a');this.controlGrace--;}this.paletteRemove=false;this.graphicsBuffer1=false;this.blockUpdateBusy=false;this.loopScrollAdjustment=0;this.titleMenu(effective);this.update(effective);this.afterTitleDemo();this.flushColorRotation();if(this.nativeScreen?.task===1&&this.nativeScreen.screen>=1)this.hud.header(this.score,this.coins);this.snapshotPlayerPriority();this.nativeBackdrop=nativeScreenBackdrop(this.nativeBackdrop,this.nativeScreen?nativeScreenPicture(this.nativeScreen,this.area.theme==='water'):undefined,graphics.palette_observations[this.area.palette].palette[0]);if(!this.paused&&(areaBefore===this.area||this.loopScrollAdjustment!==0)){if(engineBefore||phaseBefore==='castle'&&this.phase==='castle'&&this.castleStage!=='message'){const buffer2=this.paletteClock.step(Math.max(0,Math.floor(this.camera)-Math.floor(cameraBefore)+this.loopScrollAdjustment),this.colorRotations,this.paletteRemove,this.graphicsBuffer1||(this.random.frame&7)===0,this.bowserPalette&&!bowserPaletteBefore||this.warpZoneActive&&!warpBefore); /* the warp-zone text is written over buffer1 on its row, dropping that row's rotation (1512e53a 1-2 RAM 4049: $06D4 0 -> 1, $0300 $2C with the WELCOME text; the coin keeps its old color until the 4057 rotation) */this.hud.step(buffer2,this.bowserPalette&&!bowserPaletteBefore);if(!buffer2){for(const [key,id]of this.blockBackgroundQueue)this.blockBackground.set(key,id);this.blockBackgroundQueue.clear();for(const p of this.area.platforms??[])if(platformMotionModel(p,this.platformMotion.context)==='native-balance')this.ropeShown.set(p,this.platformPosition(p).y);}}else{this.paletteClock.draw=this.colorRotations;this.hud.step(false);this.ropeShown.clear();}if(this.victoryPending>=0)this.vramBuffer1.rom(12+this.victoryPending);else if(this.bowserPalette&&!bowserPaletteBefore)this.vramBuffer1.rom(8); /* PrintVictoryMessages' message buffer (17a2baf0 1-4 RAM 10834: $0773 12) and the BowserPaletteData buffer (8f90807f RAM 10195: 8) */this.starDrawPalette=starBefore||this.player.star?paletteBefore:undefined;this.starPalette=nativeStarPalette(this.player.star,this.random.frame);}if(this.paused)this.hud.step(false);if(fresh&&!grace)this.freshA=false;}this.previous=effective;
+   if(cpuTrack&&this.phase==='play'&&!this.paused){
+    let activeBlocks=0;for(let bi=0;bi<this.nativeBlocks.length;bi++)if(this.nativeBlocks[bi]?.state)activeBlocks++;
+    const cyc=estimateGameCoreCycles({camera:this.camera,frameCounter:this.random.frame,enemiesInCore:prevCoreEnemies,prevItems:prevItems!,items:this.items,headBumped:this.headBumped,activeBlocks,popups:this.popups.length,prevParserTask,parserTask:this.parserClock.task});
+    if(cyc>GAME_CORE_CYCLE_BUDGET)this.lagFramesPending=1;
+   }
   }
  }
  /** Startup clocks are generated by the cold CPU / source title controller, never recording samples. */
@@ -684,7 +703,7 @@ export class Simulation {
   if(this.phase==='flag'){this.gameTimerStep(false);this.tickIntervalTimers();this.parserVramBusy=false;const wasGrounded=this.player.grounded,oldFeet=this.player.y,previousCamera=this.camera,previousArea=this.area;this.updateFlag();if(this.phase==='flag'&&this.area===previousArea){this.updateFlagPlatforms(oldFeet,previousCamera);this.eraseOffscreenEnemies();this.lakituScroll=0;this.enemyContactOff=true;this.updateEnemies(oldFeet);this.enemyContactOff=false; /* the flag has already scrolled; the enemies still move at the flag (6-1 smb-fast 31d6ea1a RAM 61760: a falling Spiny goes on 194 -> 197) */ /* OffscreenBoundsCheck still runs for enemies at the flag (078b1bcf 3-1 RAM 23718: a stunned shell at camera - 74 erased) */this.updateLocomotionPose(wasGrounded,this.motor.absolute,false,new Set<Button>(['right']));this.advanceNativeAreaParser(this.camera-previousCamera);this.updateNativeCannons();this.passNativeCannons();}this.restoreStarMusic();return;} // the cannons still fire on the flagpole (7-1 original row 2990)
   if(this.powerChange){
    this.lifeFrozen++;const next=nativeTransformStep(this.powerChange.kind,this.powerChange.remaining);this.powerChange.remaining=next.remaining;
-   if(next.done){this.player.size=this.powerChange.to;this.powerChange=undefined;this.resumeWorldAfterTransform();}
+   if(next.done){this.player.size=this.powerChange.to;this.powerChange=undefined;this.resumeWorldAfterTransform();if(!(this.random.frame&1))this.waterScrollX=(Math.floor(this.player.x)-Math.floor(this.camera))&255;return;}
    // Until PlayerChangeSize sets its flag (freeze row 7) ProcessPlayerAction still runs with the timers held: a walk shows the current AnimationControl frame
    // (0a766fa4 1-2 rows 3410-3415: ctrl advanced on the pickup row, drawn from the next).
    else if(this.powerChange.kind==='grow'){
@@ -694,12 +713,29 @@ export class Simulation {
     if(frozen>=7)this.playerAnim.ctrl=0;
     if((frozen<7||grow==='big')&&this.locomotionPose.kind==='walk'&&(this.player.grounded||this.powerupStateZero))this.locomotionPose.frame=this.playerAnim.animate(3);
    }
-   else{if(this.area.theme==='water'&&POWERUPS.transformFreezeNativeFrames.shrinkValue-this.powerChange.remaining===2){this.swimPoseFrame=this.playerAnim.ctrl=0;this.playerAnim.timer=this.playerAnim.timerSet;} // the shrink counts its steps in PlayerAnimCtrl, cleared on the injury row with PlayerAnimTimer reloaded and held (13040-13095: $0781 7, first advance at 13102); the swim pose shows frame 0 from the third row (6a8b71a3 2-2 RAM 13040: $070D 2 -> 0, $06D5 still 7*8; 13042 5*8 through the steps, 13094-13097 small frame 0)
+   else{
+    const shrinkDone=this.powerChange.kind==='shrink'&&(this.powerChange.steps??0)>=10;
+    if(!shrinkDone){
+    if(this.area.theme==='water'&&POWERUPS.transformFreezeNativeFrames.shrinkValue-this.powerChange.remaining===2){this.swimPoseFrame=this.playerAnim.ctrl=0;this.playerAnim.timer=this.playerAnim.timerSet;} // the shrink counts its steps in PlayerAnimCtrl, cleared on the injury row with PlayerAnimTimer reloaded and held (13040-13095: $0781 7, first advance at 13102); the swim pose shows frame 0 from the third row (6a8b71a3 2-2 RAM 13040: $070D 2 -> 0, $06D5 still 7*8; 13042 5*8 through the steps, 13094-13097 small frame 0)
     if(this.swimActive&&this.powerChange.remaining<40&&pressed('a')&&this.water.canStroke(true,false,this.player.grounded)){this.water.strokeOnly(Math.floor(this.player.y)-32);this.emit('sfx_swim');this.player.vy=this.water.speed+this.water.force/256;}
-    const before=this.camera;this.releaseNativeSlots();{const busy=this.busyNativeSlots();this.groupSlotsBefore=Array.from({length:5},(_,s)=>busy.has(s));}this.shrinkScroll();this.eraseOffscreenEnemies();{const swim=this.swimTimer;this.birthNativeWaterEnemies();if(swim>0)this.swimTimer=swim;}this.advanceNativeAreaParser(this.camera-before); // the held enemies still leave by the left bound and new ones are made (5708387c 2-2 RAM 13344: slot 2's Cheep at X 1430 freed as the camera reaches 1504; RAM 13346 a Cheep made there at X 1793)
-   for(const e of this.enemies)this.settleFrozenWalker(e);this.emergeFrozenNativePowerups();this.updateBubbles(false,false);}
-   if(this.powerChange?.kind==='shrink'&&this.area.theme==='water'){const pc=this.powerChange,done=(pc.steps??0)>=10;if(pc.remaining<40&&!done&&!(this.random.frame&3))pc.steps=(pc.steps??0)+1;if(!done)return;} // in water the size change takes ten steps on rows with FrameCounter & 3 = 0 after its flag row (TimerControl 240), the last clearing PlayerChangeSizeFlag $070B; on the rows after it, while TimerControl still runs, Mario takes his own step (5708387c 2-2 RAM 13364: $070B 0 at TimerControl 203, x 1598.875 -> 1600.125 -> 1601.375 on 13365-13366; 6a8b71a3 RAM 13094 clears at TimerControl 201, no row left, Mario held)
-   else if(this.powerChange?.kind!=='shrink'||this.powerChange.remaining>2)return; // the last two shrink frames run Mario's own step while enemies stay held (2-1 a3899256 row 12421, 371fe2fe row 18287)
+    if(this.powerChange.kind==='shrink'&&this.powerChange.remaining<40){
+     if(b.has('b'))this.motor.runningTimer=10;
+     if(!this.swimActive&&this.area.theme!=='water'&&pressed('a')&&this.player.grounded&&!this.springTimers.size){
+      const jumpClassByte=this.motor.absolute;
+      this.player.y=Math.floor(this.player.y);this.landingFraction=0;this.jumpOriginY=Math.floor(this.player.y);
+      this.runJump=jumpClassByte>=25;this.mediumJump=!this.runJump&&jumpClassByte>=16;
+      this.lastJumpFallForce=this.runJump?0.5625:this.mediumJump?0.375:PHYSICS.gravity;
+      this.fallGravity=this.lastJumpFallForce;
+      this.player.vy=this.runJump?PHYSICS.runJump:PHYSICS.jump;
+      this.player.grounded=false;this.jumpArc=true;this.bouncing=false;this.jumpHeld=0;this.landJump='held';
+      if(!b.has('b'))this.braking=PHYSICS.brake;
+      this.emit('sfx_jump_small');
+     }
+    }
+    const before=this.camera;this.releaseNativeSlots();{const busy=this.busyNativeSlots();this.groupSlotsBefore=Array.from({length:5},(_,s)=>busy.has(s));}this.shrinkScroll();if(!(this.random.frame&1))this.waterScrollX=(Math.floor(this.player.x)-Math.floor(this.camera))&255;this.eraseOffscreenEnemies();{const swim=this.swimTimer;this.birthNativeWaterEnemies();if(swim>0)this.swimTimer=swim;}this.lakituScroll=0;this.passNativeObjects();this.advanceNativeAreaParser(this.camera-before); // the held enemies still leave by the left bound and new ones are made (5708387c 2-2 RAM 13344: slot 2's Cheep at X 1430 freed as the camera reaches 1504; RAM 13346 a Cheep made there at X 1793)
+   for(const e of this.enemies)this.settleFrozenWalker(e);this.emergeFrozenNativePowerups();this.updateBubbles(false,false);}}
+   if(this.powerChange?.kind==='shrink'){const pc=this.powerChange,done=(pc.steps??0)>=10;if(pc.remaining<=40&&!done&&!(this.random.frame&3))pc.steps=(pc.steps??0)+1;if(!done)return;if(pc.jump&&this.player.grounded&&this.area.theme!=='water'&&![this.player.x+3,this.player.x+12].some(foot=>this.isSolid(foot,this.player.y)||this.pipeTopAt(foot,this.player.y,this.player.y)!==undefined)){this.player.grounded=false;this.player.y+=this.landingFraction;this.walkingOff=true;this.player.vy=0;pc.jump=false;}} // PlayerChangeSize takes ten steps on FrameCounter & 3 = 0 after its flag row (TimerControl 240), the last clearing PlayerChangeSizeFlag $070B; on any remaining rows while TimerControl still runs, Mario takes his own step (land & water alike). On solid tiles PlayerBGCollision already restored Player_State 0; on a frozen platform InjurePlayer's Player_State 1 remains active.
+   else if(this.powerChange)return;
   }
   this.gameTimerStep(false); // NMI precedes player/actor routines, including automatic entrances.
   this.parserVramBusy=false;
@@ -732,7 +768,7 @@ export class Simulation {
   if(nativeEntry&&this.entryReadyAge>=0){this.entryTimerDelay=0;this.entryInputDelay=0;}
   this.piranhaTouchFeetY=undefined;
   const priorityReadyOnly=Boolean(nativeEntry&&this.entryFallAge===this.entryReadyAge)||this.swimLock===1;
-  const p=this.player,nativeStateZero=this.powerupStateZero,groundStomp=this.groundStomp;this.powerupStateZero=false;this.groundStomp=false;if(nativeStateZero)p.grounded=true;const oldBottom=p.y;const oldX=p.x;const scrollLocked=this.areaControls.locked;this.hammerPlayerBox=undefined;this.waterCollisionPose=undefined;this.sidePipeContact=undefined;const poseGrounded=p.grounded,poseLocked=this.swimLock>0||this.area.theme==='water'&&p.y-32>=NO_INPUT_Y,poseAbsolute=this.area.theme==='water'?this.swimAbsolute:this.motor.absolute,poseEvents=this.events.length;
+  const p=this.player,nativeStateZero=this.powerupStateZero;let groundStomp=this.groundStomp;this.powerupStateZero=false;this.groundStomp=false;if(nativeStateZero)p.grounded=true;const oldBottom=p.y;const oldX=p.x;const scrollLocked=this.areaControls.locked;this.hammerPlayerBox=undefined;this.waterCollisionPose=undefined;this.sidePipeContact=undefined;const poseGrounded=p.grounded,poseLocked=this.swimLock>0||this.area.theme==='water'&&p.y-32>=NO_INPUT_Y,poseAbsolute=this.area.theme==='water'?this.swimAbsolute:this.motor.absolute,poseEvents=this.events.length;
   let nativeGroundOnly=false;let cameraAttemptX:number|undefined,cameraAttemptVx=0,cameraMotion:number|undefined,springScroll:number|undefined,waterScroll:number|undefined,waterBoundsShift=0,waterBoundsVx:number|undefined;
 
   if(this.blockBounceTimer>0)this.blockBounceTimer--;if(!this.shrinkEndStep)p.invincible=Math.max(0,p.invincible-1);p.duck=this.nextDuck(this.area.autoWalk?new Set<Button>(['right']):b);this.finishBrickBreak(); // the entrance walk (engine 7) replaces the controller before the crouch check (4-2 rows 4..: Down held, native shows walk frames)
@@ -760,8 +796,8 @@ export class Simulation {
    const motorGround=(p.grounded||this.springTimers.size>0)&&!landingGrace,motorJump=pressed('a')&&p.grounded&&!this.springTimers.size;
    if(motorGround&&!motorJump)this.playerAnim.setSpeed(this.motor.absolute); // OnGroundStateSub: GetPlayerAnimSpeed reads the speed before this frame's friction
    p.vx=this.motor.step({direction:direction as -1|0|1,ground:motorGround,jump:motorJump,b:b.has('b'),down:b.has('down'),
-    buttons:(['b','select','start','up','down','left','right'] as Button[]).some(k=>b.has(k)),capRight:this.area.autoWalk?TRANSITIONS.autoWalkCapByte:undefined})/4096;
-   if(direction&&!(b.has('down')&&p.grounded)&&!(p.duck&&p.grounded))p.facing=direction;
+    buttons:(['b','select','start','up','down','left','right'] as Button[]).some(k=>b.has(k)),capRight:this.area.autoWalk?TRANSITIONS.autoWalkCapByte:undefined,holdTimers:this.shrinkEndStep})/4096;
+   if(direction&&motorGround&&!motorJump&&!b.has('down')&&!p.duck)p.facing=direction;
   }else if(direction&&!(p.duck&&p.grounded)&&(!b.has('down')||!p.grounded)){
    const opposite=p.vx*direction<0;if(opposite)this.skidAccel=water?WATER_PHYSICS.accel*2:p.grounded&&!running&&(this.skidAccel===0.0390625||(!this.skidAccel&&this.braking===PHYSICS.brake))?0.0390625:(!p.grounded||this.skidAccel===0.072265625)?0.072265625:p.grounded&&this.braking<=0.0380859375?0.0546875:0.0625;const accel=opposite?(water?WATER_PHYSICS.reverse:p.grounded?(this.skidAccel===0.0390625?(Math.abs(p.vx)>1?0.0625:0.15625):this.skidAccel===0.072265625?PHYSICS.reverse:this.braking<=0.0380859375?(Math.abs(p.vx)>0.75?0.0703125:Math.abs(p.vx)+0.0625):(Math.abs(p.vx)>0.75?0.0947265625:Math.abs(p.vx)+0.0625)):this.airRunning?0.052734375:PHYSICS.walkAccel):(this.skidAccel===0.0625&&Math.abs(p.vx)>0.5?0.0537109375:this.skidAccel)|| (water?WATER_PHYSICS.accel:(p.grounded?running:this.airRunning)?PHYSICS.runAccel:PHYSICS.walkAccel);
    p.vx=direction>0?Math.min(max,p.vx+accel):Math.max(-max,p.vx-accel);p.facing=direction;this.braking=water?WATER_PHYSICS.brake:(!p.grounded||this.skidAccel===0.072265625)?(running||(!p.grounded&&this.airRunning)?0.04931640625:PHYSICS.brake):!opposite?(running?(Math.abs(p.vx)>1.75?0.04931640625:0.0380859375):PHYSICS.brake):running&&Math.abs(p.vx)>1.75?0.04931640625:this.braking;
@@ -773,9 +809,10 @@ export class Simulation {
    if(this.waterEntryFall)p.vy=Math.min(PHYSICS.maxFall,p.vy+WATER_PHYSICS.entryGravity);
    else if(!swim){const next=advanceWater(p.y,p.vy,b.has('a'),pressed('a'),this.waterSurface);p.y=next.y;p.vy=next.vy;}
   }else{
-   if(pressed('a')&&p.grounded&&!this.springTimers.size){p.y=Math.floor(p.y);this.landingFraction=0;const jumpSpeed=Math.abs(p.vx);this.runJump=useMotor?jumpClassByte>=25:jumpSpeed>1.5;this.mediumJump=!this.runJump&&(useMotor?jumpClassByte>=16:jumpSpeed>1&&jumpSpeed<=1.5);this.lastJumpFallForce=this.runJump?0.5625:this.mediumJump?0.375:PHYSICS.gravity;this.fallGravity=this.runJump?0.5625:this.mediumJump?0.375:PHYSICS.gravity;p.vy=this.runJump?PHYSICS.runJump:PHYSICS.jump;p.grounded=false;this.jumpArc=true;this.bouncing=false;/* a jump pressed on the spring's launch row replaces the launch arc (2-1 rows 11717-11719: medium-class gravity) */this.jumpHeld=0;this.landJump='held';if(!b.has('b'))this.braking=PHYSICS.brake;this.emit(p.size?'sfx_jump_big':'sfx_jump_small');}
-   // Fresh no-contact release/repress pairs: A cannot restore held gravity.
-   if(this.landJump==='held'&&!b.has('a')&&p.vy<0)this.landJump='released';
+   if(pressed('a')&&p.grounded&&!this.springTimers.size){groundStomp=false;p.y=Math.floor(p.y);this.landingFraction=0;this.jumpOriginY=Math.floor(p.y);const jumpSpeed=Math.abs(p.vx);this.runJump=useMotor?jumpClassByte>=25:jumpSpeed>1.5;this.mediumJump=!this.runJump&&(useMotor?jumpClassByte>=16:jumpSpeed>1&&jumpSpeed<=1.5);this.lastJumpFallForce=this.runJump?0.5625:this.mediumJump?0.375:PHYSICS.gravity;this.fallGravity=this.runJump?0.5625:this.mediumJump?0.375:PHYSICS.gravity;p.vy=this.runJump?PHYSICS.runJump:PHYSICS.jump;p.grounded=false;this.jumpArc=true;this.bouncing=false;/* a jump pressed on the spring's launch row replaces the launch arc (2-1 rows 11717-11719: medium-class gravity) */this.jumpHeld=0;this.landJump='held';if(!b.has('b'))this.braking=PHYSICS.brake;this.emit(p.size?'sfx_jump_big':'sfx_jump_small');}
+   // Fresh no-contact release/repress pairs or apex crossing: A cannot restore held gravity.
+   // JumpSwimSub checks Player_Y_Position vs JumpOrigin_Y_Pos before switching to VerticalForceDown: if Mario has not yet risen above JumpOrigin_Y_Pos (e.g. a jump queued during shrink), the first airborne step keeps VerticalForce.
+   if(this.landJump==='held'&&((!b.has('a')&&Math.floor(p.y)<this.jumpOriginY)||p.vy>=0))this.landJump='released';
    this.jumpHeld++;
   }
   // OnGroundStateSub omits vertical motion unless InitJS changed state0 to1.
@@ -793,7 +830,7 @@ export class Simulation {
    // The screen edge retains position/speed fractions; steering away also keeps the negative speed byte (native4-4 rows2597..2599).
    if(useMotor){
     p.x=this.camera+p.x-Math.floor(p.x);
-    if(!(edgeDirection>0&&p.vx<0)){this.motor.speed=Math.round(p.vx*4096)&255;p.vx=this.motor.speed/4096;}
+    if(!(edgeDirection>0)){this.motor.speed=Math.round(p.vx*4096)&255;p.vx=this.motor.speed/4096;}
     // DoPlayerSideCheck/ImpedePlayerMove then read the speed byte the edge left: a cleared byte backs Mario out of a wall on his right (4cb406f6 4-4 RAM 34729: x 517 at screen-left 518, $57 0, $0705 112, held at 517 every row).
     sideMotion=motionOf(this.motor.speed);
    }else{p.x=this.camera;p.vx=Math.max(0,p.vx);}
@@ -808,6 +845,14 @@ export class Simulation {
   // The jump class after a contact reads the stale Player_XSpeedAbsolute (native 4-2 r8m0 row373, 5-2 r8m3 row1325, 7-1 r8m5 row1933).
   // ImpedePlayerMove: the contact zeroes the speed byte (the fraction stays) and masks that side's press on the next frame.
   if(useMotor&&this.wallSpeed!==undefined){this.motor.speed=Math.round(this.wallSpeed*4096);this.motor.contact(this.wallSide??(Math.sign(this.wallSpeed)||Math.sign(motion)||this.motor.moving||1) as 1|-1,true);p.vx=this.motor.speed/4096;}
+  if(/^[1-8]-[1-4]$/.test(this.level.id)&&!this.climbingVine&&!this.entryVineActive&&this.vines.length){
+   const vineTouch=(v:Vine)=>{const px=Math.floor(p.x),vh=this.specialSlot5.flag&&this.specialSlot5.id===47?this.specialSlot5.vineHeight:(v.nativeHeight??v.height),climbH=vh<32?0:vh<=48?32:Math.floor((vh-16)/16)*16;return climbH>0&&px+14>=v.x&&px+2<=v.x+15&&p.y-8>=Math.max(32,v.baseY-climbH)&&p.y-8<v.baseY;};
+   const xNyb=(Math.floor(p.x)&15);
+   if(xNyb>=6&&xNyb<=9){
+    const grabbed=this.vines.find(vineTouch);
+    if(grabbed){if(p.grounded)p.y+=this.landingFraction;if(p.facing>0&&grabbed.x-7<Math.floor(this.camera))p.facing=-1;this.climbingVine=grabbed;p.climbing=true;p.duck=false;p.grounded=false;p.x=grabbed.x+(p.facing>0?-7:7);this.motor.reset(0,p.facing<0?-1:1,0,0);p.vx=0;if(grabbed.autoClimbFeetY!==undefined&&p.y<=grabbed.autoClimbFeetY)this.autoVineActive=true;}
+   }
+  }
   // Swimming uses its own motor: a zero-motion back-out row holds its wall pause too (native 7-2 rows832..835).
   if(swim&&this.wallBackOut)this.water.motor.freeze=Math.max(1,this.water.motor.freeze);
   if(swim){this.swimContact(this.swimDy,oldBottom);if(p.y-this.water.whirlMoved>=288)this.areaControls.locked=true;if(this.swimPull>0&&!(this.water.horizontalState.collision&1))this.swimPull=0;p.x+=this.swimPull;}else if(water&&p.grounded&&!this.entryFalling)this.swimActive=true;
@@ -819,8 +864,13 @@ export class Simulation {
   else if(this.walkOffFall()){}
   else if(this.area.theme!=='water'&&!p.grounded&&!this.headBumped)p.vy=this.nativeFallCap(p.vy+this.airGravity(b));
   p.anim+=Math.abs(p.vx);
-  if(p.size===2&&!p.duck&&pressed('b')&&this.items.filter(i=>i.kind==='fireball').length<POWERUPS.fireballMaxActive.value){
-   this.lastFire=this.frame;this.items.push({kind:'fireball',x:p.x+4,y:p.y-32,vx:p.facing*4,vy:POWERUPS.fireballArc.launchSpeed,age:0,life:240});this.emit('sfx_fireball');
+  if(p.size===2&&!p.duck&&Math.floor(p.y)>=32&&Math.floor(p.y)<288&&pressed('b')){
+   const fbSlot=this.fireballCounter&1;
+   if(!this.items.some(i=>i.kind==='fireball'&&(i as Item&{fbSlot?:number}).fbSlot===fbSlot&&!(i.exploding===1))){
+    const fy=Math.floor(p.y)-28;
+    this.fireballCounter=(this.fireballCounter+1)&255;
+    this.lastFire=this.frame;this.items.push({kind:'fireball',x:Math.floor(oldX)+(p.facing>0?8:0),y:fy,vx:p.facing*4,vy:POWERUPS.fireballArc.launchSpeed,age:0,life:240,fbPending:true,fbSlot} as Item);this.emit('sfx_fireball');
+   }
   }
   }
   // GameCoreRoutine returns before GameEngine when HandleAxeMetatile switches to victory task0.
@@ -836,7 +886,7 @@ export class Simulation {
   if(p.grounded)this.stompChain=0;
   this.collectTiles(); // PlayerBGCollision (GameRoutines) takes a coin before GameEngine's BlockObjMT_Updater, whose write-back then waits for the busy VRAM buffer (d1f890a9 / 6ae4b0fb 1-2 RAM 3242 / 5242)
   if(this.powerChange?.kind!=='shrink')this.updateBubbles();this.updateGenerators(); // the bubbles of a water shrink's step rows moved once with the frozen pass, their timer held (5708387c 2-2 RAM 13365-13366: AirBubbleTimer 9)
-  this.lakituScroll=this.nativeScrollPreview(oldX,cameraAttemptX??p.x,oldBottom);if(nativePlayerHoleLocks(Math.floor((p.y-(this.swimActive?this.water.whirlMoved:0)-32)/256)+1))this.areaControls.locked=true;this.hammerPlayerBox??=nativePlayerBox(p.x,p.y,p.size,p.duck,this.camera);if(this.hammerPlayerBox){this.hammerPlayerBox[0]=(this.hammerPlayerBox[0]-this.lakituScroll)&255;this.hammerPlayerBox[2]=(this.hammerPlayerBox[2]-this.lakituScroll)&255;}if(this.area.theme==='castle'&&CASTLE_LOOPS[Number(this.level.id[0])]){this.loopFractions=[];for(const e of this.enemies)if(e.active&&!e.slotFreed&&e.enemySlot!==undefined&&e.enemySlot<5&&e.dead<100&&Simulation.SUBPIXEL_WALKERS.includes(e.kind))this.loopFractions[e.enemySlot]=Math.round((e.x-Math.floor(e.x))*256)&255;this.snapshotLoopVertical();}const gfxGrounded=p.grounded;this.updateEnemies(oldBottom);this.updateItems();this.restoreStarMusic();
+  this.lakituScroll=this.nativeScrollPreview(oldX,cameraAttemptX??p.x,oldBottom);if(nativePlayerHoleLocks(Math.floor((p.y-(this.swimActive?this.water.whirlMoved:0)-32)/256)+1))this.areaControls.locked=true;this.hammerPlayerBox??=nativePlayerBox(p.x,p.y,p.size,p.duck,this.camera);if(this.hammerPlayerBox){this.hammerPlayerBox[0]=(this.hammerPlayerBox[0]-this.lakituScroll)&255;this.hammerPlayerBox[2]=(this.hammerPlayerBox[2]-this.lakituScroll)&255;}if(this.area.theme==='castle'&&CASTLE_LOOPS[Number(this.level.id[0])]){this.loopFractions=[];for(const e of this.enemies)if(e.active&&!e.slotFreed&&e.enemySlot!==undefined&&e.enemySlot<5&&e.dead<100&&Simulation.SUBPIXEL_WALKERS.includes(e.kind))this.loopFractions[e.enemySlot]=Math.round((e.x-Math.floor(e.x))*256)&255;this.snapshotLoopVertical();}const gfxGrounded=p.grounded;const pipeEntering=Boolean(this.matchingPipe(b,poseGrounded));const prevContactOff=this.enemyContactOff;if(pipeEntering)this.enemyContactOff=true;this.updateFireballs();this.updateEnemies(oldBottom);this.enemyContactOff=prevContactOff;this.updateItems();this.restoreStarMusic();
   // A spring launch leaves Player_State falling, so the walking frame holds (every capture's launch: state 0->2 keeps $06D5 96/104/112, big 16); its big-Mario jump sound is not a jump.
   let jumped=false;if(!springJumped)for(let i=poseEvents;i<this.events.length;i++)if(this.events[i]==='sfx_jump_small'||this.events[i]==='sfx_jump_big')jumped=true;
   const lateGrounded=this.lateDeath&&(this.phase as string)==='dying'&&this.phaseFrame===0?p.grounded:undefined;if(lateGrounded!==undefined)p.grounded=gfxGrounded; // a late death (hammer, cannon shot) comes after PlayerGfxHandler: the row is drawn with the landing it made (560b78bf 5-2 RAM 42270: lands at Y 112 with Right held, $06D5 128 -> 96, the walk frame)
@@ -861,13 +911,13 @@ export class Simulation {
   // are the previous frame's. No scroll below screen x 80; one pixel less than the move below 112 (a 1 px move stays 1).
   this.sideCollisionTimer=Math.max(0,this.sideCollisionTimer-1);
   if(waterScroll!==undefined&&this.powerChange?.kind!=='shrink'){this.camera+=waterScroll;this.scrollScreenRow(waterScroll);} // the steps Mario takes as the water shrink ends do not scroll (5708387c 2-2 RAM 13365-13366: camera 1520)
-  else if(!this.shrinkEndStep){const scrollMove=Math.floor(attemptX)-Math.floor(oldX)+this.platformScroll,screenX=this.area.theme==='water'||this.player.invincible?this.waterScrollX:Math.floor(oldX)-previousCamera; /* a blinking Mario's scroll position updates only on the frames he is drawn (2-1 a3899256 row 12454) */this.playerXScroll=scrollMove&255;
+  else{const scrollMove=Math.floor(attemptX)-Math.floor(oldX)+this.platformScroll,screenX=this.area.theme==='water'||this.player.invincible?this.waterScrollX:Math.floor(oldX)-previousCamera; /* a blinking Mario's scroll position updates only on the frames he is drawn (2-1 a3899256 row 12454) */this.playerXScroll=scrollMove&255;
    if(!scrollLocked&&screenX>=80&&this.sideCollisionTimer===0&&scrollMove>0){this.camera+=screenX>=112||scrollMove<2?scrollMove:scrollMove-1;this.scrollScreenRow(1);}}
   // The side collision is found after the scroll: the contact frame itself still scrolls (native 1-1 f129: $0785 0 -> 16 with a 2 px scroll).
   // A back-out row is still a side collision natively (4-3 f244..245: $0785 16, 16, 15).
   if(cameraContact||this.wallSpeed!==undefined||this.wallBackOut)this.sideCollisionTimer=16;
   this.platformScroll=Math.floor(p.x)-Math.floor(xBeforePlatforms)-this.platformEjection;
-  this.camera=Math.max(previousCamera,Math.min(this.camera,this.area.cameraEnd??this.area.warpZone?.cameraEnd??Math.max(0,this.area.width-256)));
+  this.camera=Math.max(previousCamera,Math.min(this.camera,this.area.cameraEnd??this.area.warpZone?.cameraEnd??(this.areaControls.hasLock?Infinity:Math.max(0,this.area.width-256))));
   if(Math.floor(this.camera/32)>Math.floor(previousCamera/32)){this.scrollCrossFrame=this.frame;this.scrollCrossCamera=Math.floor(this.camera/32)*32;}
   // ChkPOffscr (right screen bounds) runs before the enemies: a fish launched this row reads the held speed (7-3 original row 762).
   // The observed sky rider stops at screen240 as the cloud continues beyond the viewport. The ordinary camera boundary also applies off platforms.
@@ -901,32 +951,37 @@ export class Simulation {
    // ScrollLockObject_Warp calls KillEnemies(PiranhaPlant), independent of a fitted artwork x.
    this.enemies=this.enemies.filter(e=>e.kind!=='piranha'||!this.holdsNativeSlot(e));
   }
-  for(const pipe of this.area.pipes??[]){
-   if(pipe.requiresWarpActivation&&!this.warpZoneActive)continue;
-   // Native 8-4 area-3 pipe: Mario slid along the pipe top with Down+Right held for 14 rows (x 3645..3654) and went in only the row after Right was released.
-   const down=pipe.direction==='down'&&b.has('down')&&downPipeFooting(p)&&!downPipeLateralBlocks(poseGrounded,b)&&Math.abs(Math.floor(p.x)+8-pipe.x)<(pipe.entryHorizontalTolerance??5)&&Math.abs(p.y-pipe.y)<3;
-   // CheckSideMTiles starts native pipes from the actual bottom metatile probe.
-   // Non-native/synthetic pipe geometry retains its declared approach rule.
-   const nativeSide=[0x1c,0x6b].includes(this.tileAt(pipe.x,pipe.y-32));
-   const side=pipe.direction==='right'&&(nativeSide?this.sidePipeContact===pipe.x:p.facing===1&&(this.area.autoWalk?b.has('right')&&Math.floor(p.x)+TRANSITIONS.autoWalkPipe.triggerOffset>=pipe.x:pipe.entryTriggerX!==undefined?(b.has('right')||p.vx>0||(this.wallSpeed??0)>0)&&p.grounded&&(Math.floor(p.x)>=pipe.entryTriggerX||(this.wallSpeed??0)>0&&Math.floor(p.x)+1>=pipe.entryTriggerX)&&Math.floor(p.x)<pipe.entryTriggerX+32:b.has('right')&&Math.abs(p.x+14-pipe.x)<3)&&Math.abs(p.y-pipe.y)<12);
-   const up=pipe.direction==='up'&&b.has('up')&&Math.abs(p.x+8-pipe.x)<9&&Math.abs(p.y-this.height-pipe.y)<3;
-   if(down||side||up){this.playerBackgroundPriority=true;this.phase='pipe';this.phaseFrame=0;this.destination={area:pipe.to,sourceX:pipe.nativeSourceX??pipe.x,level:pipe.targetLevel,spawn:pipe.spawn,camera:pipe.camera,direction:pipe.direction,frames:(p.size===0?pipe.smallPlayerRoomEntry?.transitionFrames:undefined)??pipe.transitionFrames??64,smallPlayerRoomPreviewFrames:pipe.smallPlayerRoomPreviewFrames,smallPlayerRoomEntry:p.size===0?pipe.smallPlayerRoomEntry:undefined,ordinaryEnemyFrontier:pipe.ordinaryEnemyFrontier,returnCloudOffsetX:pipe.returnCloudOffsetX,riseFrames:pipe.riseFrames};this.pipeLoad=pipe.targetLevel?this.beginNativeWarp(pipe.targetLevel):this.nativePipeTarget(this.destination);this.pipeTimer=down?0x30:side?(this.camera+this.areaControls.origin*16<256?0xa0:0x34):0;if(up)p.vx=0;p.vy=0;this.emit('sfx_pipe');return;}
-  }
+  const pipe=this.matchingPipe(b,poseGrounded);
+  if(pipe){const down=pipe.direction==='down',side=pipe.direction==='right',up=pipe.direction==='up';this.playerBackgroundPriority=true;this.phase='pipe';this.phaseFrame=0;this.destination={area:pipe.to,sourceX:pipe.nativeSourceX??pipe.x,level:pipe.targetLevel,spawn:pipe.spawn,camera:pipe.camera,direction:pipe.direction,frames:(p.size===0?pipe.smallPlayerRoomEntry?.transitionFrames:undefined)??pipe.transitionFrames??64,smallPlayerRoomPreviewFrames:pipe.smallPlayerRoomPreviewFrames,smallPlayerRoomEntry:p.size===0?pipe.smallPlayerRoomEntry:undefined,ordinaryEnemyFrontier:pipe.ordinaryEnemyFrontier,returnCloudOffsetX:pipe.returnCloudOffsetX,riseFrames:pipe.riseFrames};this.pipeLoad=pipe.targetLevel?this.beginNativeWarp(pipe.targetLevel):this.nativePipeTarget(this.destination);this.pipeTimer=down?0x30:side?(this.camera+this.areaControls.origin*16<256?0xa0:0x34):0;if(up)p.vx=0;p.vy=0;this.emit('sfx_pipe');return;}
   this.updateMaze(oldX);this.nativeLoopCommand();
   const exit=this.area.exit;
   // Native axe contact (tests/native-axe-contact.test.ts): a foot inside the cell while not rising; x+13 stands for the right foot, the left side is kept loose so a remake 1-3 px ahead still reaches it.
   const touchingExit=exit&&(exit.kind==='axe'?this.axeFootContact():exit.kind==='flag'&&nativeFlagPoleSideContact(p.x,p.y,(x,y)=>this.tileAt(x,y)));
   if(exit&&touchingExit){
-   this.phase=exit.kind==='axe'?'castle':'flag';this.phaseFrame=0;if(exit.kind!=='axe')p.vx=0;
+   this.phase=exit.kind==='axe'?'castle':'flag';this.phaseFrame=0;if(exit.kind!=='axe'){p.vx=0;this.motor.speed=0;}
    this.flagBonus=exit.kind==='flag'?(FLAG_COMPLETION.scoreThresholds.find(t=>p.y<t.feetBelow)?.score??FLAG_COMPLETION.lowestScore):0;
    if(exit.kind==='axe'){this.beginCastle();
    }else {p.x=exit.x-15+(p.x-Math.floor(p.x));this.beginFlag();this.emit('command_silence');this.flagpoleSoundQueue=0x40;this.emit('sfx_flagpole',false);}
   }
   if(this.phase==='play')this.consumeGameTimer(!this.entryVineActive&&!this.autoVineActive&&!this.area.autoWalk&&!this.entryControlLocked&&!this.entryTimerHidden&&this.waterEntryTimerHold===0);
  }
+ private matchingPipe(b:Set<Button>,poseGrounded:boolean){
+  const p=this.player;
+  for(const pipe of this.area.pipes??[]){
+   if(pipe.requiresWarpActivation&&!this.warpZoneActive)continue;
+   const down=pipe.direction==='down'&&b.has('down')&&downPipeFooting(p)&&!downPipeLateralBlocks(poseGrounded,b)&&Math.abs(Math.floor(p.x)+8-pipe.x)<(pipe.entryHorizontalTolerance??5)&&Math.abs(p.y-pipe.y)<3;
+   const nativeSide=[0x1c,0x6b].includes(this.tileAt(pipe.x,pipe.y-32));
+   const side=pipe.direction==='right'&&(nativeSide?this.sidePipeContact===pipe.x:p.facing===1&&(this.area.autoWalk?b.has('right')&&Math.floor(p.x)+TRANSITIONS.autoWalkPipe.triggerOffset>=pipe.x:pipe.entryTriggerX!==undefined?(b.has('right')||p.vx>0||(this.wallSpeed??0)>0)&&p.grounded&&(Math.floor(p.x)>=pipe.entryTriggerX||(this.wallSpeed??0)>0&&Math.floor(p.x)+1>=pipe.entryTriggerX)&&Math.floor(p.x)<pipe.entryTriggerX+32:b.has('right')&&Math.abs(p.x+14-pipe.x)<3)&&Math.abs(p.y-pipe.y)<12);
+   const up=pipe.direction==='up'&&b.has('up')&&Math.abs(p.x+8-pipe.x)<9&&Math.abs(p.y-this.height-pipe.y)<3;
+   if(down||side||up)return pipe;
+  }
+  return undefined;
+ }
  tileAt(x:number,y:number){return this.tiles.get(`${Math.floor(x/16)},${Math.floor(y/16)}`)??this.freeTiles.find(t=>x>=t.x&&x<t.x+16&&y>=t.y&&y<t.y+16)?.id??0;}
  private collisionAt(x:number,y:number,hidden=false){
-  const col=Math.floor(x/16),row=Math.floor(y/16),id=this.tiles.get(`${col},${row}`)??0;
+  const col=Math.floor(x/16),row=Math.floor(y/16),key=`${col},${row}`;
+  if(this.enemyBumpCells.get(key)===0)return undefined;
+  const id=this.tiles.get(key)??0;
   if(solid(id)||id>=0x1c&&id<=0x20||(hidden&&(id===95||id===96)))return {x:col*16,y:row*16,width:16,height:16,id,col,row};
   const fragment=this.area.solidRects?.find(r=>x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height);
   if(fragment)return fragment;
@@ -995,29 +1050,33 @@ export class Simulation {
  // the speed byte is cut to its fraction unless Left is held (19 corpus cases keep it).
  private clampBelowScreen(oldBottom:number,b:Set<Button>){
   const p=this.player;if(this.area.theme==='water'||oldBottom<288||Math.floor(p.x)<=this.camera+239)return;
-  p.x=this.camera+239+p.x-Math.floor(p.x);if(!b.has('left'))p.vx=(Math.round(p.vx*4096)&255)/4096;
+  p.x=this.camera+239+p.x-Math.floor(p.x);if(!b.has('left')){p.vx=(Math.round(p.vx*4096)&255)/4096;this.motor.speed=Math.round(p.vx*4096);}
  }
+ private isCoinAt(x:number,y:number){const id=this.tiles.get(`${Math.floor(x/16)},${Math.floor(y/16)}`);return id===194||id===195;}
+ private isHiddenAt(x:number,y:number){const id=this.tiles.get(`${Math.floor(x/16)},${Math.floor(y/16)}`);return id===95||id===96;}
  private movePlayerX(dx:number,h:number,snap=true){
   const p=this.player;
   if(this.footPushed){if(this.wallSide)this.motor.contact(this.wallSide,false);return;}
   if(this.axeFootContact())return;
   if(this.swimActive){this.swimSideWall(dx,h);return;}
-  if(dx===0){
+  // Native DoPlayerSideCheck probes left (x+2) top-to-bottom then right (x+13) top-to-bottom.
+  // A coin (HandleCoinMetatile) or hidden block ($5F/$60, non-zero in Block_Buffer) ends the side check immediately.
+  // A solid tile stops the check; ImpedePlayerMove only impedes if moving into the wall (or dx===0 back-out).
+  const lowY=(Math.floor(p.y)-32)&255;
+  for(const side of [-1,1] as const){
+   const edge=p.x+(side<0?2:13);
    for(const [upper,y] of [[true,p.y-h+4],[false,p.y-8]] as const){
-    const right=this.sideTileAt(p.x+13,y,upper)??this.springSideAt(p.x+13,y);if(right&&this.acceptSidePipe(right))return;
-    if(right){if(this.swimActive)this.water.blockSide(1);p.x--;this.wallBackOut=true;this.motor.contact(1,false);return;}
-    if(this.sideTileAt(p.x+2,y,upper)??this.springSideAt(p.x+2,y)){if(this.swimActive)this.water.blockSide(-1);p.x++;this.wallBackOut=true;this.motor.contact(-1,false);return;}
+    if(upper?lowY<32:lowY<8)continue;
+    if((!upper||h>16)&&(this.isCoinAt(edge,y)||this.isHiddenAt(edge,y)))return;
+    const tile=this.sideTileAt(edge,y,upper)??this.springSideAt(edge,y);
+    if(!tile)continue;
+    if(side>0&&this.acceptSidePipe(tile))return;
+    if(dx===0){p.x-=side;this.wallBackOut=true;this.motor.contact(side,false);return;}
+    if((side<0&&dx>0)||(side>0&&dx<0)){this.motor.contact(side,false);return;}
+    const fraction=p.x-Math.floor(p.x);
+    if(snap)p.x=(dx>0?tile.x-13:tile.x+tile.width-2)+fraction;else p.x-=Math.sign(dx);
+    this.wallSpeed=p.vx;p.vx=0;return;
    }
-   return;
-  }
-  // DoPlayerSideCheck probes the left side first and stops at its first hit, so a block at the left probe hides one at the right edge from a rightward mover (3-1 d368ad65 RAM 20727: $0490 $FD, $23 at the left probe, $58 at the right).
-  if(dx>0)for(const [upper,y] of [[true,p.y-h+4],[false,p.y-8]] as const)if(this.sideTileAt(p.x+2,y,upper)??this.springSideAt(p.x+2,y))return;
-  const edge=p.x+(dx>0?13:2);
-  for(const [upper,y] of [[true,p.y-h+4],[false,p.y-8]] as const){const tile=this.sideTileAt(edge,y,upper)??this.springSideAt(edge,y);if(tile){
-   if(this.acceptSidePipe(tile))return;
-   if(this.swimActive)this.water.blockSide(Math.sign(dx));
-   const fraction=p.x-Math.floor(p.x);if(snap)p.x=(dx>0?tile.x-13:tile.x+tile.width-2)+fraction;else p.x-=Math.sign(dx);this.wallSpeed=p.vx;p.vx=0;return;
-  }
   }
  }
  // CheckSideMTiles reads Player_State and PlayerFacingDir, not held direction.
@@ -1085,7 +1144,7 @@ export class Simulation {
   * (2-3 8f90807f row 18567 and 8c0dadd8 row 18861, the corpus's two grounded stomps: y held, speed -3.0 kept, up 3 px the row after). */
  private groundStomp=false;private coinEndsCollision=false;private headTileHit=false;
  private stompBounce(){this.bounceGravity=this.fallGravity===FALL_GRAVITY_AFTER_LOAD?0.5625:this.fallGravity;}
- private airGravity(b:Set<Button>){const p=this.player;return this.bouncing?this.bounceGravity:b.has('a')&&this.landJump!=='released'&&p.vy<0?(this.runJump?0.15625:this.mediumJump?0.1171875:PHYSICS.heldGravity):(this.runJump?0.5625:this.mediumJump?0.375:PHYSICS.gravity);}
+ private airGravity(b:Set<Button>){const p=this.player;return this.bouncing?this.bounceGravity:(this.landJump==='held'||b.has('a')&&this.landJump!=='released')&&p.vy<0?(this.runJump?0.15625:this.mediumJump?0.1171875:PHYSICS.heldGravity):(this.runJump?0.5625:this.mediumJump?0.375:PHYSICS.gravity);}
  // Native big Mario (evidence/power-findings-20261111.md, 1-1 probes): the head probe is 28 px above the feet standing and 14 crouched (bump at feet - ceiling 24..26 / 13, none at 28 / 16). A used block gives speed 1 plus the fraction, a question block 0 plus the fraction;
  // a brick that breaks gives -2 plus the fraction (the fraction of the speed after this row's gravity, 0x9f/0x433 rows) and its cell stays solid for the next row: Mario bumps it again with speed 1 plus the fraction and can hit its side (speed cleared, rL35 row 42).
  private finishBrickBreak(){const b=this.brokenBrick;if(!b)return;if(b.rows++>=1){this.tiles.delete(b.key);this.brokenBrick=undefined;}}
@@ -1111,13 +1170,15 @@ export class Simulation {
   for(const x of (down?[p.x+3,p.x+12]:[p.x+8])){
    // A coin under the left foot ends PlayerBGCollision (collectTiles): no right-foot landing and no side check this row (4-2 df3651d6 row 32472, the corpus's one coin/block foot pair).
    // So does one under the right foot when the left finds nothing (smb-fast 6f1d6800 row 18765: coin at the right foot, used block beside the head, $0490 stays $FF and x keeps moving).
-   if(down&&!water&&[194,195].includes(this.tiles.get(`${Math.floor(x/16)},${Math.floor(edge/16)}`)!)){this.coinEndsCollision=true;break;}
+   const rawFootId=down?this.tiles.get(`${Math.floor(x/16)},${Math.floor(edge/16)}`):undefined;
+   if(down&&!water&&(rawFootId===194||rawFootId===195)){this.coinEndsCollision=true;break;}
+   if(down&&(rawFootId===95||rawFootId===96))break;
    const tile=this.collisionAt(x,edge,!down&&(this.area.theme==='water'||hiddenBlockBumps(p.y)));
    const pipeTop=down?this.pipeTopAt(x,oldY,edge):undefined;
    // A foot deep in a resting springboard cell is pushed like a wall (2-1 mood rows 12473-12474: right foot 6 px into the top cell, x -1, speed 0).
    if(down&&!tile&&pipeTop===undefined&&this.area.theme!=='water'){const spring=this.springSideAt(x,edge);if(spring){if(Math.floor(p.y)-(spring.y+Math.floor((edge-spring.y)/16)*16)>=FOOT_LAND_DEPTH){this.footPush();break;}if(dy>0)this.springFeet=spring.spec;}}
-   // HeadChk finds the flagpole ($24/$25) solid: a rising head in its cell sounds the bump before the side check grabs the pole (fb8156cb 1-1 RAM 1618: speed -1 -> 1, $FF $02)
-   if(!down&&nativeHead&&!tile&&hiddenBlockBumps(p.y)&&[0x24,0x25].includes(this.tileAt(x,edge)))this.soundQueues[0]=0x02;
+   // HeadChk finds the flagpole ($24/$25) solid: a rising head in its cell sounds the bump and sets vertical speed to 1+frac before the side check grabs the pole (fb8156cb 1-1 RAM 1618: speed -1 -> 1, $FF $02)
+   if(!down&&nativeHead&&!tile&&hiddenBlockBumps(p.y)&&[0x24,0x25].includes(this.tileAt(x,edge))){this.soundQueues[0]=0x02;this.bumpHead(dy,1,gravity);break;}
    if(!tile&&pipeTop===undefined)continue;
    if(tile&&this.area.theme==='water'&&down&&(waterFeet-tile.y>=SWIM_WALL_DEPTH||this.water.contactSpeed<0))continue;
    if(down&&tile&&this.area.theme!=='water'&&Math.floor(p.y)-tile.y>=FOOT_LAND_DEPTH){this.footPush();break;}
@@ -1143,7 +1204,7 @@ export class Simulation {
  private hitBlock(x:number,y:number,id:number,piece?:TilePiece){
   // a solid cell (SolidMTileUpperExt) sounds the bump on every hit, also within the 16 rows that keep a block from being hit again (c5bffc74 RAM 7739)
   const key=`${x},${y}`;if(this.bump.has(key)){if(id>=[0x10,0x61,0x88,0xc4][id>>6])this.soundQueues[0]=0x02;return;}this.bump.set(key,0);if(!this.nativeBlockBounce&&this.area.theme!=='water'&&id<[0x10,0x61,0x88,0xc4][id>>6])this.queueBlockMetatile(key,null);if(id!==196&&this.area.theme!=='water'&&id<[0x10,0x61,0x88,0xc4][id>>6])this.blockBounceTimer=16;if(id===196&&!piece)this.usedBlockRehits.add(key);
-  if(id===96)this.activatedHidden1ups.add(`${this.currentPlayer}/${this.level.id}/${this.area.id}/${key}`);
+  if(id===96){this.hidden1UpFlag=false;this.activatedHidden1ups.add(`${this.currentPlayer}/${this.level.id}/${this.area.id}/${key}`);}
   const p=this.player;
   // Native CheckTopOfBlock (BumpBlock and BrickShatter): a coin ($C2) right above a bumped block is taken with it, +200 and a coin at once (1-2 v2 row 865: col 59 C2 -> 0, brick 52 -> 23).
   const above=`${x},${y-1}`;if(!piece&&isHitBlock(id)&&id!==196&&this.tiles.get(above)===COIN_TILE){this.tiles.delete(above);this.parserVramBusy=true;this.paletteRemove=true;this.coin();this.spawnNativeAboveBlockCoin(x,y);}
@@ -1190,7 +1251,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(newNativeBlock){const old=this.blockGraphics.findIndex(b=>b.slot===nativeBlock.slot);if(old>=0)this.blockGraphics.splice(old,1);this.blockGraphics.push({slot:nativeBlock.slot,key,x:nativeBlock.x,y:y*16,metatile:this.brokenBrick?.key===key?0:(piece?.id??this.tiles.get(key)??0),pictureY:undefined,replace:nativeBlock.state===0x12});}
   // EnemyToBGCollisionDet only stuns a walker when BumpBlock wrote $23.
   // Solid tree/stone head contact does not create that native marker.
-  if(bumpedNativeBlock)for(const e of this.enemies)if(e.active&&!e.dead&&e.kind!=='goomba'&&!(e.kind==='hammerBro'&&e.nativeId===5)&&e.kind!=='blooper'&&!(e.kind==='cheep'&&e.swim)&&Math.abs(e.y-y*16)<3&&Math.abs(e.x-x*16)<18){e.dead=1;e.vy=-3;this.floateyScore(100);}
+  if(bumpedNativeBlock)for(const e of this.enemies)if(e.active&&!e.dead&&!['goomba','koopa','redKoopa','beetle'].includes(e.kind)&&!(e.kind==='hammerBro'&&e.nativeId===5)&&e.kind!=='blooper'&&!(e.kind==='cheep'&&e.swim)&&Math.abs(e.y-y*16)<3&&Math.abs(e.x-x*16)<18){e.dead=1;e.vy=-3;this.floateyScore(100);}
  }
  /** ProcessPlayerAction (src/player-anim.ts): the pose kind and frame from the native Player_State at the end of the frame (ground, jump,
   * walk-off fall), the speed byte, Left/Right (dropped by Down on the ground), Player_XSpeedAbsolute and the moving/facing directions. */
@@ -1301,26 +1362,63 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   return Array.from({length:bar.length},(_,n)=>({x:bar.x+Math.cos(angle)*n*8,y:bar.y+Math.sin(angle)*n*8}));
  }
  private collideFirebar(bar:FirebarSpec,camera=this.camera){
-  const p=this.player;
-  for(const flame of this.firebarCenters(bar,camera))if(nativeFirebarHit(flame,camera,this.firebarMarioScreenX,p.y,p.size>0&&!p.duck))this.hurt();
+  const p=this.player,vy=bar.visualOffsetY??0;
+  for(const flame of this.firebarCenters(bar,camera))if(nativeFirebarHit(vy?{x:flame.x,y:flame.y+vy}:flame,camera,this.firebarMarioScreenX,p.y,p.size>0&&!p.duck))this.hurt();
  }
  /** Native coin pickup points (accept/reject grid of Mario against coin tiles, small Mario, model runs + route): feet x+3/x+12 at the feet row (dy >= 0), body x+13 at feet-8 (dx -13 accepted, -14 not; dy <= 23), head x+8 at feet-14 (dy <= 29).
   * The left body points are BlockBuffer_X_Adder $02 (feet-8, and feet-24 for big Mario), as the right ones are $0D: 3-2 v2 row 369, small Mario at x 909.56 takes the coin at column 56 with x+2 = 911.
   * PlayerBGCollision probes head, left foot, right foot, then each side top to bottom, and a coin (HandleCoinMetatile) ends the routine: one coin per row
   * (2-2 v2 rows 1323/1324, two coins one row apart). */
- private collectTiles(){const p=this.player,big=this.height>16,px=p.x-(this.swimActive?this.swimPull:0),py=p.y-(this.swimActive?this.water.whirlMoved:0),points=[[px+8,py-this.height-2],[px+3,py],[px+12,py],...big?[[px+2,py-24]]:[],[px+2,py-8],...big?[[px+13,py-24]]:[],[px+13,py-8]];for(const [x,y] of points){
+ private collectTiles(){const p=this.player,big=this.height>16,px=p.x-(this.swimActive?this.swimPull:0),py=p.y-(this.swimActive?this.water.whirlMoved:0),points=[[px+8,py-this.nativeHeadProbe(this.height)],[px+3,py],[px+12,py],...big?[[px+2,py-24]]:[],[px+2,py-8],...big?[[px+13,py-24]]:[],[px+13,py-8]];for(const [x,y] of points){
   const col=Math.floor(x/16),row=Math.floor(y/16),key=`${col},${row}`,id=this.tiles.get(key);
   if(id===194||id===195){this.tiles.delete(key);this.parserVramBusy=true;this.paletteRemove=true;this.coin();return;}
  }}
- private coin(){this.blockUpdateBusy=this.graphicsBuffer1=true;this.coins++;this.emit('sfx_coin');if(this.coins>=100){this.coins-=100;this.lives++;this.emit('sfx_1up');}this.addScore(200);}
+ private coin(){this.blockUpdateBusy=this.graphicsBuffer1=true;if(this.level.id.endsWith('-3'))this.coinTallyFor1Ups++;this.coins++;this.emit('sfx_coin');if(this.coins>=100){this.coins-=100;this.lives++;this.emit('sfx_1up');}this.addScore(200);}
  private vineKey(id:string){return `${this.currentPlayer}/${this.level.id}/${this.area.id}/${id}`;}
  private growVines(){
   for(const vine of this.vines)if(vine.growing){vine.height=Math.min(vine.baseY-vine.topY,vine.height+VINE_PHYSICS.growth);vine.nativeHeight=Math.min(vine.baseY-vine.topY,(vine.nativeHeight??0)+((this.random.frame&3)>=2?1:0));vine.growing=vine.height<vine.baseY-vine.topY;this.vineProgress.set(this.vineKey(vine.id),vine.height);}
  }
  private moveOnVine(b:Set<Button>,jump:boolean):'climbing'|'transition'|undefined{
-  const p=this.player;
+  const p=this.player,nativeVine=/^[1-8]-[1-4]$/.test(this.level.id);
   if(this.entryVineActive)return this.moveThroughVineEntry();
   if(this.autoVineActive){b=new Set<Button>(['up']);jump=false;}
+  if(nativeVine){
+   const vine=this.climbingVine;if(!vine){p.climbing=false;return;}
+   if(!this.autoVineActive&&vine.autoClimbFeetY!==undefined&&p.y<=vine.autoClimbFeetY){this.autoVineActive=true;b=new Set<Button>(['up']);}
+   const onFloor=Boolean(this.collisionAt(p.x+8,p.y));
+   const away=(p.facing<0&&b.has('right'))||(p.facing>0&&b.has('left'));
+   const toward=(p.facing<0&&b.has('left'))||(p.facing>0&&b.has('right'));
+   const side=b.has('left')||b.has('right');
+   const climbTimer=this.timerBank.get(0x09);
+   if(!this.autoVineActive&&away&&!b.has('up')&&!b.has('down')&&(climbTimer===0||onFloor)){
+    this.climbingVine=undefined;this.vineDetached=true;p.climbing=false;p.grounded=onFloor;
+    p.x+=p.facing<0?4:-4;p.vy=0;this.walkingOff=!onFloor;this.jumpArc=false;this.bouncing=false;this.motor.reset(0,p.facing<0?-1:1,0,0);
+    return 'climbing';
+   }
+   if(!this.autoVineActive&&toward&&!b.has('up')&&!b.has('down')&&climbTimer===0){
+    p.facing=p.facing<0?1:-1;
+   }
+   p.climbing=true;p.duck=false;p.grounded=false;p.vx=0;p.vy=0;p.x=vine.x+(p.facing>0?-7:7);this.playerControlRow(side);
+   if(vine.to&&vine.spawn&&vine.transitionFeetY!==undefined&&b.has('up')&&Math.floor(p.y)<=vine.transitionFeetY+3){
+    p.vy=-1;
+    const binding=nativeAreaBindings(this.level).bindings.find(x=>x.area===vine.to);
+    if(binding){
+     this.pipeLoad={target:{area:vine.to,spawn:vine.spawn,camera:vine.camera,direction:'vine',frames:0},alternate:2,header:nativePhysicalAreas[binding.code].header[0],page:0,offset:binding.offset};
+     this.tickIntervalTimers();this.beginPipeAreaLoad();return 'transition';
+    }
+    this.enterArea(vine.to,vine.spawn,vine.camera);return 'transition';
+   }
+   const dy=b.has('up')?-VINE_PHYSICS.climbUp:b.has('down')?VINE_PHYSICS.climbDown:0;
+   if(dy<0){p.y=this.autoVineActive?p.y+dy:Math.max(vine.baseY-vine.height,p.y+dy);const yn=Math.floor(p.y)-32;p.vy=this.autoVineActive||(yn<=34&&yn>=32)?-1:1;}
+   else if(dy>0){
+    const floor=this.collisionAt(p.x+8,p.y+dy);
+    if(floor&&p.y<=floor.y){p.y=floor.y;p.vy=0;}
+    else{p.y+=dy;p.vy=1;if(p.y-this.height>=vine.baseY){this.climbingVine=undefined;p.climbing=false;return;}}
+   }
+   p.anim+=Math.abs(dy);
+   if(vine.autoClimbFeetY!==undefined&&p.y<=vine.autoClimbFeetY)this.autoVineActive=true;
+   return 'climbing';
+  }
   if(!b.has('up')&&!b.has('down'))this.vineDetached=false;
   if(!this.climbingVine&&!this.vineDetached&&(b.has('up')||b.has('down'))){
    this.climbingVine=this.vines.find(v=>v.height>0&&overlap(p.x+3,p.y-this.height,10,this.height,v.x,v.baseY-v.height,14,v.height));
@@ -1346,8 +1444,28 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   return 'climbing';
  }
  private moveThroughVineEntry():'climbing'{
-  const p=this.player,vine=this.climbingVine!,entry=this.area.entryVine!;
+  const p=this.player,vine=this.climbingVine!,entry=this.area.entryVine!,nativeVine=/^[1-8]-[1-4]$/.test(this.level.id);
   p.vx=0;p.duck=false;p.grounded=false;
+  if(nativeVine){
+   if(this.entryVineStage==='grow'){
+    p.vy=0;p.climbing=false;
+    if(vine.height<96)return 'climbing';
+    this.entryVineStage='climb';
+   }
+   if(this.entryVineStage==='climb'){
+    p.climbing=true;p.facing=1;p.x=vine.x-8;p.vy=-1;p.y-=VINE_PHYSICS.climbUp;p.anim+=VINE_PHYSICS.climbUp;
+    if(Math.floor(p.y)<=entry.untilFeetY){
+     if(entry.exitRightX!==undefined){this.entryVineStage='right';this.entryVineWait=24;}else this.finishVineEntry();
+    }
+   }else if(this.entryVineStage==='right'){
+    if(this.entryVineWait>0){
+     p.x=vine.x+7;p.vy=0;p.climbing=true;p.facing=-1;this.entryVineWait--;
+    }else{
+     p.x=entry.exitRightX!;p.vy=0;p.facing=1;p.grounded=false;this.walkingOff=true;this.motor.reset(0,1,0);this.finishVineEntry();
+    }
+   }
+   return 'climbing';
+  }
   if(this.entryVineStage==='grow'){
    p.vy=0;p.climbing=false;
    if(vine.growing)return 'climbing';
@@ -1524,10 +1642,10 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  // While Mario shrinks, once the injury timer is below 240 the camera keeps scrolling by the last Player_X_Scroll (Mario stands still) until his
  // screen x is below 79 (2-1 371fe2fe rows 18250-18282: scroll 1 from screen x 111 to 78; a3899256 rows 12384-12416: scroll 2 at 112, then 1, to 78).
  /** The last two shrink frames: Mario's own step runs, without the scroll handler ($06ff and the camera hold) or the timers. */
- private get shrinkEndStep(){return this.powerChange?.kind==='shrink'&&this.powerChange.remaining<=2;}
+ private get shrinkEndStep(){return this.powerChange?.kind==='shrink'&&(this.powerChange.steps??0)>=10;}
  private shrinkScroll(){
-  const scroll=this.playerXScroll<128?this.playerXScroll:0,screenX=Math.floor(this.player.x)-Math.floor(this.camera);
-  if(this.powerChange?.kind!=='shrink'||this.powerChange.remaining>=40||this.shrinkEndStep||this.areaControls.locked||this.sideCollisionTimer>0||scroll===0||screenX<79)return;
+  const raw=(this.playerXScroll+this.platformScroll)&255,scroll=raw<128?raw:0,screenX=this.waterScrollX;
+  if(this.powerChange?.kind!=='shrink'||this.powerChange.remaining>=40||this.shrinkEndStep||this.areaControls.locked||this.sideCollisionTimer>0||scroll===0||screenX<80)return;
   this.camera+=screenX>=112||scroll<2?scroll:scroll-1;
  }
  private restartToTitle(){const frame=this.frame,row=this.lifeRow,frozen=this.lifeFrozen;this.reset();this.frame=frame;this.lifeRow=row;this.lifeFrozen=frozen;}
@@ -1664,7 +1782,10 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  private nativeBulletBillCheck(e:Enemy){
   e.bbCheck=false;
   const d=Math.floor(e.x)-Math.floor(this.player.x);
-  if(Math.floor(this.camera)-Math.floor(e.x)>=8||e.x-this.camera>BULLETS.cannonScreenRight||d>=BULLETS.cannonEraseLeft&&d<=BULLETS.cannonEraseRight){this.eraseBulletObject(e);return;}
+  // BulletBillHandler does PlayerEnemyDiff (A = low byte, C = e.x >= p.x), then ADC #$28 (no CLC), CMP #$50, BCC Erase:
+  // wraps 8-bit so a cannon 215..255 px right of Mario also erases (e.g. 5-1 cannon at 2720, Mario at 2485 -> d=235 -> (235+1+40)&255 = 20 < 80).
+  const tooClose=((d+(d>=0?1:0)+0x28)&255)<0x50;
+  if(Math.floor(this.camera)-Math.floor(e.x)>=8||e.x-this.camera>BULLETS.cannonScreenRight||tooClose){this.eraseBulletObject(e);return;}
   this.soundQueues[1]=0x08; // the launch queues Sfx_Blast (1d3cb409 5-1 RAM 43516: state 0 -> 1, $FE $08)
   e.cannonFrameTimer=10;if(e.enemySlot!==undefined)this.slotFrameTimers[e.enemySlot]=10;e.vx=(d<0?1:-1)*Math.abs(e.vx);e.x+=Math.sign(e.vx)*BULLETS.speed;
 
@@ -1707,7 +1828,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   const generator=this.frenzyDue;this.frenzyDue=undefined;if(!generator)return;
   if(!this.frenzyOpen&&this.camera>=generator.fromCamera!&&this.camera<generator.toCamera!&&this.parserClock.task===6)this.frenzyOpen=true;
   if(this.frenzyOpen&&this.camera>=generator.toCamera!&&this.parserClock.task===3)this.frenzyOpen=false;
-  if(this.spinyTimer>0)return;
+  if(this.spinyTimer>0||this.slot5ErasedFrenzyFrame===this.frame)return;
   const shots=this.enemies.filter(e=>e.frenzy&&e.active&&!e.slotFreed&&e.dead<100);
   let going=this.enemies.find(e=>e.frenzy&&e.goneFrame===this.frame);
   for(const e of shots)if(e.dead===0&&e.x+(e.age>1?BULLETS.speed:0)-this.camera<=-BULLETS.generatorRemoveLeft){this.eraseEnemy(e);going=e;}
@@ -1841,7 +1962,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  private passFishLoader(){
   const taken=new Set<number>(),l=this.fishLoader;if(!l||this.parserClock.blocked)return taken;const used=this.busyNativeSlots();
   // The placed actor that just took a slot is that slot's own parser record: its turn consumes it (7-3 5e981db3 RAM 62394: the Paratroopa at offset 18 loads into slot 4 and the cursor moves on).
-  for(let slot=0;slot<5;slot++){if(used.has(slot)&&!this.enemies.some(e=>e.active&&!e.slotFreed&&e.enemySlot===slot&&e.nativeOffset===l.stream.offset)||this.groupSlotsBefore[slot])continue;const ev=l.stream.next(this.camera-l.origin,this.secondaryHardMode,slot,()=>true);if(ev.kind!=='skip')break;taken.add(slot);} // a record dropped behind the right edge ends that slot's turn too (a97e9fe8 7-3 RAM 62012: $0739 $12 -> $14 on slot 1's turn, slot 1 stays free, slot 5 takes $14 and $078F reloads)
+  for(let slot=0;slot<5;slot++){if(used.has(slot)&&!this.enemies.some(e=>e.active&&!e.slotFreed&&e.enemySlot===slot&&e.nativeOffset===l.stream.offset)||this.groupSlotsBefore[slot])continue;const ev=l.stream.next(this.camera-l.origin,this.secondaryHardMode,slot,()=>true);if(ev.kind!=='skip')break;for(const e of this.enemies)if(!e.active&&e.nativeOffset===ev.offset)e.slotLost=true;taken.add(slot);} // a record dropped behind the right edge ends that slot's turn too (a97e9fe8 7-3 RAM 62012: $0739 $12 -> $14 on slot 1's turn, slot 1 stays free, slot 5 takes $14 and $078F reloads)
   return taken;
  }
  private updateFishFrenzy(){
@@ -1850,7 +1971,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(fish)this.freeNativeSlot(); // an enemy takes its native slot on the frame it activates (not when the timer next reads the slots): a later fish then sees the real free slot
   const skipped=this.passFishLoader();if(!fish)return;
   // CheckFrenzyBuffer follows placed data; EndFrenzy clears the source buffer.
-  if(this.nativeFrenzyTimer>0||this.parserClock.blocked)return;
+  if(this.nativeFrenzyTimer>0||this.parserClock.blocked||this.slot5ErasedFrenzyFrame===this.frame)return;
   const F=FLYING_FISH.frenzy,bytes=this.random.bytes,used=this.busyNativeSlots();
   // A slot already visited while occupied cannot be revisited after its erasure.
   for(let s=0;s<5;s++)if(this.groupSlotsBefore[s]||skipped.has(s))used.add(s);
@@ -2027,7 +2148,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(e.dead||this.nativeTimersStopped)return false;
   const rawY=(Math.floor(e.y)-24)&255,key=`${Math.floor((Math.floor(e.x)+8)/16)},${Math.floor(e.y/16)}`;
   if(((rawY+0x3e)&255)<0x44||this.enemyBumpCells.get(key)!==0x23)return false;
-  this.enemyBumpCells.set(key,0);
+  this.enemyBumpCells.set(key,0);if(this.brokenBrick?.key===key){this.tiles.delete(key);this.brokenBrick=undefined;}
   e.dead=1;n.state=(n.state&0x10)|0x22;n.y-=2;n.speed=-4;e.nativeDir=Math.floor(e.x)-Math.floor(this.player.x)<0?-1:1;e.vx=e.nativeDir; // the move force is kept (b25cdc78 5-2 RAM 40924-40925: hit mid-jump with $0435 122, Y 120 frac 238 -> 115 frac 104, force 183)
   this.soundQueues[0]=0x08; // ShellOrBlockDefeat queues Sfx_EnemySmack
   this.floateyScore(1000);this.enemyPopup(1000,e);this.popups[this.popups.length-1].y=n.y-8;this.moveDefeatedHammerBro(e); // FloateyNum_Y = the Y after the 2-pixel lift, counted down once that frame (all three: Y 120 -> $011E 117, OAM 109)
@@ -2141,8 +2262,9 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(this.nativeFrenzyTurn?.id===24){lak.fleeing=true;this.specialSlot5.frenzyBuffer=0;this.spinyBuffer=false;}
   if(lak.stopQueued&&(this.freeNativeSlot()<5||!this.specialSlot5.flag)){lak.fleeing=true;this.spinyBuffer=false;lak.stopQueued=false;}
  }
+ private slot5ErasedFrenzyFrame=-1;
  private syncSpecialPowerup(){
-  if(this.specialSlot5.id===46){const powerup=this.items.find(i=>['mushroom','flower','star','1up'].includes(i.kind));if(powerup){this.specialSlot5.state=powerup.nativePowerState??this.specialSlot5.state;this.specialSlot5.x=Math.floor(powerup.x);this.specialSlot5.y=Math.floor(powerup.y)-8;}else this.specialSlot5.erase();}
+  if(this.specialSlot5.id===46){const powerup=this.items.find(i=>['mushroom','flower','star','1up'].includes(i.kind));if(powerup){this.specialSlot5.state=powerup.nativePowerState??this.specialSlot5.state;this.specialSlot5.x=Math.floor(powerup.x);this.specialSlot5.y=Math.floor(powerup.y)-8;}else{this.specialSlot5.erase();this.nativeFrenzyTimer=this.spinyTimer=0;this.slot5ErasedFrenzyFrame=this.frame;}} // EraseEnemyObject($D8AF) with X=5 writes 0 to EnemyFrameTimer+5 ($078A+5 = $078F = FrenzyEnemyTimer), running in slot 5 after slots 0..4!
  }
  private specialAreaCommands():AreaControl[]{
   const decoded=nativeAreaControls.areas.find(a=>a.level===this.level.id&&a.area===this.area.id)?.commands??this.waterStreamCommands;
@@ -2183,14 +2305,14 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  /** The free slot that reaches CheckFrenzyBuffer: a placed Lakitu record held back by InitLakitu (pendingPlacedLakitu) and now left behind the screen
   * is skipped (Inc2B) on the lowest free slot's turn, and the next free slot reads the frenzy buffer (4-1, 18 smb-fast recordings: offset $0739 11 -> 13 and the egg in slot 2 above a Lakitu in slot 1, slot 0 free). */
  private frenzyNativeSlot(readOnly:boolean){
-  const slot=this.freeNativeSlot(false,readOnly),camera=Math.floor(this.camera+this.lakituScroll);
+  const slot=this.freeNativeSlot(true,readOnly),camera=Math.floor(this.camera+this.lakituScroll);
   if(slot>=5||!this.enemies.some(e=>!e.active&&!e.slotLost&&e.nativeId===17&&e.nativeColumn!<camera+255))return slot;
   let next=slot+1;while(next<5&&this.enemies.some(e=>e.enemySlot===next&&e.active&&!e.slotFreed&&(!e.dead||this.holdsNativeSlot(e))))next++;return next;
  }
  /** LakituAndSpinyHandler in the first free slot (CheckFrenzyBuffer): a slot below Lakitu's runs before Lakitu steps (pre-step x, last row's buffer), a higher one after.
   * The handler is not reached on the row after the camera crosses a 32 px boundary (AreaParserTaskNum, as for list objects: 6-1 row 775 holds the egg one row). */
  private spinyFrenzyAfter(bufferBefore:boolean){
-  if(this.phase==='flag'||this.spinyTimer>0||this.scrollCrossFrame===this.frame-1||this.pendingPlacedLakitu())return; // the flag step moves the enemies but, as before, runs no loader or frenzy
+  if(this.phase==='flag'||this.spinyTimer>0||this.slot5ErasedFrenzyFrame===this.frame||this.scrollCrossFrame===this.frame-1||this.pendingPlacedLakitu())return; // the flag step moves the enemies but, as before, runs no loader or frenzy
   let slot=this.frenzyNativeSlot(false);const lakitu=this.enemies.find(e=>e.kind==='lakitu'&&e.active&&!e.dead);if(slot>=5)return;
   let low=lakitu?.enemySlot!==undefined&&slot<lakitu.enemySlot;
   // Every free slot reads the buffer in turn: with none set before Lakitu steps, a free slot above his takes the egg (4-1 smb-fast e251c69a RAM 29095: Lakitu in slot 3, slots 1, 2 free, egg in slot 4).
@@ -2533,11 +2655,12 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  }
  private updatePlatforms(oldBottom:number,scroll=0,platforms=this.area.platforms??[]){
   const p=this.player;
-  for(const platform of platforms){
+  const ordered=platforms.length>1?[...platforms].sort((a,b)=>(this.platformSlots.get(a)??99)-(this.platformSlots.get(b)??99)):platforms;
+  for(const platform of ordered){
    const prior=this.platformContactPosition(platform,this.platformFrame-1,scroll),now=this.platformMotion.collisionPosition(platform,this.platformFrame);
    // ProcLPlatCollisions reads the player box cached before BG collision and late whirlpool gravity.
    const pose=this.area.theme==='water'?this.waterCollisionPose:undefined,width=this.platformWidth(platform),small=nativeSmallPlatform(platform,this.platformMotion.context);
-   const x=pose?.x??p.x,feet=pose?pose.y+32:p.y;
+   const x=pose?.x??this.platformPlayerPose?.x??p.x,feet=pose?pose.y+32:this.platformPlayerPose?.feet??p.y;
    if(pose&&feet>=32&&feet<240&&this.water.contactSpeed<0){
     for(const offset of small?[0,128]:[0]){
      const surface={x:prior.x,y:small?(Math.floor(prior.y)+offset)&255:prior.y};if(small&&surface.y<32)continue;
@@ -2560,8 +2683,10 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
     }
     continue;
    }
-   if(p.y!==oldBottom)this.landingFraction=p.y-Math.floor(p.y);
-   p.y=box?(Math.floor(now.y)+box)&255:now.y;p.vy=0;p.grounded=true;this.bouncing=false;this.jumpArc=false;this.runJump=false;this.mediumJump=false;this.landJump='inactive';p.x+=Math.floor(now.x)-Math.floor(this.platformMotion.collisionPosition(platform,this.platformFrame-1).x);this.platformMotion.contact(platform,this.platformFrame);if(pose){this.water.land();p.vy=this.water.speed+this.water.force/256;}
+   if(!p.grounded&&(p.y!==oldBottom||p.vy!==0))this.landingFraction=p.y-Math.floor(p.y);
+   this.platformMotion.contact(platform,this.platformFrame);
+   const landedNow=this.platformMotion.collisionPosition(platform,this.platformFrame);
+   p.y=box?(Math.floor(landedNow.y)+box)&255:Math.floor(landedNow.y);p.vy=0;p.grounded=true;this.bouncing=false;this.jumpArc=false;this.runJump=false;this.mediumJump=false;this.landJump='inactive';p.x+=Math.floor(landedNow.x)-Math.floor(this.platformMotion.collisionPosition(platform,this.platformFrame-1).x);if(pose){this.water.land();p.vy=this.water.speed+this.water.force/256;}
    // native lifts carry the rider by their whole-pixel step and leave his sub-pixel alone (1-3 f573, 6-3 f268: a fractional carry put x 0.45 off on the landing row)
   }
  }
@@ -2614,10 +2739,11 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   const kinds=['goomba','koopa','redKoopa','beetle','paratroopa','spiny'],bodies=[],bySlot=new Map<number,Enemy>();
   for(const [index,e] of this.enemies.entries()){
    const slot=e.enemySlot??index,from=stepFrom.get(e);
-   const corpse=e.squashed&&e.dead<90; // a flat Goomba still occupies its native slot until its erase (the remake's slot accounting may have let it go)
+   const erasedThisFrame=Boolean(e.squashed&&e.dead>=90&&e.erasedFrame===this.frame);
+   const corpse=e.squashed&&(e.dead<90||erasedThisFrame); // a flat Goomba still occupies its native slot until its erase (on its erase frame, EnemiesCollision runs for slot j before MoveNormalEnemy erases it, so lower slots i<j still see it while higher slots j'>j do not)
    if(!from||!e.active||slot>=5||e.slotFreed&&!corpse||!kinds.includes(e.kind)&&!(e.nativeFlight&&!e.dead)||e.movingShell||e.dead&&!corpse||corpse&&bySlot.has(slot))continue; // a leaping Cheep Cheep (Goomba-sized box) turns a walker it touches but keeps its own course (7-3 original row 692)
    const turns=!e.nativeFlight&&!e.dead&&!e.shell&&!(e.egg&&e.motion==='falling')&&(e.kind!=='paratroopa'||isGreenParatroopa(e)&&e.nativeId!==16&&(e.paratroopaMotion??'bounce')==='bounce'); // the horizontal flyer ($10) keeps its course (8bcc28f6 7-3 RAM 66953: slot 4 $10 touches slot 3's Cheep Cheep, X still 2427)
-   bodies.push({slot,x:Math.floor(from.x),y:Math.floor(from.y)-24,tall:e.kind!=='goomba'&&e.kind!=='spiny'&&!e.nativeFlight,turns,reacts:true});bySlot.set(slot,e);
+   bodies.push({slot,x:Math.floor(from.x),y:Math.floor(from.y)-24,tall:e.kind!=='goomba'&&e.kind!=='spiny'&&!e.nativeFlight,turns,reacts:true,erasedThisFrame});bySlot.set(slot,e);
   }
   // A frenzy Bullet Bill (id $08, below $15; a cannon shot is $33) is an EnemiesCollision body too; it never turns, but a walker it touches does (123771fa 5-3 RAM 43420,
   // 83121118 43661, 57f8b2ff 44374: the Goomba turns on the odd row its box meets the bullet's; a box left edge of x+2 or x+3 both fit, the Goomba-sized one is used).
@@ -2741,7 +2867,8 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    const right=bound!==undefined&&e.kind!=='piranha'&&!(e.egg&&e.motion==='falling')&&Math.floor(e.x)>=Math.floor(camera)+327+Number(bound-this.nativeAreaOffset>=0);
    if(bound===undefined||Math.floor(e.x)>=bound&&!right)continue;
    if(e.enemySlot!==undefined&&!e.slotFreed){if(e.pir){this.slotYSpeed[e.enemySlot]=e.pir.flag;this.slotYFraction[e.enemySlot]=e.pir.up;}else if(e.redFlight){this.slotYSpeed[e.enemySlot]=e.redFlight.speed&255;this.slotYFraction[e.enemySlot]=e.redFlight.fraction;}
-   else if(e.pod){this.slotYSpeed[e.enemySlot]=e.pod.speed&255;this.slotYFraction[e.enemySlot]=e.pod.fraction;}}
+   else if(e.pod){this.slotYSpeed[e.enemySlot]=e.pod.speed&255;this.slotYFraction[e.enemySlot]=e.pod.fraction;}
+   else if(e.bloop){this.slotYSpeed[e.enemySlot]=e.bloop.counter&255;}}
    this.eraseEnemy(e);if(e.kind==='bullet')e.goneFrame=this.frame;if(e.enemySlot===undefined||e.slotFreed)continue;e.slotFreed=true;this.slotReleaseFrame[e.enemySlot]=this.frame;
    if(e.nativeSwim||e.bloop){this.waterSlotPositions[e.enemySlot]={x:e.x,y:e.y-24,yHigh:1};this.slotSub[e.enemySlot]=Math.round((e.x-Math.floor(e.x))*256)&255;if(e.nativeSwim)this.slotYFrac[e.enemySlot]=e.nativeSwim.fraction;}
    if(Simulation.SUBPIXEL_WALKERS.includes(e.kind)||e.kind==='spiny'||e.kind==='bullet'||e.kind==='lakitu')this.slotSub[e.enemySlot]=e.redFlight?.originalY??(Math.round((e.x-Math.floor(e.x))*256)&255); // a Lakitu leaving behind the left edge leaves its $0401 too (a97e9fe8 8-2 RAM 71008: slot 1 keeps 208, which the Bullet Bill at 71084 and the Paratroopa loaded at 71146 inherit)
@@ -2757,6 +2884,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    if(e.defeat)Object.assign(m,e.defeat);
    else if(e.hbro){Object.assign(m,{speed:e.hbro.speed,force:e.hbro.force,fraction:e.hbro.fraction});this.slotYSpeed[e.enemySlot]=e.hbro.speed&255;this.slotYFraction[e.enemySlot]=this.slotYFrac[e.enemySlot]=e.hbro.fraction;this.slotFrameTimers[e.enemySlot]=e.hbro.frameTimer;}
    else if(e.nativeSwim&&!e.dead){Object.assign(m,{speed:0,force:e.nativeSwim.originY,fraction:e.nativeSwim.fraction});this.slotYSpeed[e.enemySlot]=0;this.slotYFraction[e.enemySlot]=this.slotYFrac[e.enemySlot]=m.fraction;}
+   else if(e.bloop&&!e.dead){m.speed=e.bloop.counter;m.force=e.bloop.force;this.slotYSpeed[e.enemySlot]=e.bloop.counter&255;}
    else if(e.nativeFlight&&e.pod&&!e.dead){Object.assign(m,{speed:e.pod.speed,force:e.pod.force,fraction:e.pod.fraction});this.slotYSpeed[e.enemySlot]=m.speed&255;this.slotYFraction[e.enemySlot]=this.slotYFrac[e.enemySlot]=m.fraction;}
    else if(e.pir)Object.assign(m,{speed:e.pir.flag,force:e.pir.down,fraction:e.pir.up});
    else if(e.fall&&(!e.dead||e.squashed&&e.dead<90))Object.assign(m,e.fall);
@@ -2784,6 +2912,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    if(e.redFlight){this.slotYSpeed[e.enemySlot]=e.redFlight.speed&255;this.slotYFraction[e.enemySlot]=e.redFlight.fraction;}
    else if(e.pod){this.slotYSpeed[e.enemySlot]=e.pod.speed&255;this.slotYFraction[e.enemySlot]=e.pod.fraction;}
    else if(e.pir){this.slotYSpeed[e.enemySlot]=e.pir.flag;this.slotYFraction[e.enemySlot]=e.pir.up;}
+   else if(e.bloop){this.slotYSpeed[e.enemySlot]=e.bloop.counter&255;}
    else if(e.kind==='piranha'){const phase=(e.age+e.phase!)%PIRANHA.periodNativeFrames;this.slotYSpeed[e.enemySlot]=Number(PIRANHA.stages.find(s=>phase>=s.fromPhaseInclusive&&phase<s.toPhaseExclusive)!.velocity!==0);}
    if(!walker&&e.kind!=='bullet')continue; // Bullet Bills also write the slot's horizontal fraction; stationary objects leave it intact
    this.slotSub[e.enemySlot]=e.redFlight?.originalY??(Math.round((x-Math.floor(x))*256)&255);
@@ -2802,7 +2931,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(slot===5){Object.assign(this.specialSlot5,{flag:(this.specialSlot5.flag+1)&255,id:50,x:spring.x,y:spring.y-24,yHigh:1});this.items=this.items.filter(i=>!['mushroom','flower','star','1up'].includes(i.kind));}
  }
  private releaseNativeSprings(onlySlot?:number){
-  for(const [spring,slot]of this.springSlots)if((onlySlot===undefined||slot===onlySlot)&&spring.x<Math.floor(this.camera)-72){this.springSlots.delete(spring);if(slot<5)this.slotReleaseFrame[slot]=this.frame;else if(this.specialSlot5.id===50)this.specialSlot5.erase();}
+  for(const [spring,slot]of this.springSlots)if((onlySlot===undefined||slot===onlySlot)&&spring.x<Math.floor(this.camera)-72){this.springSlots.delete(spring);if(slot<5)this.slotReleaseFrame[slot]=this.frame;else if(this.specialSlot5.id===50){this.specialSlot5.erase();this.nativeFrenzyTimer=this.spinyTimer=0;this.slot5ErasedFrenzyFrame=this.frame;}}
  }
  private advanceCastleFlagParser(){
   const stream=castleFlags.areas.find(a=>a.level===this.level.id&&a.area===this.area.id);
@@ -2885,7 +3014,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   }
  }
  private activateNativePlaced(e:Enemy,slot:number,column:number){
-    e.active=true;e.enemySlot=slot;if(this.placedActorStream)e.slotBorn=this.frame;e.graphicsVisible=false;e.graphicsFacing=-1;e.vx=e.nativeId===17?e.vx:e.nativeId===16?0:e.nativeId===14?-0.5:this.primaryHardMode?-0.75:-0.5;e.vy=0;
+    e.active=true;e.enemySlot=slot;if(this.placedActorStream||this.placedCastle)e.slotBorn=this.frame;e.graphicsVisible=false;e.graphicsFacing=-1;e.vx=e.nativeId===17?e.vx:e.nativeId===16?0:e.nativeId===14?-0.5:this.primaryHardMode?-0.75:-0.5;e.vy=0;
     e.x=column+(e.nativeId===15?0:this.slotSub[slot]/256);e.y=e.originY;
     const left=this.slotVertical[slot];
     // InitHammerBro/SetBBox clears throw/X speed and Y speed/force, retaining frame/jump timers and fractional bytes.
@@ -2923,15 +3052,16 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   const binding=nativeAreaBindings(this.level).bindings.find(b=>b.area===this.area.id);if(!binding)return;
   const physical=nativePhysicalAreas[binding.code],type=this.area.theme==='water'?0:this.area.theme==='underground'?2:this.area.theme==='castle'?3:1;if(physical.type!==type)return;
   const bytes=nativeEnemyBytes(physical.enemy);if(!bytes)return;
-  const records=nativeEnemyRecords(bytes),supported=new Set([3,6,15,23,37,40]),castleSupported=new Set([12,21,27,28,29,30,31,40,41,43,44,45,53]);
-  this.placedCastle=type===3&&records.length>0&&records.every(r=>castleSupported.has(r.id));
+  const records=nativeEnemyRecords(bytes),supported=new Set([3,6,15,23,37,40]),castleSupported=new Set([5,12,21,27,28,29,30,31,40,41,43,44,45,53]);
+  this.placedCastle=type===3&&records.length>0&&records.filter(r=>r.x+binding.offset>=255).every(r=>castleSupported.has(r.id));
   const mixedWalkers=nativeMixedWalkerScene(records,binding.offset,this.area.enemies);
   // These physical streams share ProcessEnemyData with the ordinary actors in ascending native slots.
   this.placedActorStream=Boolean(mixedWalkers&&records.every(r=>r.id<21||r.id>=0x37&&r.id<0x3f));
   if(!this.placedCastle&&!mixedWalkers&&(!records.some(r=>r.id===23)||!records.every(r=>supported.has(r.id))))return;
-  if(this.placedCastle&&records.some(r=>r.id>=27&&r.id<=31)&&!this.firebarSlots){this.placedCastle=false;return;}
+  if(this.placedCastle&&records.some(r=>r.x+binding.offset>=255&&r.id>=27&&r.id<=31)&&!this.firebarSlots){this.placedCastle=false;return;}
   for(const r of records){
-   if(this.placedCastle&&(r.id===12||r.id===45||r.id===21||r.id===53||r.id>=27&&r.id<=31))continue;
+   if(this.placedCastle&&r.x+binding.offset<255)continue;
+   if(this.placedCastle&&(r.id===5||r.id===12||r.id===45||r.id===21||r.id===53||r.id>=27&&r.id<=31))continue;
    if(mixedWalkers&&(r.id<21||r.id>=0x37&&r.id<0x3f))continue;
    if(r.id===23||r.id===52){if(!this.frenzyControllers.some(c=>c.offset===r.offset))return;}
    else if([37,38,39,40,41,43,44].includes(r.id)){
@@ -2940,6 +3070,8 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   }
   if(mixedWalkers)this.enemies=[...this.enemies.filter(e=>!ordinaryWalker(e.kind)&&!(this.placedActorStream&&e.kind==='hammerBro')),...mixedWalkers.map(spec=>this.makeEnemy(spec))];
   if(this.placedCastle)for(const r of records){
+   if(r.x+binding.offset<255)continue;
+   if(r.id===5){let e=this.enemies.find(e=>e.kind==='hammerBro'&&Math.abs(e.x-(r.x+binding.offset))<=32);if(!e){e=this.makeEnemy({kind:'hammerBro',x:r.x+binding.offset,y:r.y+24});this.enemies.push(e);}e.nativeId=5;e.nativeOffset=r.offset;e.nativeColumn=r.x+binding.offset;e.originY=r.y+24;}
    if(r.id===12||r.id===45){let e=this.enemies.find(e=>e.kind===(r.id===12?'podoboo':'bowser')&&e.originX===r.x+binding.offset);if(!e){e=this.makeEnemy({kind:r.id===12?'podoboo':'bowser',x:r.x+binding.offset,y:r.id===12?282:r.y+32});this.enemies.push(e);}e.nativeId=r.id;e.nativeOffset=r.offset;e.nativeColumn=r.x+binding.offset;}
    if(r.id>=27&&r.id<=31){const x=r.x+binding.offset+8,y=r.y+8;let bar=this.area.firebars?.find(b=>b.x===x&&b.y===y);if(!bar){bar={x,y,length:r.id===31?12:6,speed:(nativeFirebarParameters(r.id).direction?-1:1)*nativeFirebarParameters(r.id).speed/256*Math.PI/16};(this.area.firebars??=[]).push(bar);}this.placedBars.set(r.offset,bar);}
   }
@@ -2949,7 +3081,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  /** A frenzy Bullet Bill's bound check is its own slot's turn in the enemy loop, so it also runs on task-7 rows that block the enemy loader (5-3 smb-fast ba9b128f row 42493:
   * task $071F 7 -> 6, slot 3 x 1370 vs camera 1444 erased natively while the loader stood still; 89e72bd1, d09224d1, 1dfdd022 the same). */
  private eraseNativeFrenzyBullets(){
-  if(this.specialSlot5.id===8&&!this.enemies.some(e=>e.frenzy&&e.enemySlot===5&&e.active&&!e.slotFreed))this.specialSlot5.erase(); // a slot-5 shot gone on an earlier row frees slot 5
+  if(this.specialSlot5.id===8&&!this.enemies.some(e=>e.frenzy&&e.enemySlot===5&&e.active&&!e.slotFreed)){this.specialSlot5.erase();this.nativeFrenzyTimer=this.spinyTimer=0;this.slot5ErasedFrenzyFrame=this.frame;} // a slot-5 shot gone on an earlier row frees slot 5
   for(const e of this.enemies)if(e.frenzy&&e.kind==='bullet'&&e.active&&!e.slotFreed&&e.dead===0&&e.x+(e.age>1?BULLETS.speed:0)-this.camera<=-BULLETS.generatorRemoveLeft){this.eraseEnemy(e);e.slotFreed=true;e.goneFrame=this.frame;if(e.enemySlot!==undefined){this.slotReleaseFrame[e.enemySlot]=this.frame;this.slotSub[e.enemySlot]=Math.round((e.x-Math.floor(e.x))*256)&255;}}
  }
  private passNativePlacedStream(){
@@ -3091,6 +3223,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(this.waterEnemyStream){this.passNativeWaterStream();return;}
   for(const e of this.enemies){
    if(e.active||!(e.kind==='blooper'&&e.stroke||e.kind==='cheep'&&e.swim)||!this.nativeLoadsThisFrame(e)||e.spawnFrame!==undefined&&this.areaFrame<e.spawnFrame)continue;
+   if(this.fishLoader&&e.nativeOffset!==undefined&&e.x<Math.floor(this.camera)+255){e.slotLost=true;continue;}
    if(this.nativeSlotDenied(e))continue;
    e.active=true;this.takeNativeSlot(e);
    if(e.enemySlot===undefined){e.active=false;if(e.x<this.camera+256)e.slotLost=true;continue;}
@@ -3198,6 +3331,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    for(const e of self.enemies)if(e.enemySlot===undefined&&!cannonShot(e))yield e;
    for(const e of self.enemies)if(cannonShot(e))yield e;
   }
+  this.platformPlayerPose={x:p.x,feet:p.y};
   for(const e of this.placedActorStream?nativeActors():ordered){
    while(nativeSlot<=Math.min(5,e.enemySlot??5))this.visitNativeBankSlot(nativeSlot++,oldBottom);
    if((this.placedCastle||this.placedActorStream)&&e.slotBorn===this.frame&&(!e.nativeGroup||!e.graphicsVisible))continue;
@@ -3238,17 +3372,27 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    }
    // EnemyGfxHandler precedes EnemyToBGCollisionDet. ChkUnderEnemy reads
    // the bottom-middle (raw X+8/Y+$18), then consumes the temporary $23.
-   if(!e.dead&&e.kind==='goomba'){
+   if(!e.dead&&['goomba','koopa','redKoopa','beetle'].includes(e.kind)){
     const rawY=(Math.floor(e.y)-24)&255,key=`${Math.floor((Math.floor(e.x)+8)/16)},${Math.floor(e.y/16)}`;
     if(((rawY+0x3e)&255)>=0x44&&this.enemyBumpCells.get(key)===0x23){
-     this.enemyBumpCells.set(key,0);
+     this.enemyBumpCells.set(key,0);if(this.brokenBrick?.key===key){this.tiles.delete(key);this.brokenBrick=undefined;}
      const left=e.fall??(e.enemySlot===undefined?{speed:0,force:0,fraction:0}:this.slotVertical[e.enemySlot]);
      const n={...left,state:e.walkerState??0,y:rawY,xSpeed:Math.round(e.vx*16)&255,direction:e.vx<0?2:1};
-     const points=nativeGoombaBlockStun(n,Math.floor(e.x),Math.floor(p.x));
-     e.y=((Math.floor(e.y)-24)&~255)+n.y+24;e.vx=((n.xSpeed<<24)>>24)/16;e.direction=n.direction===1?1:-1;
-     e.defeat={y:e.y,speed:n.speed,force:n.force,fraction:n.fraction,timer:0};e.dead=1;e.squashed=false;e.walkerState=n.state;e.vy=n.speed+n.force/256;
-     this.soundQueues[0]=0x08; // ShellOrBlockDefeat queues Sfx_EnemySmack (8f90807f 1-1 RAM 780)
-     this.floateyScore(points);
+     if(e.kind==='goomba'){
+      const points=nativeGoombaBlockStun(n,Math.floor(e.x),Math.floor(p.x));
+      e.y=((Math.floor(e.y)-24)&~255)+n.y+24;e.vx=((n.xSpeed<<24)>>24)/16;e.direction=n.direction===1?1:-1;
+      e.defeat={y:e.y,speed:n.speed,force:n.force,fraction:n.fraction,timer:0};e.dead=1;e.squashed=false;e.walkerState=n.state;e.vy=n.speed+n.force/256;
+      this.soundQueues[0]=0x08; // ShellOrBlockDefeat queues Sfx_EnemySmack (8f90807f 1-1 RAM 780)
+      this.floateyScore(points);
+     }else{
+      // Koopa/Beetle bumped from below (SetStun): flips upside down into airborne shell (state 2, speed -3, vx +-1 away from Mario), landing as stationary shell (state 3).
+      const dir=((Math.floor(e.x)-Math.floor(p.x))&0x8000)?-1:1;
+      e.y=((Math.floor(e.y)-24)&~255)+((rawY-2)&255)+24;e.vx=dir;e.direction=dir;
+      e.shell=true;e.movingShell=false;e.walkerState=2;e.shellAge=0;e.shellChain=0;
+      e.fall={speed:-3,force:left.force,fraction:left.fraction};e.vy=-3+left.force/256;
+      this.soundQueues[0]=0x08;
+      this.floateyScore(100);
+     }
     }
    }
    if(e.dead&&!e.squashed){
@@ -3265,6 +3409,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
     if(e.nativeFlight&&e.pod){if(e.dead>=100||e.slotFreed)continue;if(e.y>=280){this.eraseBulletObject(e);continue;}nativeImposeGravity(e.pod,0x1c,3);e.y=e.pod.y+24;e.vy=e.pod.speed+e.pod.force/256;continue;}
     if(e.kind==='bullet'&&e.pod){if(e.dead>=100||e.slotFreed)continue;if(e.frenzy&&e.y>=280){this.eraseBulletObject(e,false);continue;} /* the frenzy Bullet Bill ($08) is erased at the start of its own turn, before FloateyNumbersRoutine: its number is neither drawn nor counted that row (ba9b128f 5-3 RAM 42201: slot 4 control 2 -> 0, timer stays 4) */nativeImposeGravity(e.pod,e.frenzy?0x1c:0x3d,3);e.y=e.pod.y;e.vy=e.pod.speed+e.pod.force/256;if(!e.frenzy&&e.y>=280)this.eraseBulletObject(e);continue;}
     e.dead++;
+    if(e.kind==='piranha')continue;
     if(e.dead>20||e.vy!==0){e.y+=e.vy;e.vy+=0.25;}continue;
    }
    const eraseGreenAfterMove=greenBounceSpec(e)&&e.y>=280;
@@ -3272,7 +3417,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    // EnemyGfxHandler clears ID14 to ID0 before the caller dispatches movement; its last pass is horizontal only.
    if(eraseGreenAfterMove){e.kind='koopa';e.nativeId=0;e.fall={speed:e.pod!.speed,force:e.pod!.force,fraction:e.pod!.fraction};delete e.pod;}
    // A leaping Cheep is never erased at the left edge, only when it falls below the screen (moods corpus: kept up to 317 px behind ScreenLeft, every erase at y page 2).
-   if(eraseWalkerAfterMove){e.walkerState=0;e.shellFalling=false;} // EraseEnemyObject clears state before the caller moves horizontally, leaving all vertical bytes intact.
+   if(eraseWalkerAfterMove){e.walkerState=0;e.squashed=false;e.shellFalling=false;} // EraseEnemyObject clears state before the caller moves horizontally, leaving all vertical bytes intact.
    if(e.kind==='bullet'?this.nativeBulletGone(e):this.nativeLeftBound(e)===undefined&&!(e.kind==='cheep'&&e.nativeFlight)&&e.x<this.camera-(e.kind==='lakitu'||e.kind==='spiny'||e.kind==='blooper'||e.kind==='cheep'||e.kind==='podoboo'?73:48)||(e.kind==='spiny'||e.kind==='cheep'?e.y>=280:e.y>280)&&e.kind!=='podoboo'&&!eraseWalkerAfterMove){this.eraseEnemy(e);if(e.kind==='bullet')e.goneFrame=this.frame;if((e.nativeFlight||e.nativeSwim)&&e.enemySlot!==undefined)this.leaveFlyingCheepSlot(e);continue;}
    const isWater=e.kind==='blooper'||e.kind==='cheep';
    const nativeWaterActor=this.area.theme==='water'&&isWater&&(e.swim||e.stroke);
@@ -3414,7 +3559,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    if(Math.floor(p.y)-32<0||Math.floor(p.y)-32>=0xd0)continue; // offscreen fall, with enemies still moving
    if(this.broClock%2!==0)continue; // PlayerEnemyCollision returns at once when FrameCounter $09 (broClock) is odd: no touch, stomp or star kill (25 of 25 native enemy-contact deaths are on even rows; 8-2 row 168)
    if(e.nativeBowser){
-    if(nativeBowserHit(e.nativeBowser,p,this.random.frame)){if(p.star){e.dead=1;e.vy=-4;this.floateyScore(200);this.emit('sfx_kick');}else this.hurt();}
+    if(nativeBowserHit(e.nativeBowser,p,this.random.frame,this.collisionBits,e.enemySlot)){if(p.star){e.dead=1;e.vy=-4;this.floateyScore(200);this.emit('sfx_kick');}else this.hurt();}
     continue;
    }
    if(e.kind==='hammerBro')continue; // native contact already preceded ProcHammerBro
@@ -3427,8 +3572,8 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    const ew=e.kind==='bowser'?32:16;
    if(e.unwingedAir&&e.vy===0&&e.unwingedAir!==this.frame)delete e.unwingedAir;
    let normalContact:true|undefined,normalStomp=false;
-   if(['goomba','koopa','redKoopa','beetle','paratroopa'].includes(e.kind)){
-    const camera=this.camera+this.lakituScroll,box=nativeNormalEnemyBox(Math.floor(priorX),Math.floor(priorY)-24,camera,this.nativeAreaOffset,e.kind==='goomba'),slot=e.enemySlot,n={bits:slot===undefined?0:this.collisionBits[slot]};
+   if(['goomba','koopa','redKoopa','beetle','paratroopa','piranha'].includes(e.kind)){
+    const camera=this.camera+this.lakituScroll,box=nativeNormalEnemyBox(Math.floor(priorX),Math.floor(priorY)-24,camera,this.nativeAreaOffset,e.kind==='goomba'||e.kind==='piranha'),slot=e.enemySlot,n={bits:slot===undefined?0:this.collisionBits[slot]};
     const action=nativePlayerEnemyLatch(n,{frame:this.broClock,engine:this.phase==='play'&&!this.entryVineActive&&!this.autoVineActive&&!this.area.autoWalk&&!(this.entryFalling&&this.area.entryFall?.native&&this.entryReadyAge<0)?8:0,playerY:Math.floor(p.y)-32,state:e.dead?32:e.walkerState??0,offscreen:box===undefined,player:this.hammerPlayerBox??nativePlayerBox(p.x,p.y,p.size,p.duck,camera),enemy:box,star:Boolean(p.star)});
     if(slot!==undefined)this.collisionBits[slot]=n.bits;
     if(action==='separate'){delete e.kickOverlap;continue;}
@@ -3454,7 +3599,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    if(p.star){e.dead=1;e.vy=-4;this.floateyScore(100);if(e.kind==='goomba')this.enemyPopup(100,e);this.emit('sfx_kick');continue;}
    const stompable=!['piranha','spiny','podoboo','bowser','blooper'].includes(e.kind);
    if(stompable&&(normalContact?normalStomp:(Math.floor(p.vy)>0||this.stompedThisStep)&&(oldBottom<=e.y+1||stompWindow===true||this.risingParatroopaStomp(e,p))||chkInj)){
-    if(chkInj&&!(Math.floor(p.vy)>0||this.stompedThisStep)){p.vy=this.stompBounceVy(p.vy,e.kind);if(p.grounded)this.groundStomp=true;} // SBnce only stores the speed byte; a rising Mario keeps his jump gravity.
+    if(this.landJump==='held'||(chkInj&&(p.grounded||p.vy<0)&&!this.stompedThisStep)){p.vy=this.stompBounceVy(p.vy,e.kind);if(p.grounded)this.groundStomp=true;} // SBnce only stores the speed byte; a rising Mario keeps his jump gravity.
     else{p.vy=this.stompBounceVy(p.vy,e.kind);this.bouncing=true;this.stompBounce();this.landJump='inactive';this.groundStomp=p.grounded;p.grounded=false;}
     // First Paratroopa contacts award 400; subsequent ordinary +100 is observed.
     // Nonzero-chain Paratroopa scoring remains an unmeasured fallback.
@@ -3482,6 +3627,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   // The stop-frenzy record is parsed whether or not its Lakitu still lives: with him defeated it only clears the Spiny buffer (8-2 bd15161f RAM 71265: Lakitu erased at 71206, slot 1 takes id $18, $06CB $12 -> 0, so no Lakitu reappears at 71992)
   if(!this.enemies.some(e=>e.kind==='lakitu'&&e.active&&!e.dead))for(const e of this.enemies)if(e.kind==='lakitu'&&e.stopFrenzyX!==undefined&&stopFrenzyParsed(e.stopFrenzyX,this.scrollCrossCamera,this.frame-this.scrollCrossFrame)&&(this.freeNativeSlot()<5||!this.specialSlot5.flag)){e.stopFrenzyX=undefined;this.spinyBuffer=false;this.specialSlot5.frenzyBuffer=0;}
   this.spinyFrenzyAfter(frenzy);
+  this.platformPlayerPose=undefined;
   this.rememberSlotVertical();
  }
  /** EnemiesCollision runs at the higher slot before PlayerEnemyCollision and movement. */
@@ -3617,6 +3763,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(enemySlot===undefined)this.advanceNativeBlockPictures();
   if(enemySlot===undefined)this.updateNativeMisc();
   for(const i of this.items){
+   if(i.kind==='fireball')continue;
    const slot=i.nativeFlame?.slot??(i.nativePowerState!==undefined?5:undefined);
    if(enemySlot!==undefined?slot!==enemySlot:slot!==undefined&&this.nativeBankItemFrame===this.frame)continue;
    if(i.nativeHammer||i.nativeCoin||i.nativeFlame?.born===this.frame)continue;
@@ -3650,17 +3797,63 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   this.items=this.items.filter(i=>i.life>0&&i.y<288&&(i.nativeFlame&&this.placedCastle?enemySlot!==undefined&&i.nativeFlame.slot!==enemySlot/* bounds at its own turn, after its move: the slot keeps that last sub-pixel (3-4 67829346 row 35003) */||Math.floor(i.x)>=Math.floor(this.camera+this.lakituScroll)-72:i.x>=this.camera-(i.nativeFlame?73:i.nativePowerState===undefined?32:72))&&(i.nativePowerState===undefined||i.x<this.camera+328&&Math.floor(i.y)-8<256)&&(!i.nativeFlame||i.age===0||Math.floor(i.x)<Math.floor(this.camera+(this.placedCastle?this.lakituScroll:0))+328)); // a falling power-up goes once its y passes 255 (2-1 ac9f2ef6 row 11319: y 254 -> 257, erased); a flame born past the right bound is erased too (1-4 mood row 13393: Bowser at screen 344, flame at 330)
   this.syncSpecialPowerup();
  }
- // Native fireball (rows evidence/local/power/f1.jsonl; RAM 0x24+s state, 0x8d+s x, 0xd5+s y, 0xa6+s speed): position then speed, 4 px/row at launch, gravity 80/256, cap 812/256, bounce at speed -3 with the ball on the floor; gone past the screen edges.
- private moveFireball(i:Item){
-  const arc=POWERUPS.fireballArc;i.y+=i.vy;
-  const floor=i.vy>0?this.collisionAt(i.x+4,i.y+8):undefined;
-  if(floor){i.y=floor.y-8;i.vy=arc.bounceSpeed;}else i.vy=Math.min(POWERUPS.fireballTerminalFallPixelsPerNativeFrame.value,i.vy+arc.gravity);
-  if(this.isSolid(i.x+(i.vx>0?7:0),i.y+4)||i.x<this.camera||i.x-this.camera>=arc.rightEdge)i.life=0;
-  this.fireballHits(i);
+ // Native fireball (ProcFireball_Bubble precedes EnemiesAndLoopsCore; RAM 0x24+s state, 0x8d+s x, 0xd5+s y, 0xa6+s speed, 0x43e+s force): gravity $50, cap 3, bounce at speed -3 keeping force/fraction; gone past the screen edges.
+ private fbSlotFrac=[0,0];private fbSlotForce=[0,0];
+ private updateFireballs(){
+  let any=false;
+  const p=this.player;
+  const fbs=this.items.filter(i=>i.kind==='fireball').sort((a,b)=>((b as Item&{fbSlot?:number}).fbSlot??0)-((a as Item&{fbSlot?:number}).fbSlot??0));
+  for(const i of fbs){
+   any=true;i.age++;i.life--;
+   if(i.exploding){if(--i.exploding<=0)i.life=0;continue;}
+   const fb=i as Item&{fbPending?:boolean;fbSlot?:number;fbMove?:{y:number;speed:number;force:number;fraction:number};drawY?:number};
+   if(i.age===1){this.fireballHits(i);continue;}
+   if(fb.fbPending){
+    fb.fbPending=false;
+    const fy=Math.floor(p.y)-28,slot=fb.fbSlot??0;
+    fb.y=fy;fb.fbMove={y:fy,speed:4,force:0x50,fraction:this.fbSlotFrac[slot]};
+    this.moveFireball(i);continue;
+   }
+   this.moveFireball(i);
+  }
+  if(any)this.items=this.items.filter(i=>i.kind!=='fireball'||(i.life>0&&i.y<288&&i.x>=this.camera-32));
  }
- private fireballHits(i:Item){
-    for(const e of this.enemies)if(e.active&&!e.dead&&e.kind!=='beetle'&&overlap(i.x,i.y,8,8,e.x,e.y-24,e.kind==='bowser'?32:16,24)){
-     i.life=0;if(e.kind==='bowser'&&--e.hp>0)break;e.dead=1;e.vy=-3;const award=e.kind==='bowser'?5000:e.kind==='koopa'?200:100;this.floateyScore(award);if(e.kind==='goomba'||e.kind==='koopa')this.enemyPopup(award,e);this.emit('sfx_kick');break;
+ private moveFireball(i:Item){
+  const arc=POWERUPS.fireballArc,fb=i as Item&{fbSlot?:number;fbMove?:{y:number;speed:number;force:number;fraction:number};drawY?:number},m=fb.fbMove;
+  let hitY:number;
+  if(m){
+   nativeImposeGravity(m,0x50,3);
+   if(fb.fbSlot!==undefined){this.fbSlotFrac[fb.fbSlot]=m.fraction;this.fbSlotForce[fb.fbSlot]=m.force;}
+   i.x+=i.vx;
+   hitY=m.y;fb.drawY=hitY;i.y=m.y;i.vy=m.speed+m.force/256;
+   const hit=this.collisionAt(i.x+4,hitY+8);
+   if(hit){
+    if(m.speed>=0&&(Math.floor(hitY+8)&15)<8){m.y=m.y&~7;i.y=m.y;m.speed=-3;m.force=0;i.vy=-3;}
+    else{i.exploding=7;i.vx=0;i.vy=0;}
+   }
+  }else{
+   i.x+=i.vx;i.y+=i.vy;hitY=i.y;
+   const hit=this.collisionAt(i.x+4,i.y+8);
+   if(hit){
+    if((Math.floor(i.y+8)&15)<8){i.y=hit.y-8;i.vy=arc.bounceSpeed;}
+    else{i.exploding=7;i.vx=0;i.vy=0;}
+   }else i.vy=Math.min(POWERUPS.fireballTerminalFallPixelsPerNativeFrame.value,i.vy+arc.gravity);
+  }
+  if(i.x<this.camera||i.x-this.camera>=arc.rightEdge)i.life=0;
+  if(i.life>0&&!i.exploding)this.fireballHits(i,hitY);
+ }
+ private fireballHits(i:Item,hitY=i.y){
+    const cam=Math.floor(this.camera+this.lakituScroll),relX=Math.floor(i.x)-cam;
+    if(relX<0||relX>=256)return;
+    if(this.random.frame&1)return;
+    const fbox:NativeBox=[relX&255,(Math.floor(hitY)+4)&255,(relX+8)&255,(Math.floor(hitY)+12)&255];
+    for(const e of this.enemies)if(e.active&&!e.dead&&e.kind!=='beetle'){
+     const ebox:NativeBox|undefined=e.kind==='bowser'
+      ?[(Math.floor(e.x)-cam)&255,(Math.floor(e.y)-32)&255,(Math.floor(e.x)-cam+32)&255,Math.floor(e.y)&255]
+      :nativeNormalEnemyBox(Math.floor(e.x),Math.floor(e.y)-24,cam,this.nativeAreaOffset,e.kind==='goomba'||e.kind==='piranha');
+     if(ebox&&nativeBoxesOverlap(ebox,fbox)){
+      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='bowser'&&--e.hp>0)break;if(e.kind==='piranha'){e.dead=1;e.vy=0;e.vx=0;e.walkerState=0x22;}else if(e.kind==='bowser'){e.dead=1;e.vy=-3;}else{this.stunShellVictim(e);}const award=e.kind==='bowser'?5000:e.kind==='koopa'||e.kind==='piranha'?200:100;this.floateyScore(award);if(e.kind==='goomba'||e.kind==='koopa'||e.kind==='piranha')this.enemyPopup(award,e);this.emit('sfx_kick');break;
+     }
     }
  }
  private collectItem(i:Item){
@@ -3786,10 +3979,21 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   const bindings=nativeAreaBindings(this.level).bindings,binding=bindings.find(b=>b.area===target.area),from=bindings.find(b=>b.area===this.area.id);if(!binding||!from||target.sourceX===undefined)return;
   const type=this.area.theme==='water'?0:this.area.theme==='underground'?2:this.area.theme==='castle'?3:1;if(nativePhysicalAreas[from.code].type!==type)return;
   if(this.area.autoWalk)return {target,alternate:0,header:nativePhysicalAreas[binding.code].header[0],page:0,offset:binding.offset};
-  const portals=nativePhysicalAreas[from.code].portals.filter(p=>p.world===Number(this.level.id[0])-1&&p.destination===binding.code),x=target.sourceX-from.offset;
-  const distance=Math.min(...portals.map(p=>Math.abs(p.x-x))),chosen=portals.filter(p=>Math.abs(p.x-x)===distance);if(chosen.length!==1)return;
+  const world=Number(this.level.id[0])-1,extent=(Math.floor(this.camera)-from.offset+303)&~15;
+  const worldPortals=nativePhysicalAreas[from.code].portals.filter(p=>p.world===world);
+  const parsedPortals=worldPortals.filter(p=>p.x<=extent);
+  const portals=worldPortals.filter(p=>p.destination===binding.code),x=target.sourceX-from.offset;
+  let chosenPortal=parsedPortals.length&&worldPortals.length>1?parsedPortals[parsedPortals.length-1]:undefined;
+  let destBinding=binding;
+  if(chosenPortal){
+   const mapped=bindings.find(b=>b.code===chosenPortal!.destination&&b.entryPage===chosenPortal!.page)??bindings.find(b=>b.code===chosenPortal!.destination);
+   if(mapped){destBinding=mapped;target.area=mapped.area;}
+  }else{
+   const distance=Math.min(...portals.map(p=>Math.abs(p.x-x))),chosen=portals.filter(p=>Math.abs(p.x-x)===distance);if(chosen.length!==1)return;
+   chosenPortal=chosen[0];
+  }
   const alternate=this.area.autoWalk?0:target.direction==='right'||this.area.theme==='castle'?2:1;
-  return {target,alternate,header:nativePhysicalAreas[binding.code].header[0],page:chosen[0].page,offset:binding.offset};
+  return {target,alternate,header:nativePhysicalAreas[destBinding.code].header[0],page:chosenPortal.page,offset:destBinding.offset};
  }
  /** A warp pipe switches the logical level on its entry row, before the sink: WorldNumber/LevelNumber/AreaNumber go to the new level's first area,
   * the game timer is refetched and EventMusicQueue gets Silence; the sink is the ordinary $30-row VerticalPipeEntry, then the load shows the
@@ -3804,13 +4008,13 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  }
  private beginPipeAreaLoad(){
   const load=this.pipeLoad!,warp=Boolean(this.destination?.level);if(this.area.autoWalk){this.fetchGameTimer=true;this.soundQueues[3]=128;}
-  this.levelLoad={...nativeLevelLoad(),engine:this.area.autoWalk?7:warp||load.target.direction==='down'?3:2,disable:1,timer:this.screenTimer,columns:255,skipIntermediate:!warp};
+  this.levelLoad={...nativeLevelLoad(),engine:load.target.direction==='vine'?1:this.area.autoWalk?7:warp||load.target.direction==='down'?3:2,disable:1,timer:this.screenTimer,columns:255,skipIntermediate:!warp};
   this.destination=undefined;this.phase='intro';this.phaseFrame=0;this.alignLifeClock(this.intervalControl);
  }
  private finishNativePipeLoad(){
   const load=this.pipeLoad!,setup=nativeEntranceSetup(load.header,load.alternate,load.page),p=this.player;this.playerBackgroundPriority=Boolean(setup.sprite&32);
-  p.x=setup.x+load.offset;p.y=setup.y+32;p.vx=0;p.vy=0;p.grounded=true;p.facing=1;this.motor.reset(0,1,0);this.waterScrollX=(Math.floor(p.x)-Math.floor(this.camera))&255;
-  const action=nativeEntranceAction(setup.control,load.alternate,setup.y,0,setup.sprite);
+  p.x=setup.x+load.offset;p.y=setup.y+32;p.vx=0;p.vy=0;p.grounded=load.target.direction!=='vine';p.facing=1;this.motor.reset(0,1,0);this.waterScrollX=(Math.floor(p.x)-Math.floor(this.camera))&255;
+  const action=load.target.direction==='vine'?'vine':nativeEntranceAction(setup.control,load.alternate,setup.y,0,setup.sprite);
   if(action==='fall'&&this.area.theme!=='water'){
    this.area.entryFall={visibleDelay:0,enemyDelay:0,controlFeetY:80,gravity:40/256,maxFall:4.5,inputDelay:0,timerDelay:0,native:{gravityStartAge:2,resetAt:4.5,resetTo:4},evidence:'Native PlayerEntrance / ImposeGravity, ROM header setup'};
    this.entryFalling=true;this.entryFallAge=0;this.entryReadyAge=-1;this.entryInputDelay=-1;this.entryTimerDelay=-1;
@@ -3859,6 +4063,8 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    else {this.phase='castle';this.phaseFrame=180;}
    return;
   }
+  if(this.level.id.endsWith('-3')){const w=Number(this.level.id[0]),req=[21,35,22,27,23,24,35,30][w-1]??99;this.hidden1UpFlag=this.coinTallyFor1Ups>=req;}
+  this.coinTallyFor1Ups=0;
   this.levelIndex++;this.fetchGameTimer=true;this.checkpoint=false;this.activatedCheckpointArea=undefined;this.phase='intro';this.phaseFrame=0;
   // NextArea changes the logical destination before InitializeArea clears the retained physical scene.
   this.levelLoad={...nativeLevelLoad(),engine:victory?8:5,columns:255,...(!victory?{disable:1}:{})}; // the column byte still reads 255 from the end-of-level modes (2-1 entry after 1-4: 141 corpus runs)

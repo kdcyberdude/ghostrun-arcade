@@ -30,8 +30,8 @@ export class GameRenderer {
  private originalArea?:Area;private originalTiles=new Map<string,number>();private ropeColumns:number[]=[];
  private hudCoinTextures:string[]=[];private backgroundDraws:{id:number,x:number,y:number,palette:number}[]=[];private backgroundTexts:[string,number,number][]=[];private stencilMode:0|1|2=0;private backgroundShift=0;private clip?:{x0:number,x1:number,y0:number,y1:number};private splitBackdrops:THREE.Mesh[]=[];private skyBand?:THREE.Mesh;
  private palettes=manifest.palette_observations.map(o=>o.palette);private rotation=(index:number)=>index;
- constructor(canvas:HTMLCanvasElement){
-  this.renderer=new THREE.WebGLRenderer({canvas,antialias:false,alpha:false,preserveDrawingBuffer:true,stencil:true});this.renderer.setPixelRatio(1);this.renderer.setSize(256,240,false);
+ constructor(canvas:HTMLCanvasElement,renderer?:THREE.WebGLRenderer){
+  this.renderer=renderer??new THREE.WebGLRenderer({canvas,antialias:false,alpha:false,preserveDrawingBuffer:true,stencil:true});this.renderer.setPixelRatio(1);this.renderer.setSize(256,240,false);
   // Preserve depth priority; only equal-depth transparent quads follow this frame's submission order.
   this.renderer.setTransparentSort((a,b)=>a.groupOrder-b.groupOrder||a.renderOrder-b.renderOrder||b.z-a.z||a.object.userData.drawOrder-b.object.userData.drawOrder);
   this.renderer.outputColorSpace=THREE.SRGBColorSpace;this.renderer.toneMapping=THREE.NoToneMapping;

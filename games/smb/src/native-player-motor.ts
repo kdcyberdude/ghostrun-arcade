@@ -24,6 +24,8 @@ export type MotorFrame={
  buttons:boolean;
  /** Right speed cap override (GameEngineSubroutine 7, the pipe intro walk: $0c). */
  capRight?:number;
+ /** NMI TimerControl holds RunningTimer (shrinkEndStep). */
+ holdTimers?:boolean;
 };
 
 export class PlayerMotor{
@@ -38,7 +40,7 @@ export class PlayerMotor{
  /** Frame timers count down in the NMI, before the frame's game logic. */
  tickTimers(){if(this.runningTimer>0)this.runningTimer--;}
  step(f:MotorFrame):number{
-  this.tickTimers();
+  if(!f.holdTimers)this.tickTimers();
   // SaveJoyp: Down on the ground drops a left/right press.
   const lr:Direction=f.down&&f.ground?0:f.direction;
   const ground=f.ground&&!f.jump;

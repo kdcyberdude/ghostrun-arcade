@@ -9,6 +9,7 @@ function gravity(n:PlatformVerticalState,down:number,max:number,up=false){
  if(up){const v=n.force-10;n.force=v&255;if(v<0)n.speed--;if(n.speed< -max&&n.force<128){n.speed=-max;n.force=255;}}
 }
 export function nativeDropStep(n:PlatformVerticalState,loaded:boolean){if(loaded)gravity(n,127,2);}
+export function nativePlatformFallStep(n:PlatformVerticalState){gravity(n,0x20,3);}
 /** The second balance object owns the motor; the first mirrors its integer
  * displacement. load=-1 is a rider on the first object, +1 on the second. */
 export function nativeBalanceStep(n:PlatformVerticalState,load:number){

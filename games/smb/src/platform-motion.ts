@@ -1,6 +1,6 @@
 import {NativePlatformClock,stepNativePlatform,type NativePlatformBytes} from './native-platform-clock.js';
 import type {PlatformSpec} from './types.js';
-import {nativeBalanceStep,nativeDropStep,nativeWrapState,type PlatformVerticalState} from './native-platform-motor.js';
+import {nativeBalanceStep,nativeDropStep,nativePlatformFallStep,nativeWrapState,type PlatformVerticalState} from './native-platform-motor.js';
 import waterEntryRules from '../data/water-entry-rules.json';
 import fiveTwoWaterEntryRules from '../data/water-entry-5-2-rules.json';
 import eightFourPlatformRules from '../data/eight-four-platform-rules.json';
@@ -186,7 +186,7 @@ export function platformMotionModel(platform:PlatformSpec,context:PlatformMotion
 /** Native OffscreenBoundsCheck erases platform ids >= 13 when their integer x is below ScreenLeft - 72, regardless of platform width (all v2 removal events). */
 export function nativePlatformHoldsSlot(motion:PlatformMotion,platform:PlatformSpec,context:PlatformMotionContext,camera:number,frame:number){
  const o=nativePlatformObject(platform,context);
- return !!o&&!motion.lost.has(platform)&&!motion.waiting.has(platform)&&(motion.initializedNative(platform)||camera>=nativePlatformSpawnCamera(o))&&Math.floor(motion.collisionPosition(platform,frame).x)>=camera-72;
+ return !!o&&!motion.lost.has(platform)&&!motion.waiting.has(platform)&&!motion.fellOffscreen(platform,frame)&&(motion.initializedNative(platform)||camera>=nativePlatformSpawnCamera(o))&&Math.floor(motion.collisionPosition(platform,frame).x)>=camera-72;
 }
 /** Querying positions never advances simulation. */
 export class PlatformMotion {
@@ -251,7 +251,13 @@ export class PlatformMotion {
   at.last=frame;at.counter=counter;
  }
 
- private pulleys=new Map<string,{start:number;d:number[];load:Record<string,number>;driver:NativePlatformObject;partner?:NativePlatformObject;bias?:Record<string,number>;motor:PlatformVerticalState;turned?:number}>();
+ private pulleys=new Map<string,{start:number;d:number[];load:Record<string,number>;driver:NativePlatformObject;partner?:NativePlatformObject;bias?:Record<string,number>;motor:PlatformVerticalState;turned?:number;fall?:{start:number;driver:PlatformVerticalState;partner:PlatformVerticalState;driverY:number[];partnerY:number[];driverOff?:number;partnerOff?:number}}>();
+ fellOffscreen(platform:PlatformSpec,frame:number){
+  const o=nativePlatformObject(platform,this.context);if(!o?.pair)return false;
+  const p=this.pulleys.get(o.pair.join(','));if(!p?.fall)return false;
+  const off=p.driver===o?p.fall.driverOff:p.fall.partnerOff;
+  return off!==undefined&&frame>=off;
+ }
  private startFraction=new Map<PlatformSpec,number>();
  slotFraction(platform:PlatformSpec,fraction:number){if(!this.startFraction.has(platform)){this.startFraction.set(platform,fraction);const at=this.clockFrames.get(platform);if(at&&at.last===at.born)this.seedClock(platform,at.born);}}
  /** $0401+s is x fraction for id40 and YPlatformTopYPos for id37.
@@ -268,7 +274,7 @@ export class PlatformMotion {
   if(o.kind==='horizontal')return nativeHorizontalState(o.x,o.y,this.nativeAge(platform,o,frame),this.nativeCounter(platform),this.startSub.get(platform)??0,this.startFraction.get(platform)??0);
   if(o.kind==='wrap')return nativeWrapState(o.y,this.nativeAge(platform,o,frame),this.startFraction.get(platform)??0,o.direction==='up');
   if(o.kind==='lift')return nativeLiftState(o.y,this.nativeAge(platform,o,frame),this.nativeCounter(platform),this.startFraction.get(platform)??0);
-  if(!o.pair)return;const p=this.pulleys.get(o.pair.join(','));return p?.driver===o?p.motor:undefined;
+  if(!o.pair)return;const p=this.pulleys.get(o.pair.join(','));if(p?.fall)return p.driver===o?p.fall.driver:p.fall.partner;return p?.driver===o?p.motor:undefined;
  }
  constructor(public context:PlatformMotionContext){}
  reset(context=this.context){this.context=context;this.activated.clear();this.fiveThreeLiftStart=undefined;this.eightFourLavaStart=undefined;this.fiveThreeHorizontalStart=undefined;this.cameraLog=[];this.nativeStart.clear();this.startCounter.clear();this.startSub.clear();this.startFraction.clear();this.pulleys.clear();this.lost.clear();this.waiting.clear();this.clock=new NativePlatformClock<PlatformSpec>();this.clockFrames.clear();this.prepared={frame:0,counter:0};}
@@ -305,14 +311,38 @@ export class PlatformMotion {
  // The second balance object owns ImposeGravity; its partner mirrors integer
  // movement. Drop platforms apply 127/256 gravity only while ridden. Both keep
  // the slot's fraction and integrate position before changing speed.
- private turnPulley(pulley:{driver:NativePlatformObject;partner?:NativePlatformObject;bias?:Record<string,number>;motor:PlatformVerticalState;load:Record<string,number>;d:number[];turned?:number},frame:number,run=true){
+ private turnPulley(pulley:{start:number;driver:NativePlatformObject;partner?:NativePlatformObject;bias?:Record<string,number>;motor:PlatformVerticalState;load:Record<string,number>;d:number[];turned?:number;fall?:{start:number;driver:PlatformVerticalState;partner:PlatformVerticalState;driverY:number[];partnerY:number[];driverOff?:number;partnerOff?:number}},frame:number,run=true){
   if(pulley.turned===frame)return;pulley.turned=frame;
   const {driver,motor}=pulley,load=(pulley.load['1']===frame?1:0)-(pulley.load['-1']===frame?1:0);
-  // ChkForFall / ChkOtherForFall, before the move: a balance lift at y $2D or above the top is set to $2F and both stop (StopPlatforms), the partner
-  // keeping its y (smb-fast 17d9176d 4-3 RAM 37363-37364: slot 0 y 45 -> 47, slot 1 stays 159, both still). A rider on that lift (MakePlatformFall) is not modelled.
+  if(pulley.fall){
+   if(run){
+    const prevD=pulley.fall.driver.y,prevP=pulley.fall.partner.y;
+    if(pulley.fall.driverOff===undefined){nativePlatformFallStep(pulley.fall.driver);if(pulley.fall.driver.y<prevD)pulley.fall.driverOff=frame;}
+    if(pulley.fall.partnerOff===undefined){nativePlatformFallStep(pulley.fall.partner);if(pulley.fall.partner.y<prevP)pulley.fall.partnerOff=frame;}
+   }
+   pulley.fall.driverY.push(pulley.fall.driver.y);pulley.fall.partnerY.push(pulley.fall.partner.y);
+   pulley.d.push(pulley.d[pulley.d.length-1]);
+   return;
+  }
+  // ChkForFall / ChkOtherForFall, before the move: a balance lift at y $2D or above the top stops both (StopPlatforms) when unloaded,
+  // or detaches both to fall via PlatformFall (down=$20, max=3) when loaded (MakePlatformFall).
   if(run&&driver.kind==='balance'&&pulley.partner){
    const d=pulley.d[pulley.d.length-1],bias=pulley.bias??={};
-   for(const o of [driver,pulley.partner]){const y=nativeObjectPosition(o,d).y+(bias[String(o.side)]??0);if(y<=0x2d){bias[String(o.side)]=(bias[String(o.side)]??0)+0x2f-y;motor.speed=0;motor.force=0;pulley.d.push(d);return;}}
+   for(const o of [driver,pulley.partner]){
+    const y=nativeObjectPosition(o,d).y+(bias[String(o.side)]??0);
+    if(y<=0x2d){
+     if(load!==0){
+      const dy=nativeObjectPosition(driver,d).y+(bias[String(driver.side)]??0);
+      const py=nativeObjectPosition(pulley.partner,d).y+(bias[String(pulley.partner.side)]??0);
+      const pSpec=[...this.startFraction.keys()].find(p=>p.x===pulley.partner!.spec[0]&&p.y===pulley.partner!.spec[1]);
+      const dm:PlatformVerticalState={y:dy&255,speed:0,force:0,fraction:motor.fraction};
+      const pm:PlatformVerticalState={y:py&255,speed:0,force:0,fraction:pSpec?this.startFraction.get(pSpec)!:0};
+      pulley.fall={start:frame,driver:dm,partner:pm,driverY:[dy&255,dy&255],partnerY:[py&255,py&255]};
+      pulley.d.push(d);return;
+     }
+     bias[String(o.side)]=(bias[String(o.side)]??0)+0x2f-y;motor.speed=0;motor.force=0;pulley.d.push(d);return;
+    }
+   }
   }
   if(run){if(driver.kind==='drop')nativeDropStep(motor,load!==0);else nativeBalanceStep(motor,-load);}
   pulley.d.push((motor.y-driver.y)*driver.side!);
@@ -353,6 +383,12 @@ export class PlatformMotion {
   }
   if(model==='native-balance'||model==='native-drop'){
    const object=nativePlatformObject(platform,this.context)!,pulley=this.pulleys.get(object.pair!.join(','));
+   if(pulley?.fall&&frame>=pulley.fall.start){
+    const idx=frame-pulley.fall.start+1,isDriver=pulley.driver===object,arr=isDriver?pulley.fall.driverY:pulley.fall.partnerY;
+    if(idx<arr.length)return {x:object.x,y:arr[idx]+1};
+    const next={...(isDriver?pulley.fall.driver:pulley.fall.partner)};nativePlatformFallStep(next);
+    return {x:object.x,y:next.y+1};
+   }
    let offset=0;
    if(pulley&&frame>=pulley.start){
     const index=frame-pulley.start+1;
@@ -361,7 +397,7 @@ export class PlatformMotion {
      // Collision asks for this frame's surface before advance stores it. The
      // position step uses the previous speed/force; acceleration follows it.
      const next={...pulley.motor};
-     const load=(pulley.load['1']===frame-1?1:0)-(pulley.load['-1']===frame-1?1:0);
+     const load=(pulley.load['1']===frame?1:0)-(pulley.load['-1']===frame?1:0)||(pulley.driver.kind==='drop'?0:(pulley.load['1']===frame-1?1:0)-(pulley.load['-1']===frame-1?1:0));
      if(pulley.driver.kind==='drop')nativeDropStep(next,load!==0);else nativeBalanceStep(next,-load);
      offset=(next.y-pulley.driver.y)*pulley.driver.side!;
     }
