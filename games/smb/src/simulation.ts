@@ -392,7 +392,7 @@ export class Simulation {
   const size=this.player?.size??0;this.area=area;this.tiles=new Map(area.tiles.map(([x,y,id])=>[`${x},${y}`,id]));this.freeTiles=(area.freeTiles??[]).map(t=>({...t}));
   // Firebars share the five native enemy slots and inherit each slot's vertical speed byte as their initial angle.
   this.firebarSlots=area.firebars?.length?new FirebarSlots(area.firebars,undefined,nativeFirebarProfiles(this.level,id)):undefined;
-  if(this.firebarSlots){this.firebarSlots.canInitialize=()=>!this.parserClock.blocked;this.firebarSlots.busy=slot=>{if(slot===5&&this.specialSlot5.flag)return true;const enemies=new Set(this.enemies.flatMap(e=>e.active&&e.enemySlot!==undefined&&!e.slotFreed?[e.enemySlot]:[]));return enemies.has(slot)||this.objectSlots(enemies).has(slot);}; /* lifts hold slots too (2-4 row 536: lifts 43/44 in slots 2, 3, bar in 4) */this.firebarSlots.slotByte=slot=>this.slotYSpeed[slot];this.firebarSlots.release=(slot,byte,low)=>{this.slotYSpeed[slot]=byte;if(this.placedCastle&&low!==undefined)this.castleSlotXSpeed[slot]=low;};}
+  this.rebindFirebarSlots();
   this.firebarMotors.clear();
   for(const bar of area.firebars??[])if(bar.motor&&bar.length===6)this.firebarMotors.set(bar,{state:createFirebarMotor(bar.motor),geometry:{x:bar.x,y:bar.y,length:6}});
   // Native Hidden1UpFlag ($075D): hidden 1-up blocks ($60 = 96) only spawn while Hidden1UpFlag is set
@@ -4070,5 +4070,37 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   this.levelLoad={...nativeLevelLoad(),engine:victory?8:5,columns:255,...(!victory?{disable:1}:{})}; // the column byte still reads 255 from the end-of-level modes (2-1 entry after 1-4: 141 corpus runs)
   if(!victory){this.soundQueues[3]=128;const binding=nativeAreaBindings(this.level).bindings.find(b=>b.area===this.level.main);if(binding)this.pipeLoad={target:{area:this.level.main,spawn:this.level.areas.find(a=>a.id===this.level.main)!.spawn,direction:'level',frames:0},alternate:0,header:nativePhysicalAreas[binding.code].header[0],page:0,offset:binding.offset};}
   this.alignLifeClock(this.intervalControl);
+ }
+ private rebindFirebarSlots(){
+  if(!this.firebarSlots)return;
+  this.firebarSlots.canInitialize=()=>!this.parserClock.blocked;
+  this.firebarSlots.busy=slot=>{if(slot===5&&this.specialSlot5.flag)return true;const enemies=new Set(this.enemies.flatMap(e=>e.active&&e.enemySlot!==undefined&&!e.slotFreed?[e.enemySlot]:[]));return enemies.has(slot)||this.objectSlots(enemies).has(slot);};
+  this.firebarSlots.slotByte=slot=>this.slotYSpeed[slot];
+  this.firebarSlots.release=(slot,byte,low)=>{this.slotYSpeed[slot]=byte;if(this.placedCastle&&low!==undefined)this.castleSlotXSpeed[slot]=low;};
+ }
+ clone():Simulation{
+  const seen=new Map<unknown,unknown>();
+  seen.set(this.levels,this.levels);
+  if(this.mazeSource)seen.set(this.mazeSource,this.mazeSource);
+  for(const lvl of this.levels){seen.set(lvl,lvl);for(const a of lvl.areas)seen.set(a,a);}
+  const copy=(v:unknown):unknown=>{
+   if(v===null||typeof v!=='object')return v;
+   if(seen.has(v))return seen.get(v);
+   if(ArrayBuffer.isView(v)){const out=new (v.constructor as new(x:ArrayBufferView)=>ArrayBufferView)(v);seen.set(v,out);return out;}
+   if(Array.isArray(v)){const out:unknown[]=new Array(v.length);seen.set(v,out);for(let i=0;i<v.length;i++)out[i]=copy(v[i]);return out;}
+   if(v instanceof Map){const out=new Map();seen.set(v,out);for(const [k,val]of v)out.set(copy(k),copy(val));return out;}
+   if(v instanceof Set){const out=new Set();seen.set(v,out);for(const val of v)out.add(copy(val));return out;}
+   const out=Object.create(Object.getPrototypeOf(v));
+   seen.set(v,out);
+   for(const k of Object.keys(v as Record<string,unknown>)){
+    const fv=(v as Record<string,unknown>)[k];
+    if(typeof fv==='function')continue;
+    out[k]=copy(fv);
+   }
+   return out;
+  };
+  const out=copy(this) as Simulation;
+  out.rebindFirebarSlots();
+  return out;
  }
 }

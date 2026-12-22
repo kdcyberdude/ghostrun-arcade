@@ -592,158 +592,23 @@ function saveRgb24Png(rgb24, outPath) {
   fs.writeFileSync(outPath, PNG.sync.write(png));
 }
 
-async function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  const game = opts.game || 'smb';
-  const tier = opts.tier === 'all' ? '' : (opts.tier || (opts.case ? '' : 'smoke'));
-  const targetCase = opts.case || '';
-  const maxFrame = opts['max-frame'] !== undefined ? Number(opts['max-frame']) : Infinity;
-  const outDir = path.resolve(ROOT, opts['out-dir'] || '.tmp_conformance_traces');
-  const cacheDir = path.join(outDir, '.cache');
-  const computePixels = !opts['no-pixels'];
-  const savePngPath = opts['save-png'] || '';
-  const savePngFrame = opts.frame !== undefined ? Number(opts.frame) : -1;
-
-  fs.mkdirSync(cacheDir, {recursive: true});
-
-  const t0 = performance.now();
-  const isWorker = Boolean(opts['worker']);
-  const maxJobs = opts.jobs !== undefined ? Number(opts.jobs) : Math.min(24, os.cpus().length);
-
-  if (!isWorker) {
-    const q = tier ? `&tier=${encodeURIComponent(tier)}` : '';
-    let allCases;
-    try {
-      const listing = await getJson(`/cases?game=${encodeURIComponent(game)}${q}`);
-      allCases = listing.cases.map((c) => {
-        const cp = path.join(cacheDir, `${c.case_id}.${c.sha256.slice(0, 12)}.json`);
-        return fs.existsSync(cp) ? {...c, _cachePath: cp} : c;
-      });
-    } catch {
-      allCases = listCachedCases(cacheDir, tier);
-      console.log(`[run_conformance] Server unreachable; using ${allCases.length} cached case(s) from ${cacheDir}`);
-    }
-    const cases = targetCase
-      ? allCases.filter((c) => c.case_id === targetCase)
-      : allCases;
-
-    if (!cases.length) {
-      throw new Error(`No matching cases for game=${game} tier=${tier || 'all'} case=${targetCase || '*'}`);
-    }
-
-    if (cases.length > 1 && maxJobs > 1 && !savePngPath) {
-      // Pre-populate cache sequentially only for missing cases, then fan out across workers with dynamic work queue
-      const sorted = [...cases].sort((a, b) => (b.n_frames || b.frames || 0) - (a.n_frames || a.frames || 0));
-      let nextIdx = 0;
-      let totalFramesSimulated = 0;
-      let totalSnapshots = 0;
-      const numWorkers = Math.min(maxJobs, sorted.length);
-      const scriptPath = fileURLToPath(import.meta.url);
-      const workerArgs = ['--worker', '--game', game, '--out-dir', outDir];
-      if (!computePixels) workerArgs.push('--no-pixels');
-      if (Number.isFinite(maxFrame)) workerArgs.push('--max-frame', String(maxFrame));
-
-      await new Promise((resolve, reject) => {
-        let alive = numWorkers;
-        let failed = false;
-        for (let w = 0; w < numWorkers; w++) {
-          const child = fork(scriptPath, workerArgs, {stdio: ['ignore', 'inherit', 'inherit', 'ipc']});
-          const sendNext = () => {
-            if (failed || nextIdx >= sorted.length) {
-              child.send({type: 'done'});
-            } else {
-              child.send({type: 'case', info: sorted[nextIdx++]});
-            }
-          };
-          child.on('message', (msg) => {
-            if (msg.type === 'ready') sendNext();
-            else if (msg.type === 'result') {
-              totalFramesSimulated += msg.frames;
-              totalSnapshots += msg.snapshots;
-              sendNext();
-            } else if (msg.type === 'error') {
-              failed = true;
-              reject(new Error(msg.error));
-            }
-          });
-          child.on('exit', (code) => {
-            if (code !== 0 && !failed) {
-              failed = true;
-              reject(new Error(`Worker exited with code ${code}`));
-              return;
-            }
-            if (--alive === 0 && !failed) resolve();
-          });
-        }
-      });
-
-      const elapsedMs = Math.round(performance.now() - t0);
-      console.log(`[run_conformance] ${cases.length} case(s), ${totalFramesSimulated} frames, ${totalSnapshots} snapshots (${computePixels ? 'with pixels' : 'logic only'}, ${numWorkers} workers) in ${elapsedMs}ms`);
-      if (opts['check'] || opts['check-pixels']) evaluateLocal(cases, outDir, cacheDir, Boolean(opts['check-pixels']), maxFrame);
-      return;
-    }
-
-    const THREE = await import('three');
-    const SoftwareWebGLRenderer = installHeadlessShims(THREE);
-    const {Simulation} = await import('../games/smb/src/simulation.ts');
-    const {observedLevels} = await import('../games/smb/src/levels.ts');
-    const {GameRenderer} = await import('../games/smb/src/renderer.ts');
-    const levels = observedLevels();
-    let renderer = null;
-    if (computePixels || savePngPath) {
-      renderer = new GameRenderer({}, new SoftwareWebGLRenderer());
-      await renderer.load();
-    }
-    let totalFramesSimulated = 0;
-    let totalSnapshots = 0;
-    for (const c of cases) {
-      const r = await runOneCase({game, c, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels, savePngPath, savePngFrame});
-      totalFramesSimulated += r.frames;
-      totalSnapshots += r.snapshots;
-    }
-    const elapsedMs = Math.round(performance.now() - t0);
-    console.log(`[run_conformance] ${cases.length} case(s), ${totalFramesSimulated} frames, ${totalSnapshots} snapshots (${computePixels ? 'with pixels' : 'logic only'}) in ${elapsedMs}ms`);
-    if (opts['check'] || opts['check-pixels']) evaluateLocal(cases, outDir, cacheDir, Boolean(opts['check-pixels']), maxFrame);
-    return;
-  }
-
-  // Worker mode
-  const THREE = await import('three');
-  const SoftwareWebGLRenderer = installHeadlessShims(THREE);
-  const {Simulation} = await import('../games/smb/src/simulation.ts');
-  const {observedLevels} = await import('../games/smb/src/levels.ts');
-  const {GameRenderer} = await import('../games/smb/src/renderer.ts');
-  const levels = observedLevels();
-  let renderer = null;
-  if (computePixels) {
-    renderer = new GameRenderer({}, new SoftwareWebGLRenderer());
-    await renderer.load();
-  }
-  process.on('message', async (msg) => {
-    if (msg.type === 'done') {
-      process.exit(0);
-    } else if (msg.type === 'case') {
-      try {
-        const r = await runOneCase({game, c: msg.info, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels, savePngPath: '', savePngFrame: -1});
-        process.send({type: 'result', frames: r.frames, snapshots: r.snapshots});
-      } catch (err) {
-        process.send({type: 'error', error: err.stack || String(err)});
-        process.exit(1);
-      }
-    }
-  });
-  process.send({type: 'ready'});
+function resetConformingSim(s) {
+  s.reset(true);
+  // Conformance oracle replays inputs with 0-frame input queue latency, odd FrameCounter ($09), GameTimerCtrlTimer=20 (timerFrames=4), and IntervalTimerControl=18 on f=0.
+  s.inputs = [];
+  s.broClock += 1;
+  s.random.frame = (s.random.frame + 1) & 255;
+  s.timerFrames = 4;
+  s.intervalControl = 18;
+  s.alignLifeClock(18);
+  s.random.bytes = [0x7c, 0x68, 0x90, 0x41, 0x61, 0xe3, 0x20];
+  s.random.prev = [0xf8, 0xd1, 0x20, 0x82, 0xc3, 0xc6, 0x41];
 }
 
-async function runOneCase({game, c, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels, savePngPath, savePngFrame}) {
-  const data = await loadCase(game, c, cacheDir);
-  const wantedFrames = new Set(data.trace.map((t) => t.f));
-  const firstWanted = data.trace.length ? data.trace[0].f : 0;
-  const lastWanted = Math.min(maxFrame, data.trace.length ? data.trace[data.trace.length - 1].f : 0);
-  // Determine which exact 60-FPS frames need rendering for px_sha4: [h(f-3), h(f-2), h(f-1), h(f)]
+function buildRenderFrames(trace, firstWanted, lastWanted, computePixels, renderer) {
   const renderFrames = new Set();
   if (computePixels && renderer) {
-    for (const t of data.trace) {
+    for (const t of trace) {
       if (t.f > lastWanted) break;
       renderFrames.add(t.f);
       if (t.f > firstWanted) {
@@ -753,42 +618,36 @@ async function runOneCase({game, c, cacheDir, outDir, maxFrame, Simulation, leve
       }
     }
   }
+  return renderFrames;
+}
 
-  function resetConformingSim(s) {
-    s.reset(true);
-    // Conformance oracle replays inputs with 0-frame input queue latency, odd FrameCounter ($09), GameTimerCtrlTimer=20 (timerFrames=4), and IntervalTimerControl=18 on f=0.
-    s.inputs = [];
-    s.broClock += 1;
-    s.random.frame = (s.random.frame + 1) & 255;
-    s.timerFrames = 4;
-    s.intervalControl = 18;
-    s.alignLifeClock(18);
-    s.random.bytes = [0x7c, 0x68, 0x90, 0x41, 0x61, 0xe3, 0x20];
-    s.random.prev = [0xf8, 0xd1, 0x20, 0x82, 0xc3, 0xc6, 0x41];
-  }
-  const sim = new Simulation(levels);
-  resetConformingSim(sim);
+function replayAndWriteTrace({sim, startF, inputsRle, data, caseId, outDir, maxFrame, renderer, computePixels, savePngPath, savePngFrame}) {
+  const wantedFrames = new Set(data.trace.map((t) => t.f));
+  const firstWanted = data.trace.length ? data.trace[0].f : startF;
+  const lastWanted = Math.min(maxFrame, data.trace.length ? data.trace[data.trace.length - 1].f : startF);
+  const renderFrames = buildRenderFrames(data.trace, firstWanted, lastWanted, computePixels, renderer);
 
   const outLines = [];
   const hashByFrame = new Map();
   let frames = 0;
   let snapshots = 0;
-  if (renderFrames.has(0)) {
-    hashByFrame.set(0, renderPixelHash(sim, renderer));
+
+  if (renderFrames.has(startF)) {
+    hashByFrame.set(startF, renderPixelHash(sim, renderer));
   }
-  if (wantedFrames.has(0)) {
-    const h0 = hashByFrame.get(0);
+  if (wantedFrames.has(startF)) {
+    const h0 = hashByFrame.get(startF);
     const pxSha4 = h0 ? [h0, h0, h0, h0] : null;
-    outLines.push(JSON.stringify(recordSnapshot(sim, 0, pxSha4)));
+    outLines.push(JSON.stringify(recordSnapshot(sim, startF, pxSha4)));
     snapshots++;
   }
-  if (savePngPath && savePngFrame === 0) {
+  if (savePngPath && savePngFrame === startF) {
     renderer.render(sim);
     saveRgb24Png(renderer.renderer.croppedRgb24(), savePngPath);
   }
 
-  let f = 0;
-  outer: for (const [aid, _mask, count] of data.inputs_rle) {
+  let f = startF;
+  outer: for (const [aid, _mask, count] of inputsRle) {
     for (let k = 0; k < count; k++) {
       if (f >= lastWanted) break outer;
       const btns = actionButtonsForSubFrame(aid, k & 3);
@@ -830,9 +689,351 @@ async function runOneCase({game, c, cacheDir, outDir, maxFrame, Simulation, leve
     }
   }
 
-  const outPath = path.join(outDir, `${c.case_id}.jsonl`);
+  const outPath = path.join(outDir, `${caseId}.jsonl`);
   fs.writeFileSync(outPath, outLines.join('\n') + '\n');
   return {frames, snapshots};
+}
+
+async function runPrefixGroup({game, prefixInfo, branches, includePrefix, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels}) {
+  const prefixData = await loadCase(game, prefixInfo, cacheDir);
+  const branchesByFrame = new Map();
+  let maxBranchFrame = 0;
+  for (const bc of branches) {
+    const bdata = await loadCase(game, bc, cacheDir);
+    const bf = bdata.branch_at_frame ?? bc.branch_at_frame;
+    if (bf === undefined || !bdata.branch_inputs_rle) {
+      throw new Error(`Branched case ${bc.case_id} missing branch_at_frame or branch_inputs_rle`);
+    }
+    if (!branchesByFrame.has(bf)) branchesByFrame.set(bf, []);
+    branchesByFrame.get(bf).push({info: bc, data: bdata});
+    if (bf > maxBranchFrame) maxBranchFrame = bf;
+  }
+
+  const prefixWanted = includePrefix ? new Set(prefixData.trace.map((t) => t.f)) : null;
+  const prefixFirstWanted = includePrefix && prefixData.trace.length ? prefixData.trace[0].f : 0;
+  const prefixLastWanted = includePrefix && prefixData.trace.length
+    ? Math.min(maxFrame, prefixData.trace[prefixData.trace.length - 1].f)
+    : -1;
+  const prefixRenderFrames = includePrefix
+    ? buildRenderFrames(prefixData.trace, prefixFirstWanted, prefixLastWanted, computePixels, renderer)
+    : null;
+  const stopFrame = Math.min(maxFrame, Math.max(maxBranchFrame, prefixLastWanted));
+
+  const sim = new Simulation(levels);
+  resetConformingSim(sim);
+
+  const prefixOutLines = [];
+  const hashByFrame = new Map();
+  let frames = 0;
+  let snapshots = 0;
+
+  const runBranchesAt = (curF) => {
+    const list = branchesByFrame.get(curF);
+    if (!list) return;
+    for (const {info: bc, data: bdata} of list) {
+      const bsim = sim.clone();
+      const r = replayAndWriteTrace({
+        sim: bsim,
+        startF: curF,
+        inputsRle: bdata.branch_inputs_rle,
+        data: bdata,
+        caseId: bc.case_id,
+        outDir,
+        maxFrame,
+        renderer,
+        computePixels,
+        savePngPath: '',
+        savePngFrame: -1,
+      });
+      frames += r.frames;
+      snapshots += r.snapshots;
+    }
+  };
+
+  if (includePrefix) {
+    if (prefixRenderFrames.has(0)) hashByFrame.set(0, renderPixelHash(sim, renderer));
+    if (prefixWanted.has(0)) {
+      const h0 = hashByFrame.get(0);
+      prefixOutLines.push(JSON.stringify(recordSnapshot(sim, 0, h0 ? [h0, h0, h0, h0] : null)));
+      snapshots++;
+    }
+  }
+  runBranchesAt(0);
+
+  let f = 0;
+  outer: for (const [aid, _mask, count] of prefixData.inputs_rle) {
+    for (let k = 0; k < count; k++) {
+      if (f >= stopFrame) break outer;
+      const btns = actionButtonsForSubFrame(aid, k & 3);
+      sim.step(btns, 1);
+      f++;
+      frames++;
+      if (sim.phase === 'gameover' && (f & 3) === 0) {
+        resetConformingSim(sim);
+      }
+      if (includePrefix && f <= prefixLastWanted) {
+        if (prefixRenderFrames.has(f)) {
+          hashByFrame.set(f, renderPixelHash(sim, renderer));
+        }
+        if (prefixWanted.has(f)) {
+          let pxSha4 = null;
+          if (computePixels && renderer) {
+            const hf = hashByFrame.get(f);
+            pxSha4 = f === prefixFirstWanted
+              ? [hf, hf, hf, hf]
+              : [hashByFrame.get(f - 3) ?? hf, hashByFrame.get(f - 2) ?? hf, hashByFrame.get(f - 1) ?? hf, hf];
+            hashByFrame.delete(f - 3);
+            hashByFrame.delete(f - 2);
+            hashByFrame.delete(f - 1);
+            hashByFrame.delete(f);
+          }
+          prefixOutLines.push(JSON.stringify(recordSnapshot(sim, f, pxSha4)));
+          snapshots++;
+        }
+      }
+      runBranchesAt(f);
+    }
+  }
+
+  if (includePrefix) {
+    const outPath = path.join(outDir, `${prefixInfo.case_id}.jsonl`);
+    fs.writeFileSync(outPath, prefixOutLines.join('\n') + '\n');
+  }
+  return {frames, snapshots};
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const game = opts.game || 'smb';
+  const tier = opts.tier === 'all' ? '' : (opts.tier || (opts.case ? '' : 'smoke'));
+  const targetCase = opts.case || '';
+  const maxFrame = opts['max-frame'] !== undefined ? Number(opts['max-frame']) : Infinity;
+  const outDir = path.resolve(ROOT, opts['out-dir'] || '.tmp_conformance_traces');
+  const cacheDir = path.join(outDir, '.cache');
+  const computePixels = !opts['no-pixels'];
+  const savePngPath = opts['save-png'] || '';
+  const savePngFrame = opts.frame !== undefined ? Number(opts.frame) : -1;
+  const disablePrefixCache = Boolean(opts['no-prefix-cache']);
+
+  fs.mkdirSync(cacheDir, {recursive: true});
+
+  const t0 = performance.now();
+  const isWorker = Boolean(opts['worker']);
+  const maxJobs = opts.jobs !== undefined ? Number(opts.jobs) : Math.min(24, os.cpus().length);
+
+  if (!isWorker) {
+    let allCatalog = [];
+    let allCases;
+    try {
+      const fullListing = await getJson(`/cases?game=${encodeURIComponent(game)}`);
+      allCatalog = fullListing.cases.map((c) => {
+        const cp = path.join(cacheDir, `${c.case_id}.${c.sha256.slice(0, 12)}.json`);
+        return fs.existsSync(cp) ? {...c, _cachePath: cp} : c;
+      });
+      allCases = tier ? allCatalog.filter((c) => c.tier === tier) : allCatalog;
+    } catch {
+      allCatalog = listCachedCases(cacheDir, '');
+      allCases = tier ? allCatalog.filter((c) => c.tier === tier) : allCatalog;
+      console.log(`[run_conformance] Server unreachable; using ${allCases.length} cached case(s) from ${cacheDir}`);
+    }
+    const cases = targetCase
+      ? allCases.filter((c) => c.case_id === targetCase)
+      : allCases;
+
+    if (!cases.length) {
+      throw new Error(`No matching cases for game=${game} tier=${tier || 'all'} case=${targetCase || '*'}`);
+    }
+
+    // Group branched cases by shared prefix_case to avoid re-simulating shared prefixes 200+ times.
+    const catalogById = new Map(allCatalog.map((c) => [c.case_id, c]));
+    const selectedIds = new Set(cases.map((c) => c.case_id));
+    const branchesByPrefix = new Map();
+    const standalone = [];
+    if (!disablePrefixCache && !savePngPath && cases.length > 1) {
+      for (const c of cases) {
+        if (c.prefix_case && catalogById.has(c.prefix_case)) {
+          if (!branchesByPrefix.has(c.prefix_case)) branchesByPrefix.set(c.prefix_case, []);
+          branchesByPrefix.get(c.prefix_case).push(c);
+        } else {
+          standalone.push(c);
+        }
+      }
+    } else {
+      standalone.push(...cases);
+    }
+
+    const tasks = [];
+    const absorbedPrefixes = new Set();
+    for (const [prefixId, branches] of branchesByPrefix) {
+      if (branches.length >= 2) {
+        const includePrefix = selectedIds.has(prefixId);
+        if (includePrefix) absorbedPrefixes.add(prefixId);
+        // When rendering pixels across many branches, shard branches into chunks so multiple CPU cores render in parallel while still caching the prefix per shard.
+        const shardCount = (computePixels && branches.length > 32 && maxJobs > 1) ? Math.min(8, maxJobs) : 1;
+        if (shardCount === 1) {
+          tasks.push({
+            type: 'prefix_group',
+            prefixInfo: catalogById.get(prefixId),
+            branches,
+            includePrefix,
+            weight: (catalogById.get(prefixId).frames || 100000) + branches.length * 500,
+          });
+        } else {
+          const sortedBranches = [...branches].sort((a, b) => (a.branch_at_frame || 0) - (b.branch_at_frame || 0));
+          const shards = Array.from({length: shardCount}, () => []);
+          sortedBranches.forEach((b, idx) => shards[idx % shardCount].push(b));
+          shards.forEach((sb, idx) => {
+            if (!sb.length) return;
+            tasks.push({
+              type: 'prefix_group',
+              prefixInfo: catalogById.get(prefixId),
+              branches: sb,
+              includePrefix: includePrefix && idx === 0,
+              weight: (catalogById.get(prefixId).frames || 100000) + sb.length * 500,
+            });
+          });
+        }
+      } else {
+        standalone.push(...branches);
+      }
+    }
+    for (const c of standalone) {
+      if (absorbedPrefixes.has(c.case_id)) continue;
+      tasks.push({type: 'case', info: c, weight: c.n_frames || c.frames || 0});
+    }
+    tasks.sort((a, b) => b.weight - a.weight);
+
+    if (tasks.length > 1 && maxJobs > 1 && !savePngPath) {
+      let nextIdx = 0;
+      let totalFramesSimulated = 0;
+      let totalSnapshots = 0;
+      const numWorkers = Math.min(maxJobs, tasks.length);
+      const scriptPath = fileURLToPath(import.meta.url);
+      const workerArgs = ['--worker', '--game', game, '--out-dir', outDir];
+      if (!computePixels) workerArgs.push('--no-pixels');
+      if (Number.isFinite(maxFrame)) workerArgs.push('--max-frame', String(maxFrame));
+
+      await new Promise((resolve, reject) => {
+        let alive = numWorkers;
+        let failed = false;
+        for (let w = 0; w < numWorkers; w++) {
+          const child = fork(scriptPath, workerArgs, {stdio: ['ignore', 'inherit', 'inherit', 'ipc']});
+          const sendNext = () => {
+            if (failed || nextIdx >= tasks.length) {
+              child.send({type: 'done'});
+            } else {
+              child.send(tasks[nextIdx++]);
+            }
+          };
+          child.on('message', (msg) => {
+            if (msg.type === 'ready') sendNext();
+            else if (msg.type === 'result') {
+              totalFramesSimulated += msg.frames;
+              totalSnapshots += msg.snapshots;
+              sendNext();
+            } else if (msg.type === 'error') {
+              failed = true;
+              reject(new Error(msg.error));
+            }
+          });
+          child.on('exit', (code) => {
+            if (code !== 0 && !failed) {
+              failed = true;
+              reject(new Error(`Worker exited with code ${code}`));
+              return;
+            }
+            if (--alive === 0 && !failed) resolve();
+          });
+        }
+      });
+
+      const elapsedMs = Math.round(performance.now() - t0);
+      const cacheNote = branchesByPrefix.size ? `, prefix-cached` : '';
+      console.log(`[run_conformance] ${cases.length} case(s), ${totalFramesSimulated} frames, ${totalSnapshots} snapshots (${computePixels ? 'with pixels' : 'logic only'}, ${numWorkers} workers${cacheNote}) in ${elapsedMs}ms`);
+      if (opts['check'] || opts['check-pixels']) evaluateLocal(cases, outDir, cacheDir, Boolean(opts['check-pixels']), maxFrame);
+      return;
+    }
+
+    const THREE = await import('three');
+    const SoftwareWebGLRenderer = installHeadlessShims(THREE);
+    const {Simulation} = await import('../games/smb/src/simulation.ts');
+    const {observedLevels} = await import('../games/smb/src/levels.ts');
+    const {GameRenderer} = await import('../games/smb/src/renderer.ts');
+    const levels = observedLevels();
+    let renderer = null;
+    if (computePixels || savePngPath) {
+      renderer = new GameRenderer({}, new SoftwareWebGLRenderer());
+      await renderer.load();
+    }
+    let totalFramesSimulated = 0;
+    let totalSnapshots = 0;
+    for (const task of tasks) {
+      const r = task.type === 'prefix_group'
+        ? await runPrefixGroup({game, prefixInfo: task.prefixInfo, branches: task.branches, includePrefix: task.includePrefix, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels})
+        : await runOneCase({game, c: task.info, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels, savePngPath, savePngFrame});
+      totalFramesSimulated += r.frames;
+      totalSnapshots += r.snapshots;
+    }
+    const elapsedMs = Math.round(performance.now() - t0);
+    const cacheNote = branchesByPrefix.size ? `, prefix-cached` : '';
+    console.log(`[run_conformance] ${cases.length} case(s), ${totalFramesSimulated} frames, ${totalSnapshots} snapshots (${computePixels ? 'with pixels' : 'logic only'}${cacheNote}) in ${elapsedMs}ms`);
+    if (opts['check'] || opts['check-pixels']) evaluateLocal(cases, outDir, cacheDir, Boolean(opts['check-pixels']), maxFrame);
+    return;
+  }
+
+  // Worker mode
+  const THREE = await import('three');
+  const SoftwareWebGLRenderer = installHeadlessShims(THREE);
+  const {Simulation} = await import('../games/smb/src/simulation.ts');
+  const {observedLevels} = await import('../games/smb/src/levels.ts');
+  const {GameRenderer} = await import('../games/smb/src/renderer.ts');
+  const levels = observedLevels();
+  let renderer = null;
+  if (computePixels) {
+    renderer = new GameRenderer({}, new SoftwareWebGLRenderer());
+    await renderer.load();
+  }
+  process.on('message', async (msg) => {
+    if (msg.type === 'done') {
+      process.exit(0);
+    } else if (msg.type === 'case') {
+      try {
+        const r = await runOneCase({game, c: msg.info, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels, savePngPath: '', savePngFrame: -1});
+        process.send({type: 'result', frames: r.frames, snapshots: r.snapshots});
+      } catch (err) {
+        process.send({type: 'error', error: err.stack || String(err)});
+        process.exit(1);
+      }
+    } else if (msg.type === 'prefix_group') {
+      try {
+        const r = await runPrefixGroup({game, prefixInfo: msg.prefixInfo, branches: msg.branches, includePrefix: msg.includePrefix, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels});
+        process.send({type: 'result', frames: r.frames, snapshots: r.snapshots});
+      } catch (err) {
+        process.send({type: 'error', error: err.stack || String(err)});
+        process.exit(1);
+      }
+    }
+  });
+  process.send({type: 'ready'});
+}
+
+async function runOneCase({game, c, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels, savePngPath, savePngFrame}) {
+  const data = await loadCase(game, c, cacheDir);
+  const sim = new Simulation(levels);
+  resetConformingSim(sim);
+  return replayAndWriteTrace({
+    sim,
+    startF: 0,
+    inputsRle: data.inputs_rle,
+    data,
+    caseId: c.case_id,
+    outDir,
+    maxFrame,
+    renderer,
+    computePixels,
+    savePngPath,
+    savePngFrame,
+  });
 }
 
 main().catch((err) => {
