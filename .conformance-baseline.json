@@ -4,35 +4,35 @@
   "cases_total": 35,
   "cases_passed": 29,
   "frames_compared": 685369,
-  "total_events": 66897,
-  "total_large_events": 66887,
+  "total_events": 66565,
+  "total_large_events": 66543,
   "pixel_hashes_exact": 0,
   "pixel_hashes_checked": 0,
   "ranked_cause_classes": [
     {
       "class": "level_transition",
-      "count": 63809,
+      "count": 62974,
       "cases": 6,
       "sample": {
         "case_id": "search_equipped",
-        "frame": 55852,
-        "level": "4-4",
+        "frame": 55768,
+        "level": "4-3",
         "field": "x",
-        "expected": 0,
-        "actual": 1065
+        "expected": 2434,
+        "actual": 0
       }
     },
     {
       "class": "power_or_damage_state",
-      "count": 2084,
+      "count": 2426,
       "cases": 5,
       "sample": {
         "case_id": "search_equipped",
-        "frame": 54764,
-        "level": "4-3",
+        "frame": 56820,
+        "level": "4-4",
         "field": "x",
-        "expected": 1628,
-        "actual": 0
+        "expected": 909,
+        "actual": 921
       }
     },
     {
@@ -50,15 +50,15 @@
     },
     {
       "class": "player_state_machine",
-      "count": 262,
+      "count": 423,
       "cases": 3,
       "sample": {
         "case_id": "search_equipped",
-        "frame": 54128,
+        "frame": 54700,
         "level": "4-3",
-        "field": "y",
-        "expected": 99,
-        "actual": 96
+        "field": "vx",
+        "expected": 24,
+        "actual": 40
       }
     }
   ],
@@ -95,15 +95,15 @@
       "sha256": "0d6a4de0a9f8465c06590f62170218df997c746608910795094e7ac9bd9b814f",
       "pass": false,
       "frames": 31719,
-      "events": 18164,
-      "large": 18162,
+      "events": 17832,
+      "large": 17818,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 54128,
+        "f": 54700,
         "cls": "player_state_machine",
-        "field": "y"
+        "field": "vx"
       }
     },
     {
