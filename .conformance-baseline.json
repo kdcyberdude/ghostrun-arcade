@@ -4,14 +4,14 @@
   "cases_total": 35,
   "cases_passed": 28,
   "frames_compared": 685369,
-  "total_events": 122518,
-  "total_large_events": 122506,
+  "total_events": 118877,
+  "total_large_events": 118869,
   "pixel_hashes_exact": 0,
   "pixel_hashes_checked": 0,
   "ranked_cause_classes": [
     {
       "class": "level_transition",
-      "count": 117812,
+      "count": 113834,
       "cases": 7,
       "sample": {
         "case_id": "search_equipped",
@@ -24,7 +24,7 @@
     },
     {
       "class": "power_or_damage_state",
-      "count": 3764,
+      "count": 4175,
       "cases": 6,
       "sample": {
         "case_id": "search_equipped",
@@ -50,15 +50,15 @@
     },
     {
       "class": "player_state_machine",
-      "count": 200,
-      "cases": 6,
+      "count": 126,
+      "cases": 2,
       "sample": {
-        "case_id": "search_attacker",
-        "frame": 105676,
-        "level": "6-3",
-        "field": "coins",
-        "expected": 88,
-        "actual": 89
+        "case_id": "ckpt_warp_v2_greedy_explorer",
+        "frame": 203096,
+        "level": "7-1",
+        "field": "vy",
+        "expected": 4,
+        "actual": -3
       }
     }
   ],
@@ -138,15 +138,15 @@
       "sha256": "8839b6e94d364d910fb20d46e67d66c30652bbfa0192c9396075cb1357c9bd94",
       "pass": false,
       "frames": 38394,
-      "events": 7128,
-      "large": 7127,
+      "events": 3490,
+      "large": 3490,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 105676,
-        "cls": "player_state_machine",
-        "field": "coins"
+        "f": 139616,
+        "cls": "power_or_damage_state",
+        "field": "x"
       }
     },
     {
@@ -298,15 +298,15 @@
       "sha256": "8af81a7036c858b180be8c30f6582615384d5797352fb73d28795f30e120204f",
       "pass": false,
       "frames": 35171,
-      "events": 27601,
+      "events": 27600,
       "large": 27600,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 28912,
-        "cls": "player_state_machine",
-        "field": "coins"
+        "f": 30284,
+        "cls": "power_or_damage_state",
+        "field": "power"
       }
     },
     {
@@ -414,15 +414,15 @@
       "sha256": "3ef806c75b12feeae77719b2d5aa17669280bf60a58a17a4c76cc7bda2b3d4b8",
       "pass": false,
       "frames": 11506,
-      "events": 3936,
+      "events": 3935,
       "large": 3935,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 28912,
-        "cls": "player_state_machine",
-        "field": "coins"
+        "f": 30284,
+        "cls": "power_or_damage_state",
+        "field": "power"
       }
     },
     {
@@ -509,15 +509,15 @@
       "sha256": "28c80879453d6474b893c2c2f9c6c17f75788110867c461cbd3f9dedb27f7d32",
       "pass": false,
       "frames": 35171,
-      "events": 27601,
+      "events": 27600,
       "large": 27600,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 28912,
-        "cls": "player_state_machine",
-        "field": "coins"
+        "f": 30284,
+        "cls": "power_or_damage_state",
+        "field": "power"
       }
     },
     {

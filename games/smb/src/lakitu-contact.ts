@@ -1,7 +1,7 @@
 /** Source BoundBoxCtrlData, GetEnemyBoundBox and PlayerEnemyCollision for Lakitu. */
 import {nativeBoxesOverlap,nativeMiscOffscreen,type NativeBox} from './native-misc';
 export function nativeLakituBox(x:number,y:number,control:3|8,camera:number):NativeBox|undefined{
- const relative=x-camera,mask=relative>0?0x44:0x48;
+ const relative=x-camera,mask=relative>0?0x48:0x44;
  if(nativeMiscOffscreen(x,y,camera)&mask)return undefined;
  const [left,top,right,bottom]=control===8?[6,4,10,8]:[2,9,14,21];let l=(relative+left)&255,r=(relative+right)&255;
  if(x>=camera+128){if(r<128){if(l<128)l=255;r=255;}}

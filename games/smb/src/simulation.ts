@@ -1362,9 +1362,11 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   * PlayerBGCollision probes head, left foot, right foot, then each side top to bottom, and a coin (HandleCoinMetatile) ends the routine: one coin per row
   * (2-2 v2 rows 1323/1324, two coins one row apart). */
  private collectTiles(){const p=this.player,big=this.height>16,px=p.x-(this.swimActive?this.swimPull:0),py=p.y-(this.swimActive?this.water.whirlMoved:0);
+  if(nativeBackgroundSkipped(py))return;
+  const lowY=(Math.floor(py)-32)&255,headH=this.swimActive?this.swimHeight(this.height):this.nativeHeadProbe(this.height);
   const take=(x:number,y:number)=>{const col=Math.floor(x/16),row=Math.floor(y/16),key=`${col},${row}`,id=this.tiles.get(key);if(id===194||id===195){this.tiles.delete(key);this.parserVramBusy=true;this.paletteRemove=true;this.coin();return true;}return false;};
-  for(const [x,y] of [[px+8,py-this.nativeHeadProbe(this.height)],[px+3,py],[px+12,py]])if(take(x,y))return;
-  for(const [x,y] of [...big?[[px+2,py-24]]:[],[px+2,py-8],...big?[[px+13,py-24]]:[],[px+13,py-8]]){if(take(x,y))return;if(this.isSolid(x,y))return;}
+  for(const [x,y] of [[px+8,py-headH],[px+3,py],[px+12,py]])if(take(x,y))return;
+  for(const [upper,x,y] of [...big?[[true,px+2,py-24] as const]:[],[false,px+2,py-8] as const,...big?[[true,px+13,py-24] as const]:[],[false,px+13,py-8] as const]){if(upper?lowY<32:lowY<8)continue;if(take(x,y))return;if(this.isSolid(x,y))return;}
  }
  private coin(){this.blockUpdateBusy=this.graphicsBuffer1=true;if(this.level.id.endsWith('-3'))this.coinTallyFor1Ups++;this.coins++;this.emit('sfx_coin');if(this.coins>=100){this.coins-=100;this.lives++;this.emit('sfx_1up');}this.addScore(200);}
  private vineKey(id:string){return `${this.currentPlayer}/${this.level.id}/${this.area.id}/${id}`;}
@@ -2988,6 +2990,16 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    if(!behind&&column>((Math.floor(this.camera)+303)&~15))break;
    const busy=this.busyNativeSlots();while(cursor<5&&(this.groupSlotsBefore[cursor]||busy.has(cursor)))cursor++;
    if(cursor>=5)break;
+   if(this.fishLoader&&!pointer){
+    while(cursor<5&&this.fishLoader.stream.offset<entry.offset){
+     const ev=this.fishLoader.stream.next(this.camera-this.fishLoader.origin,this.secondaryHardMode,cursor,()=>true);
+     if(ev.kind!=='skip')break;
+     for(const o of this.enemies)if(!o.active&&o.nativeOffset===ev.offset)o.slotLost=true;
+     this.groupSlotsBefore[cursor]=true;cursor++;
+     while(cursor<5&&(this.groupSlotsBefore[cursor]||busy.has(cursor)))cursor++;
+    }
+    if(cursor>=5||this.fishLoader.stream.offset<entry.offset)break;
+   }
    if(pointer||behind){if(pointer)this.pointerRecords=this.pointerRecords.filter(p=>p!==pointer);else if(e){if(e.nativeGroup){for(const m of this.nativeGroupMembers(e)!)if(!m.active)m.slotLost=true;}else e.slotLost=true;}else controller!.lost=true;cursor++;continue;} // a skipped record still takes this slot's turn
    this.groupParserSlot=cursor;
    if(controller){
