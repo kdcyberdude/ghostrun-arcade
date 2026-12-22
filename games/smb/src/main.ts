@@ -20,34 +20,31 @@ const shell=new GameShell({pause:setPaused,isPaused:()=>sim.paused,clear:clearIn
 const keyMaps=shell.maps;
 const heights:Record<string,number>={'4K':2160,'2K':1440,'1K':960,'0.5K':480};
 const LADDER=['4K','2K','1K','0.5K'],TIERS=['ultra','high','low'] as const;type Tier=typeof TIERS[number];type Level={res:string;tier:Tier};
-const RES_OPTIONS='<option value="auto">Auto · adjusts to your device</option><option value="4K">4K · 2304 × 2160</option><option value="2K">2K · 1536 × 1440</option><option value="1K">1K · 1024 × 960</option><option value="0.5K">0.5K · 512 × 480</option>';
-const TIER_OPTIONS='<option value="auto">Auto · adjusts to your device</option><option value="ultra">Ultra · for strong graphics chips</option><option value="high">High · shadows and glow</option><option value="low">Low · fastest</option>';
-// Auto walks one ladder of resolution and graphics together, ordered by how good it looks to play rather than by cost:
-// a sharp 2K picture at 30+ fps beats a soft one at 60, High graphics at 2K beat Low at 4K, and dropping to Low graphics
-// comes before dropping to 0.5K. Low-resolution Ultra is only for a hand-picked Ultra (Auto never trades resolution for it).
-// Ultra (4x MSAA + GTAO + 4096 shadows) rebuilds the post-processing pipeline and compiles GTAO shaders, so keep Ultra manual-only
-// while Auto scales instantaneously with zero hitches across 0.5K Low -> 4K High.
-const ALL_LEVELS:(Level&{manualOnly?:boolean})[]=[{res:'0.5K',tier:'low'},{res:'0.5K',tier:'high'},{res:'1K',tier:'low'},{res:'1K',tier:'high'},{res:'2K',tier:'low'},{res:'4K',tier:'low'},{res:'2K',tier:'high'},{res:'4K',tier:'high'},{res:'0.5K',tier:'ultra',manualOnly:true},{res:'1K',tier:'ultra',manualOnly:true},{res:'2K',tier:'ultra',manualOnly:true},{res:'4K',tier:'ultra',manualOnly:true}];
-/** Estimated frame time in ms on an Apple M4 laptop (measured): fixed scene cost plus a part per million pixels. Only ratios matter; a measured factor rescales it per device. */
-const COST={low:[5.8,1.5],high:[4,4.5],ultra:[4,15]} as const;
-const cost=(l:Level)=>{const h=heights[l.res],mp=h*h*256/240/1e6;return COST[l.tier][0]+COST[l.tier][1]*mp;};
-let autoRes=false,autoTier=false,current:Level={res:'1K',tier:'high'},autoSettle=0,deviceFactor=1,lowWindows=0,capped=false;
-let lowered:{from:Level;fps:number}|undefined;
-const key=(l:Level)=>l.res+'/'+l.tier;
+const RES_OPTIONS='<option value="4K">4K · 2304 × 2160</option><option value="2K">2K · 1536 × 1440</option><option value="1K">1K · 1024 × 960</option><option value="0.5K">0.5K · 512 × 480</option>';
+const TIER_OPTIONS='<option value="ultra">Ultra · for strong graphics chips</option><option value="high">High · shadows and glow</option><option value="low">Low · fastest</option>';
+let current:Level={res:'1K',tier:'high'};
+const PREFS_KEY='smb-3d-prefs';
 /** The largest preset the screen can show in fullscreen, in physical pixels. */
 function screenPreset(){const physical=Math.min(screen.width*240/256,screen.height)*(devicePixelRatio||1);return LADDER.find(p=>heights[p]<=physical*1.1)??'0.5K';}
-/** Levels Auto may use: within the screen (with up to 2K supersampling on discrete high-end GPUs), holding fixed any hand-picked axis. */
-function ladder(){
+/** Pick one static optimal default at startup targeting a locked 60 FPS (80+ FPS headroom) out of the box without Auto flickering.
+ *  - Discrete GPUs & Apple Silicon Macs: 4K High on 4K/Retina displays, 2K High otherwise.
+ *  - Modern fast integrated GPUs (Iris Xe / Radeon 680M/780M, 6+ threads, 8+ GB): 2K High or 1K High.
+ *  - Older integrated GPUs (e.g. 5th-Gen Intel Core i5 / HD 5500, <=4 threads) & mobile: 1K Low (full colors/shadows/lighting, locked 60 FPS).
+ *  - Pure CPU software fallback (SwiftShader): 1K Low (0.5K Low only on <=4-thread software-only CPUs). */
+function defaultHardwareLevel():Level{
  const gpuTier='gpuTier' in view?view.gpuTier:'mid';
- const screenMax=heights[screenPreset()];
- const max=gpuTier==='high'?Math.max(screenMax,heights['2K']):screenMax;
- return ALL_LEVELS.filter(l=>heights[l.res]<=max&&(autoRes||l.res===current.res)&&(autoTier||l.tier===current.tier)&&!(l.manualOnly&&autoRes&&autoTier)&&!(gpuTier==='software'&&l.tier!=='low')).map(({res,tier})=>({res,tier}));
+ const cores=navigator.hardwareConcurrency||4;
+ const sp=screenPreset();
+ if(gpuTier==='software')return {res:cores<=4?'0.5K':'1K',tier:'low'};
+ if(gpuTier==='low'||gpuTier==='legacy')return {res:'1K',tier:'low'};
+ if(gpuTier==='high'){
+  return {res:sp==='4K'?'4K':'2K',tier:'high'};
+ }
+ // Modern fast integrated GPU ('mid': 6+ threads, 8+ GB, modern Iris Xe / Vega / RDNA iGPU):
+ return {res:cores>=8&&heights[sp]>=heights['2K']?'2K':'1K',tier:'high'};
 }
-// What Auto settled on last time in this browser, so the next visit starts there (cleared by choosing Auto again).
-const LEARNED='smb-auto-3d';
-function learned():Partial<Level>{try{return JSON.parse(localStorage.getItem(LEARNED)??'{}');}catch{return {};}}
-function learn(){try{localStorage.setItem(LEARNED,JSON.stringify(current));}catch{}}
-const tier=():Tier=>current.tier;
+function loadSavedPrefs():Partial<Level>{try{return JSON.parse(localStorage.getItem(PREFS_KEY)??'{}');}catch{return {};}}
+function savePrefs(level:Level){try{localStorage.setItem(PREFS_KEY,JSON.stringify(level));}catch{}}
 if('setResolution' in view){
  document.querySelector('.edition')!.textContent='3D VERSION';
  document.querySelector('#launch-resolution')!.removeAttribute('hidden');
@@ -57,67 +54,49 @@ if('setResolution' in view){
  qPop?.addEventListener('click',e=>e.stopPropagation());
  document.addEventListener('click',closeQuality);
  document.addEventListener('keydown',e=>{if(e.code==='Escape')closeQuality();});
- document.querySelector('#graphics-settings')!.innerHTML=`<div class="setting-row"><div><h3>3D resolution</h3><p>Auto raises or lowers resolution and graphics<br>to keep the game smooth on your device.</p></div><select id="res" aria-label="3D resolution">${RES_OPTIONS}</select></div><div class="setting-row"><div><h3>Graphics</h3><p>Ultra adds soft ambient shading and extra smoothing.<br>Low is the fastest.</p></div><select id="quality" aria-label="3D graphics quality">${TIER_OPTIONS}</select></div>`;
+ document.querySelector('#graphics-settings')!.innerHTML=`<div class="setting-row"><div><h3>3D resolution</h3><p>Chosen automatically for your hardware at startup.<br>Stays fixed during gameplay — change anytime.</p></div><select id="res" aria-label="3D resolution">${RES_OPTIONS}</select></div><div class="setting-row"><div><h3>Graphics</h3><p>High keeps full shadows, lighting, and glow.<br>Ultra adds soft ambient shading; Low is fastest.</p></div><select id="quality" aria-label="3D graphics quality">${TIER_OPTIONS}</select></div>`;
  document.querySelector('#launch-res')!.innerHTML=RES_OPTIONS;document.querySelector('#launch-quality')!.innerHTML=TIER_OPTIONS;
  const params=new URLSearchParams(location.search),legacy:Record<string,string>={'960p':'1K','1080p':'1K'};
  const askedRes=legacy[params.get('res')??'']??params.get('res')??'',askedTier=params.get('quality')??'';
- autoRes=!(askedRes in heights);autoTier=!TIERS.includes(askedTier as Tier);
- // An explicit ?scale= (tools, old links) keeps its exact size and leaves Auto off.
- const fixedScale=params.has('scale')&&!params.has('res');if(fixedScale)autoRes=autoTier=false;
- current={res:fixedScale?LADDER.find(p=>heights[p]<=view.scale*240)??'0.5K':autoRes?'1K':askedRes,tier:autoTier?'high':askedTier as Tier};
- if(autoRes||autoTier){
-  const levels=ladder(),saved=learned(),gpuTier='gpuTier' in view?view.gpuTier:'mid';
-  // Match starting budget to detected GPU: discrete NVIDIA/AMD/Apple Silicon launch sharp (up to 4K High / 2K High), mobile starts lag-free at 1K Low, software at 0.5K Low.
-  const startBudget=gpuTier==='high'?28:gpuTier==='low'?7.5:gpuTier==='software'?6.5:14;
-  const fitsDefault=[...levels].reverse().find(l=>cost(l)<=startBudget)??levels[0];
-  const known=levels.find(l=>l.res===saved.res&&l.tier===saved.tier);
-  current=known??fitsDefault??current;
- }
+ const hasAskedRes=askedRes in heights,hasAskedTier=TIERS.includes(askedTier as Tier);
+ // An explicit ?scale= (tools, old links) keeps its exact size.
+ const fixedScale=params.has('scale')&&!params.has('res');
+ const hw=defaultHardwareLevel(),saved=loadSavedPrefs();
+ const savedRes=saved.res&&saved.res in heights?saved.res:undefined;
+ const savedTier=saved.tier&&TIERS.includes(saved.tier)?saved.tier:undefined;
+ current={
+  res:fixedScale?(LADDER.find(p=>heights[p]<=view.scale*240)??'0.5K'):hasAskedRes?askedRes:(savedRes??hw.res),
+  tier:hasAskedTier?(askedTier as Tier):(savedTier??hw.tier),
+ };
  for(const picker of document.querySelectorAll<HTMLSelectElement>('#launch-res,#res'))picker.addEventListener('change',()=>setResolution(picker.value));
- for(const picker of document.querySelectorAll<HTMLSelectElement>('#launch-quality,#quality'))picker.addEventListener('change',()=>setQuality(picker.value as Tier|'auto'));
+ for(const picker of document.querySelectorAll<HTMLSelectElement>('#launch-quality,#quality'))picker.addEventListener('change',()=>setQuality(picker.value as Tier));
  if(!fixedScale)apply(current,true,true);else view.setQuality(current.tier);
  syncPickers();
 }
 function remember(key:string,value:string|null){const url=new URL(location.href);if(value===null)url.searchParams.delete(key);else url.searchParams.set(key,value);history.replaceState(null,'',url);}
-function syncPickers(){for(const p of document.querySelectorAll<HTMLSelectElement>('#launch-res,#res'))p.value=autoRes?'auto':current.res;for(const p of document.querySelectorAll<HTMLSelectElement>('#launch-quality,#quality'))p.value=autoTier?'auto':current.tier;const label=document.querySelector('#quality-label');if(label){const tName=current.tier[0].toUpperCase()+current.tier.slice(1);label.textContent=autoRes&&autoTier?'Quality: Auto':autoRes?`Quality: Auto · ${tName}`:autoTier?`Quality: ${current.res} · Auto`:`Quality: ${current.res} · ${tName}`;}}
+function syncPickers(){
+ for(const p of document.querySelectorAll<HTMLSelectElement>('#launch-res,#res'))p.value=current.res;
+ for(const p of document.querySelectorAll<HTMLSelectElement>('#launch-quality,#quality'))p.value=current.tier;
+ const label=document.querySelector('#quality-label');
+ if(label){const tName=current.tier[0].toUpperCase()+current.tier.slice(1);label.textContent=`Quality: ${current.res} · ${tName}`;}
+}
 function apply(level:Level,redraw=true,force=false){
  if(!('setResolution' in view))return;
  const resChanged=force||level.res!==current.res,tierChanged=force||level.tier!==current.tier;
  current=level;
  if(resChanged)view.setResolution(heights[level.res]);
  if(tierChanged)view.setQuality(level.tier);
- // Brief 1-window (500ms) settle only when an actual buffer/shader change occurred (low<->high is instant).
- autoSettle=(resChanged||level.tier==='ultra')?2:1;
- lowWindows=0;
  if(loaded&&redraw)draw();
 }
-/** 'auto' or a preset. Choosing Auto again forgets what Auto learned before. */
-function setResolution(choice:string,save=true){if(!('setResolution' in view))return;autoRes=choice==='auto';if(autoRes){try{localStorage.removeItem(LEARNED);}catch{}capped=false;lowered=undefined;}else apply({...current,res:choice});syncPickers();if(save)remember('res',autoRes?null:choice);}
-function setQuality(choice:Tier|'auto'){if(!('setQuality' in view))return;autoTier=choice==='auto';if(autoTier){try{localStorage.removeItem(LEARNED);}catch{}capped=false;lowered=undefined;}else apply({...current,tier:choice as Tier});syncPickers();remember('quality',autoTier?null:choice);}
-/**
- * Flicker-free Auto scaler: picks the best setting for the detected hardware upfront and ONLY steps down
- * if the device genuinely sustains slow rendering (<48 FPS & >16ms draw for 2.0s straight).
- * Never probes upward or oscillates resolution/graphics mid-gameplay, so there are zero mid-jump
- * sharpness snaps, framebuffer reallocations, or lighting shifts. Users can always pick any preset manually.
- */
-function adapt(fps:number,avgDrawMs:number,hitches:number,_now:number){
- if(!('setResolution' in view)||!(autoRes||autoTier)||sim.phase!=='play')return false;
- if(fps<57||avgDrawMs>12)deviceFactor=Math.max(0.25,Math.min(12,Math.max(1000/Math.max(fps,10),avgDrawMs*1.15)/cost(current)));
- const levels=ladder(),i=levels.findIndex(l=>key(l)===key(current));
- if(i<0)return false;
- if(lowered){
-  const {from,fps:before}=lowered;lowered=undefined;
-  // Only revert as display-capped (e.g. 30 Hz battery saver) when the GPU itself is genuinely fast and idle.
-  if(fps<56&&fps<before*1.08&&avgDrawMs<7.5&&hitches===0){capped=true;apply(from,false);learn();return true;}
- }
- // Require 4 consecutive 500ms windows (2.0s) of genuinely sustained struggle so brief OS hiccups never trigger a needless switch.
- const struggling=(fps<48&&avgDrawMs>16.0)||fps<36;
- lowWindows=struggling?lowWindows+1:0;
- if(lowWindows>=4&&i>0&&!capped){
-  const target=[...levels.slice(0,i)].reverse().find(l=>cost(l)*deviceFactor<=1000/62)??levels[Math.max(0,i-1)];
-  lowered={from:current,fps};apply(target,false);learn();return true;
- }
- return false;
+function setResolution(choice:string,save=true){
+ if(!('setResolution' in view)||!(choice in heights))return;
+ apply({...current,res:choice});syncPickers();
+ if(save){savePrefs(current);remember('res',choice);}
+}
+function setQuality(choice:Tier){
+ if(!('setQuality' in view)||!TIERS.includes(choice))return;
+ apply({...current,tier:choice});syncPickers();
+ savePrefs(current);remember('quality',choice);
 }
 function clearInput(){heldKeys.clear();heldPointers.clear();tappedKeys.clear();tappedPointers.clear();gamepadButtons=[[],[]];tappedGamepad[0].clear();tappedGamepad[1].clear();gamepad.resetEdges();menuStart=undefined;}
 function setPaused(paused:boolean){sim.paused=paused;audio.setPaused(paused);if(loaded)draw();}
@@ -128,7 +107,15 @@ function heldButtons(player:number){
 }
 const eventAliases:Record<string,string>={silence:'command_silence',sfx_jump_small:'sfx_small_jump',sfx_jump_big:'sfx_big_jump',sfx_swim:'sfx_swim_stomp',sfx_stomp:'sfx_swim_stomp',sfx_pipe:'sfx_pipe_down_injury',sfx_powerup:'sfx_powerup_collected',sfx_kick:'sfx_enemy_smack',sfx_1up:'sfx_extra_life'};
 function soundEvents(){for(const raw of sim.events.splice(0)){const id=eventAliases[raw]??raw;if(id==='command_silence')audio.stopMusic();else if(id.startsWith('music_'))audio.playMusic(id);else if(id!=='pause'&&id!=='unpause')audio.effect(id);}audio.setPaused(sim.paused);}
-function draw(){if(!sim.onTitle&&!shell.playing)shell.enterGame();view.render(sim);status.textContent=sim.paused?(gamepadCount>0?'Paused · P, Enter, or Start to resume':'Paused · P or Enter to resume'):sim.onTitle?(gamepadCount>0?'Enter or Start · Tab or Select for 1P/2P':'Enter to start · Tab selects 1 or 2 players'):sim.phase==='intro'?`World ${sim.level.id} · Get ready`:sim.phase==='gameover'?'Game over · Enter to return to title':`${sim.currentPlayer?'Luigi':'Mario'} · ${sim.lives} lives · World ${sim.level.id}`;const pauseButton=document.querySelector('#pause')!;pauseButton.textContent=sim.paused?'Resume · P':'Pause · P';pauseButton.setAttribute('aria-pressed',String(sim.paused));}
+const pauseButton=document.querySelector('#pause')!;
+let lastStatusText='',lastPausedState:boolean|null=null;
+function draw(){
+ if(!sim.onTitle&&!shell.playing)shell.enterGame();
+ view.render(sim);
+ const nextStatus=sim.paused?(gamepadCount>0?'Paused · P, Enter, or Start to resume':'Paused · P or Enter to resume'):sim.onTitle?(gamepadCount>0?'Enter or Start · Tab or Select for 1P/2P':'Enter to start · Tab selects 1 or 2 players'):sim.phase==='intro'?`World ${sim.level.id} · Get ready`:sim.phase==='gameover'?'Game over · Enter to return to title':`${sim.currentPlayer?'Luigi':'Mario'} · ${sim.lives} lives · World ${sim.level.id}`;
+ if(nextStatus!==lastStatusText){status.textContent=nextStatus;lastStatusText=nextStatus;}
+ if(sim.paused!==lastPausedState){pauseButton.textContent=sim.paused?'Resume · P':'Pause · P';pauseButton.setAttribute('aria-pressed',String(sim.paused));lastPausedState=sim.paused;}
+}
 function resize(){const scale=Math.min(innerWidth/256,innerHeight/240);canvas.style.width=256*scale+'px';canvas.style.height=240*scale+'px';}
 function pause(){if((sim.phase==='play'||sim.phase==='flag')&&!sim.titleDemo){setPaused(!sim.paused);shell.wake();}}
 function mute(){muted=!muted;audio.setMuted(muted);document.querySelector('#mute')!.textContent=muted?'Muted · M':'Sound on · M';document.querySelector('#mute')!.setAttribute('aria-pressed',String(muted));}
@@ -236,7 +223,7 @@ if(import.meta.env.DEV){
 }
 // Slow-device notice. The game skips unrenderable visual frames to preserve full gameplay speed down to ~15 fps.
 const perf=document.querySelector<HTMLElement>('#perf')!,perfText=document.querySelector<HTMLElement>('#perf-text')!,perfLower=document.querySelector<HTMLButtonElement>('#perf-lower')!;
-let perfFrames=0,perfStart=0,perfSlow=0,perfDismissed=false,winDrawMs=0,winHitches=0,uiFrames=0,uiStart=0;
+let perfSlow=0,perfDismissed=false,uiFrames=0,uiStart=0;
 // Frame-rate counter: on by default, saved per browser. When the game runs below full speed it turns amber and offers the next lighter setting.
 const fpsBox=document.querySelector<HTMLElement>('#fps')!,fpsText=document.querySelector<HTMLElement>('#fps-text')!,fpsLower=document.querySelector<HTMLButtonElement>('#fps-lower')!,fpsToggle=document.querySelector<HTMLSelectElement>('#fps-toggle')!;
 let showFps=true;try{showFps=localStorage.getItem('smb-show-fps')!=='off';}catch{}
@@ -246,32 +233,24 @@ fpsToggle.addEventListener('change',()=>{showFps=fpsToggle.value==='on';try{loca
 const gameSpeed=(fps:number)=>Math.round(Math.min(fps*(is3D?4:2),NATIVE_HZ)/NATIVE_HZ*100);
 function showRate(fps:number){
  if(!showFps)return;const slow=fps<(is3D?25:45),lighter=slow?lighterSetting():undefined;
- const detail='setResolution' in view?` · ${current.res} ${current.tier}${autoRes||autoTier?' · auto':''}`:'';
+ const tName=current.tier[0].toUpperCase()+current.tier.slice(1);
+ const detail='setResolution' in view?` · ${current.res} ${tName}`:'';
  fpsText.textContent=slow?`${Math.round(fps)} FPS · ${gameSpeed(fps)}% speed`:`${Math.round(fps)} FPS${detail}`;fpsBox.classList.toggle('slow',slow);
  fpsLower.hidden=!lighter;if(lighter){fpsLower.textContent=lighter.label;fpsLower.onclick=()=>{lighter.apply();perf.hidden=true;perfSlow=0;canvas.focus();};}
  fpsBox.hidden=false;
 }
 const playTwoD={label:'Switch to 2D',apply:()=>{const url=new URL(location.href);url.searchParams.set('view','2d');location.assign(url);}};
-/** A lighter setting to offer by hand: none while Auto still has a lower level; otherwise the next manual step, then 2D. */
+/** Next lighter manual setting to offer if the player wants more FPS (never applied automatically). */
 function lighterSetting():{label:string;apply:()=>void}|undefined{
  if(!('setResolution' in view))return undefined;
- if((autoRes||autoTier)&&ladder().findIndex(l=>key(l)===key(current))>0)return undefined;
- if(!autoTier&&current.tier!=='low')return {label:'Lower graphics',apply:()=>setQuality(TIERS[TIERS.indexOf(current.tier)+1])};
- const i=LADDER.indexOf(current.res);if(!autoRes&&i<LADDER.length-1)return {label:'Lower resolution',apply:()=>setResolution(LADDER[i+1])};
+ if(current.tier!=='low')return {label:'Lower graphics',apply:()=>setQuality(TIERS[TIERS.indexOf(current.tier)+1])};
+ const i=LADDER.indexOf(current.res);if(i<LADDER.length-1)return {label:'Lower resolution',apply:()=>setResolution(LADDER[i+1])};
  return playTwoD;
 }
-function watchSpeed(now:number,drew:boolean,drawMs:number,frameGapMs:number){
- if(!shell.playing||sim.paused||shell.blocking||controlled||document.hidden){perfStart=0;uiStart=0;return;}
- if(!perfStart){perfStart=now;perfFrames=0;winDrawMs=0;winHitches=0;}
+function watchSpeed(now:number,drew:boolean){
+ if(!shell.playing||sim.paused||shell.blocking||controlled||document.hidden){uiStart=0;return;}
  if(!uiStart){uiStart=now;uiFrames=0;}
- if(drew){perfFrames++;uiFrames++;winDrawMs+=drawMs;if(drawMs>24||frameGapMs>34)winHitches++;}
- const span=now-perfStart;
- if(span>=500){
-  const fps=perfFrames*1000/span,avgDrawMs=perfFrames>0?winDrawMs/perfFrames:0,hitches=winHitches;
-  perfStart=now;perfFrames=0;winDrawMs=0;winHitches=0;
-  if(autoSettle>0)autoSettle--;
-  else if(adapt(fps,avgDrawMs,hitches,now)){perfSlow=0;syncPickers();}
- }
+ if(drew)uiFrames++;
  const uiSpan=now-uiStart;
  if(uiSpan<1000)return;
  const uiFps=uiFrames*1000/uiSpan;uiStart=now;uiFrames=0;
@@ -340,12 +319,14 @@ let last=performance.now(),accumulator=0,consecutiveSkips=0;
 const MAX_STEPS_PER_DRAW=is3D?4:2;
 // Only a new game frame is drawn: a 120 or 144 Hz screen would otherwise draw every game frame twice or more for the same picture.
 function animate(now:number){
- let steps=0,drew=false,drawMs=0;
+ let steps=0,drew=false;
  const frameGapMs=now-last;
  pollGamepads();
  if(!controlled&&!shell.blocking){
-  accumulator+=Math.min(250,Math.max(0,frameGapMs));
   const dt=1000/NATIVE_HZ;
+  // Snap standard 60 Hz display vsync jitter (~15.8..17.6 ms) cleanly to one step so 60.00 Hz monitors never beat-stutter against 60.0988 Hz.
+  const clampedGap=Math.min(250,Math.max(0,frameGapMs));
+  accumulator+=(clampedGap>=15.5&&clampedGap<=17.8&&accumulator<dt)?dt:clampedGap;
   for(;accumulator>=dt&&steps<MAX_STEPS_PER_DRAW;steps++){
    sim.step(frameButtons(),1,heldButtons(1));
    tappedKeys.clear();tappedPointers.clear();tappedGamepad[0].clear();tappedGamepad[1].clear();
@@ -359,14 +340,12 @@ function animate(now:number){
     consecutiveSkips++;
    }else{
     consecutiveSkips=0;
-    const t0=performance.now();
     draw();
-    drawMs=performance.now()-t0;
     drew=true;
    }
   }
  }
- watchSpeed(now,drew,drawMs,frameGapMs);
+ watchSpeed(now,drew);
  last=now;
  requestAnimationFrame(animate);
 }

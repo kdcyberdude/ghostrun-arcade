@@ -10,6 +10,8 @@ export const toyUniforms = {
   uRimColor: { value: new THREE.Color(0xfff5d6) },
   /** Rim-light intensity per biome. */
   uRimStrength: { value: 0.42 },
+  /** Hardware mipmap LOD bias for subtle miniature background softness on panorama planes (replaces full-screen depth bokeh when dofBlur <= 0.25). */
+  uPanBlur: { value: 0.55 },
 };
 
 /** Resolve the rich Toybox visual theme key for any level/area (adds World 8 dusk & 6-3 snow twilight). */

@@ -105,7 +105,8 @@ function loadTex(file: string, srgb: boolean, repeat: boolean): Promise<void> {
   t.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   t.wrapT = repeat && !file.includes('_bg_panorama') ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  t.anisotropy = 8;
+  // Camera-facing panoramas & flat sprite cards never benefit from 8x anisotropic filtering (avoiding 8-tap CPU/iGPU overdraw across 100% of screen!).
+  t.anisotropy = (file.includes('_bg_panorama') || file.startsWith('prop_')) ? 1 : 8;
   t.userData.sharedTex = true;
   texCache.set(file, t);
  });
@@ -156,9 +157,11 @@ export function getDioramaTex(file: string): THREE.Texture | undefined {
 }
 
 const INV_ACES_GLSL = `
+// Fast sqrt-chain approximation of pow(y, 1.05) * 1.05 (max error 0.042/255 across [0,1], zero pow() transcendentals).
 vec3 invACES(vec3 y){
  y=clamp(y,vec3(0.0),vec3(1.0));
- return pow(y,vec3(1.05))*1.05;
+ vec3 s4=sqrt(sqrt(sqrt(sqrt(y))));
+ return y*(0.20+0.80*s4)*1.05;
 }
 `;
 
@@ -430,6 +433,7 @@ function getGleamingGoldCoinParts(): Part[] | undefined {
     gl_FragColor = vec4(vec3(1.0, 0.98, 0.84) * 1.45, a);
    }`,
  });
+ spMat.userData.noShadow = true;
 
  coinParts.push(
   { geometry: spGeo, material: spMat, matrix: new THREE.Matrix4().makeTranslation(0.32, 0.42, 0.20) },
@@ -438,6 +442,45 @@ function getGleamingGoldCoinParts(): Part[] | undefined {
  );
  cachedGoldCoinParts = coinParts;
  return cachedGoldCoinParts;
+}
+
+/** Merge multiple Parts that share the exact same material into one Part (bakes static local matrices once at startup -> cuts 41-mesh blocks to 5 draw calls!). */
+function mergePartsByMaterial(parts: Part[]): Part[] {
+ const groups = new Map<THREE.Material, Part[]>();
+ const order: THREE.Material[] = [];
+ for (const p of parts) {
+  let list = groups.get(p.material);
+  if (!list) {
+   list = [];
+   groups.set(p.material, list);
+   order.push(p.material);
+  }
+  list.push(p);
+ }
+ const I = new THREE.Matrix4();
+ const out: Part[] = [];
+ for (const mat of order) {
+  const list = groups.get(mat)!;
+  if (list.length === 1) {
+   out.push(list[0]);
+   continue;
+  }
+  const geos: THREE.BufferGeometry[] = [];
+  for (const p of list) {
+   const g = prepMerge(p.geometry);
+   g.applyMatrix4(p.matrix);
+   geos.push(g);
+  }
+  const merged = mergeGeometries(geos, false);
+  for (const g of geos) g.dispose();
+  if (merged) {
+   merged.userData.sharedKit = true;
+   out.push({ geometry: merged, material: mat, matrix: I });
+  } else {
+   out.push(...list);
+  }
+ }
+ return out;
 }
 
 /** Sculpted warm-bronze spent '?' block matching diorama_question.glb's silhouette & 4 corner rivets (zero inverted/smooth-shaded black panel!). */
@@ -473,7 +516,7 @@ export function getDioramaUsedParts(): Part[] {
    parts.push({ geometry: rivetGeo, material: rivetMat, matrix: new THREE.Matrix4().makeTranslation(rx, ry, 0.502) });
   }
  }
- cachedDioramaUsedParts = parts;
+ cachedDioramaUsedParts = mergePartsByMaterial(parts);
  return cachedDioramaUsedParts;
 }
 
@@ -481,56 +524,65 @@ export function getDioramaUsedParts(): Part[] {
 function getDioramaQuestionParts(): Part[] | undefined {
  const raw = glbCache.get('diorama_question.glb');
  if (!raw?.length) return undefined;
- return raw.map(p => {
-  const m = (p.material as THREE.MeshStandardMaterial).clone();
-  if (m.name === 'M_DioQGold') {
-   m.color.setHex(0xffc62c);
-   m.metalness = 0.78;
-   m.roughness = 0.22;
-   m.envMapIntensity = 1.45;
-   m.emissive.setHex(0xffa410);
-   m.emissiveIntensity = 0.14;
-   // Inject warm top-left Pixar studio softbox satin-gold gradient (Photo 1 gleaming metallic '?' block!)
-   m.onBeforeCompile = sh => {
-    sh.vertexShader = sh.vertexShader
-     .replace('#include <common>', '#include <common>\nvarying vec3 vQLoc;\nvarying vec3 vQNor;')
-     .replace('#include <begin_vertex>', '#include <begin_vertex>\nvQLoc=position;vQNor=normal;');
-    sh.fragmentShader = sh.fragmentShader
-     .replace('#include <common>', '#include <common>\nvarying vec3 vQLoc;\nvarying vec3 vQNor;')
-     .replace(
-      '#include <dithering_fragment>',
-      `{
-       // Warm diagonal brushed satin-gold sheen from upper-left sunlight -> lower-right warm amber
-       float sheen = clamp(0.55 + (-vQLoc.x * 0.45 + vQLoc.y * 0.55), 0.0, 1.0);
-       float tlBloom = exp(-dot(vQLoc.xy - vec2(-0.28, 0.28), vQLoc.xy - vec2(-0.28, 0.28)) * 4.5);
-       float topDim = mix(1.0, 0.84, smoothstep(0.45, 0.85, vQNor.y));
-       gl_FragColor.rgb *= mix(vec3(0.86, 0.74, 0.56), vec3(1.16, 1.12, 0.96), sheen) * topDim;
-       gl_FragColor.rgb += vec3(1.0, 0.90, 0.48) * tlBloom * 0.26;
-      }
-      #include <dithering_fragment>`,
-     );
-   };
-   m.customProgramCacheKey = () => 'dio-satin-gold-q-v4';
-  } else if (m.name === 'M_DioQWhite') {
-   m.color.setHex(0xffffff);
-   m.roughness = 0.12;
-   m.metalness = 0.02;
-   m.emissive.setHex(0xfffaf0);
-   m.emissiveIntensity = 0.16;
-  } else if (m.name === 'M_DioQRivet') {
-   m.color.setHex(0xe89814);
-   m.metalness = 0.84;
-   m.roughness = 0.20;
-   m.envMapIntensity = 1.3;
-   m.userData.noShadow = true;
-  } else if (m.name === 'M_DioQShadow' || m.name === 'M_DioQRing') {
-   m.color.setHex(0x884808);
-   m.roughness = 0.58;
-   m.metalness = 0.45;
-   m.userData.noShadow = true;
+ // Share one configured material per material name across all 41 GLB sub-meshes so they merge cleanly into 5 draw calls!
+ const matByName = new Map<string, THREE.MeshStandardMaterial>();
+ const parts = raw.map(p => {
+  const origName = p.material.name;
+  let m = matByName.get(origName);
+  if (!m) {
+   m = (p.material as THREE.MeshStandardMaterial).clone();
+   if (m.name === 'M_DioQGold') {
+    m.color.setHex(0xffc62c);
+    m.metalness = 0.78;
+    m.roughness = 0.22;
+    m.envMapIntensity = 1.45;
+    m.emissive.setHex(0xffa410);
+    m.emissiveIntensity = 0.14;
+    // Inject warm top-left Pixar studio softbox satin-gold gradient (Photo 1 gleaming metallic '?' block!)
+    m.onBeforeCompile = sh => {
+     sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vQLoc;\nvarying vec3 vQNor;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvQLoc=position;vQNor=normal;');
+     sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vQLoc;\nvarying vec3 vQNor;')
+      .replace(
+       '#include <dithering_fragment>',
+       `{
+        // Warm diagonal brushed satin-gold sheen from upper-left sunlight -> lower-right warm amber
+        float sheen = clamp(0.55 + (-vQLoc.x * 0.45 + vQLoc.y * 0.55), 0.0, 1.0);
+        float tlBloom = exp(-dot(vQLoc.xy - vec2(-0.28, 0.28), vQLoc.xy - vec2(-0.28, 0.28)) * 4.5);
+        float topDim = mix(1.0, 0.84, smoothstep(0.45, 0.85, vQNor.y));
+        gl_FragColor.rgb *= mix(vec3(0.86, 0.74, 0.56), vec3(1.16, 1.12, 0.96), sheen) * topDim;
+        gl_FragColor.rgb += vec3(1.0, 0.90, 0.48) * tlBloom * 0.26;
+       }
+       #include <dithering_fragment>`,
+      );
+    };
+    m.customProgramCacheKey = () => 'dio-satin-gold-q-v4';
+   } else if (m.name === 'M_DioQWhite') {
+    m.color.setHex(0xffffff);
+    m.roughness = 0.12;
+    m.metalness = 0.02;
+    m.emissive.setHex(0xfffaf0);
+    m.emissiveIntensity = 0.16;
+    m.userData.noShadow = true;
+   } else if (m.name === 'M_DioQRivet') {
+    m.color.setHex(0xe89814);
+    m.metalness = 0.84;
+    m.roughness = 0.20;
+    m.envMapIntensity = 1.3;
+    m.userData.noShadow = true;
+   } else if (m.name === 'M_DioQShadow' || m.name === 'M_DioQRing') {
+    m.color.setHex(0x884808);
+    m.roughness = 0.58;
+    m.metalness = 0.45;
+    m.userData.noShadow = true;
+   }
+   matByName.set(origName, m);
   }
   return { geometry: p.geometry, material: m, matrix: p.matrix };
  });
+ return mergePartsByMaterial(parts);
 }
 
 /** Build our 100% SEAMLESS sculpted Blender 3D scalloped grass carpet cap (zero 1-tile vertical seams!) + chunky brick floor! */
@@ -573,6 +625,7 @@ function getDioramaGrassTopParts(dusk = false): Part[] | undefined {
       gl_FragColor = vec4(0.06, 0.02, 0.008, a);
      }`,
    });
+   shMat.userData.noShadow = true;
    parts.push({ geometry: p.geometry, material: shMat, matrix: p.matrix });
    continue;
   } else {
@@ -689,6 +742,7 @@ function getDioramaSnowTopParts(mode: 'night' | 'snow'): Part[] | undefined {
       gl_FragColor = vec4(0.04, 0.08, 0.16, a);
      }`,
    });
+   shMat.userData.noShadow = true;
    parts.push({ geometry: p.geometry, material: shMat, matrix: p.matrix });
    continue;
   }
@@ -908,7 +962,9 @@ function makeInstancedGroundShadowMat(r: number, g: number, b: number, maxAlpha:
 }
 
 /** Grounded directional pipe shadow sweeping cleanly RIGHT on top of the grass + instanced grass-tuft collars! */
+let cachedPipeShadowParts: Part[] | null = null;
 export function getDioramaPipeShadowParts(): Part[] {
+ if (cachedPipeShadowParts) return cachedPipeShadowParts;
  if (!sharedPipeShadowGeo) {
   sharedPipeShadowGeo = new THREE.PlaneGeometry(2.45, 0.92);
   sharedPipeShadowGeo.rotateX(-Math.PI / 2);
@@ -944,23 +1000,27 @@ export function getDioramaPipeShadowParts(): Part[] {
     gl_FragColor=vec4(invACES(s.rgb)*vec3(0.88,0.92,0.84),s.a);
    }`,
  });
- return [
+ cachedPipeShadowParts = mergePartsByMaterial([
   // Directional shadow sweeping right (+0.95) across the grass strip, seated cleanly above the grass cap top (y = 2.055)!
   { geometry: sharedPipeShadowGeo, material: shMat, matrix: new THREE.Matrix4().makeTranslation(0.95, 0.055, -0.04) },
   { geometry: tuftGeo, material: tuftMat, matrix: new THREE.Matrix4().makeTranslation(-0.86, 0.02, 0.22) },
   { geometry: tuftGeo, material: tuftMat, matrix: new THREE.Matrix4().makeScale(-0.9, 0.9, 1).setPosition(0.88, 0.02, 0.18) },
- ];
+ ]);
+ return cachedPipeShadowParts;
 }
 
 /** Grounded directional contact shadow for W1 staircases sweeping cleanly RIGHT & along the front base on the grass! */
+let cachedStairShadowParts: Part[] | null = null;
 export function getDioramaStairShadowParts(): Part[] {
+ if (cachedStairShadowParts) return cachedStairShadowParts;
  if (!sharedStairShadowGeo) {
   sharedStairShadowGeo = new THREE.PlaneGeometry(1.75, 0.92);
   sharedStairShadowGeo.rotateX(-Math.PI / 2);
   sharedStairShadowGeo.userData.sharedKit = true;
  }
  const shMat = makeInstancedGroundShadowMat(0.03, 0.09, 0.02, 0.64);
- return [{ geometry: sharedStairShadowGeo, material: shMat, matrix: new THREE.Matrix4().makeTranslation(0.68, 0.055, -0.02) }];
+ cachedStairShadowParts = [{ geometry: sharedStairShadowGeo, material: shMat, matrix: new THREE.Matrix4().makeTranslation(0.68, 0.055, -0.02) }];
+ return cachedStairShadowParts;
 }
 
 /** Tight dark-teal elliptical contact shadow for W2 coral pillars seated solidly on top of limestone blocks! */
@@ -1158,14 +1218,14 @@ function getDioramaTreetopGeos(side: 'l' | 'm' | 'r'): { foliage: THREE.BufferGe
      })();
 
  for (const [px, py, pz, sx, sy, sz] of frontPuffs) {
-  const puff = new THREE.SphereGeometry(1, 16, 12);
+  const puff = new THREE.SphereGeometry(1, 10, 8);
   puff.scale(sx, sy, sz);
   puff.translate(px, py, pz);
   folParts.push(prepMerge(puff));
  }
  // Lush back-edge fullness so angled camera view shows rounded treetop volume
  for (const bx of side === 'm' ? [-0.28, 0.26] : [side === 'l' ? 0.18 : -0.18]) {
-  const bp = new THREE.SphereGeometry(1, 12, 10);
+  const bp = new THREE.SphereGeometry(1, 8, 6);
   bp.scale(0.36, 0.25, 0.26);
   bp.translate(bx, 0.13, -0.45);
   folParts.push(prepMerge(bp));
@@ -1445,7 +1505,27 @@ function getDioramaTreetopParts(side: 'l' | 'm' | 'r', visualTheme: string): Par
  return cached;
 }
 
+const dioramaBlockPartsCache = new Map<string, Part[] | null>();
+
 export function dioramaBlockParts(
+ name: string,
+ visualTheme: string,
+): Part[] | undefined {
+ const cacheKey = `${visualTheme}:${name}`;
+ const cached = dioramaBlockPartsCache.get(cacheKey);
+ if (cached !== undefined) return cached ?? undefined;
+ const built = buildDioramaBlockParts(name, visualTheme);
+ if (built) {
+  dioramaBlockPartsCache.set(cacheKey, built);
+  return built;
+ }
+ if (glbCache.size >= HERO_GLBS.length) {
+  dioramaBlockPartsCache.set(cacheKey, null);
+ }
+ return undefined;
+}
+
+function buildDioramaBlockParts(
  name: string,
  visualTheme: string,
 ): Part[] | undefined {
@@ -1824,8 +1904,159 @@ export function makeDioramaPropMesh(
  const mesh = new THREE.Mesh(flipX ? PROP_GEO_FLIP : PROP_GEO_NORMAL, mat);
  mesh.scale.set(width, height, 1);
  mesh.userData.sharedGeo = true;
+ mesh.userData.dioramaProp = { file, swayAmp, swaySpeed, underwater, flipX, tintHex };
  mesh.renderOrder = 1;
  return mesh;
+}
+
+const INST_PROP_VS = `
+   attribute vec3 aPropParam;
+   uniform float uToyTime;
+   varying vec2 vUv;
+   varying vec3 vW;
+   varying vec3 vTint;
+   void main(){
+    vUv=vec2(aPropParam.z<0.0?1.0-uv.x:uv.x,uv.y);
+    #ifdef USE_INSTANCING_COLOR
+    vTint=instanceColor;
+    #else
+    vTint=vec3(1.0);
+    #endif
+    vec4 wp0=modelMatrix*instanceMatrix*vec4(0.0,0.0,0.0,1.0);
+    float h=clamp(uv.y,0.0,1.0);
+    float sway=sin(uToyTime*aPropParam.y+wp0.x*0.55+wp0.z*0.35+h*1.8)*aPropParam.x*(h*h);
+    vec4 wp=modelMatrix*instanceMatrix*vec4(position,1.0);
+    wp.x+=sway;
+    vW=wp.xyz;
+    gl_Position=projectionMatrix*viewMatrix*wp;
+   }`;
+const INST_PROP_FS = `
+   uniform sampler2D uMap;
+   uniform float uToyTime,uWater;
+   varying vec2 vUv;
+   varying vec3 vW;
+   varying vec3 vTint;
+   ${INV_ACES_GLSL}
+   float caust(vec2 p,float t){
+    vec2 a=p*1.9+vec2(t*0.5,-t*0.3);
+    vec2 b=p*3.0+vec2(-t*0.4,t*0.45);
+    float w1=abs(sin(a.x+sin(a.y+t*0.65))*cos(a.y+cos(a.x-t*0.55)));
+    float w2=abs(sin(b.x-cos(b.y-t*0.48))*cos(b.y+sin(b.x+t*0.72)));
+    return clamp(pow(max(1e-4,1.0-clamp(w1,0.0,1.0)),14.0)*0.65+pow(max(1e-4,1.0-clamp(w2,0.0,1.0)),14.0)*0.55,0.0,1.0);
+   }
+   void main(){
+    vec4 s=texture2D(uMap,vUv);
+    if(s.a<0.42)discard;
+    vec3 col=invACES(s.rgb)*vTint;
+    col*=mix(0.76,1.0,smoothstep(0.0,0.16,vUv.y));
+    if(uWater>0.5){
+     float cw=caust(vW.xy*0.85+vec2(uToyTime*0.05,0.0),uToyTime*0.52);
+     col+=vec3(0.32,0.86,0.92)*cw*0.20;
+    }
+    gl_FragColor=vec4(col,s.a);
+   }`;
+const INST_PROP_MATS = new Map<string, THREE.ShaderMaterial>();
+function getInstPropMat(file: string, underwater: boolean): THREE.ShaderMaterial {
+ const key = `${file}|${underwater ? 1 : 0}`;
+ let mat = INST_PROP_MATS.get(key);
+ if (!mat) {
+  mat = new THREE.ShaderMaterial({
+   uniforms: {
+    uMap: { value: getDioramaTex(file) ?? null },
+    uToyTime: toyUniforms.uToyTime,
+    uWater: { value: underwater ? 1.0 : 0.0 },
+   },
+   transparent: true,
+   depthWrite: true,
+   side: THREE.DoubleSide,
+   vertexShader: INST_PROP_VS,
+   fragmentShader: INST_PROP_FS,
+  });
+  mat.customProgramCacheKey = () => 'diorama-prop-inst-v1';
+  mat.userData.sharedMat = true;
+  INST_PROP_MATS.set(key, mat);
+ }
+ return mat;
+}
+
+/**
+ * Batch all static diorama props & contact shadows inside an area's static root into InstancedMeshes
+ * (collapses ~100-150 individual draw calls per level into ~4-6 draw calls with bit-exact visuals)
+ * and freezes matrixAutoUpdate on all static scene nodes.
+ */
+export function batchStaticDioramaGroup(root: THREE.Group): void {
+ root.updateMatrixWorld(true);
+ const propGroups = new Map<string, { file: string; underwater: boolean; items: { matrix: THREE.Matrix4; z: number; swayAmp: number; swaySpeed: number; flipX: boolean; tintHex: number }[] }>();
+ const shadowGroups = new Map<string, { mat: THREE.MeshBasicMaterial; items: THREE.Matrix4[] }>();
+ const toRemove: THREE.Object3D[] = [];
+
+ root.traverse(o => {
+  const m = o as THREE.Mesh;
+  if (!m.isMesh) return;
+  const dp = m.userData.dioramaProp as { file: string; swayAmp: number; swaySpeed: number; underwater: boolean; flipX: boolean; tintHex: number } | undefined;
+  if (dp) {
+   const key = `${dp.file}|${dp.underwater ? 1 : 0}`;
+   let g = propGroups.get(key);
+   if (!g) { g = { file: dp.file, underwater: dp.underwater, items: [] }; propGroups.set(key, g); }
+   g.items.push({ matrix: m.matrixWorld.clone(), z: m.matrixWorld.elements[14], swayAmp: dp.swayAmp, swaySpeed: dp.swaySpeed, flipX: dp.flipX, tintHex: dp.tintHex });
+   toRemove.push(m);
+   return;
+  }
+  const cs = m.userData.contactShadow as { key: string; mat: THREE.MeshBasicMaterial } | undefined;
+  if (cs) {
+   let g = shadowGroups.get(cs.key);
+   if (!g) { g = { mat: cs.mat, items: [] }; shadowGroups.set(cs.key, g); }
+   g.items.push(m.matrixWorld.clone());
+   toRemove.push(m);
+  }
+ });
+
+ for (const o of toRemove) o.parent?.remove(o);
+
+ const col = new THREE.Color();
+ for (const g of propGroups.values()) {
+  if (!g.items.length) continue;
+  // Preserve back-to-front draw order for alpha-edged foliage cards.
+  g.items.sort((a, b) => a.z - b.z);
+  const n = g.items.length;
+  const geo = PROP_GEO_NORMAL.clone();
+  const params = new Float32Array(n * 3);
+  const inst = new THREE.InstancedMesh(geo, getInstPropMat(g.file, g.underwater), n);
+  inst.renderOrder = 1;
+  inst.frustumCulled = false;
+  inst.matrixAutoUpdate = false;
+  inst.updateMatrix();
+  for (let i = 0; i < n; i++) {
+   const it = g.items[i];
+   inst.setMatrixAt(i, it.matrix);
+   col.setHex(it.tintHex);
+   inst.setColorAt(i, col);
+   params[i * 3] = it.swayAmp;
+   params[i * 3 + 1] = it.swaySpeed;
+   params[i * 3 + 2] = it.flipX ? -1.0 : 1.0;
+  }
+  geo.setAttribute('aPropParam', new THREE.InstancedBufferAttribute(params, 3));
+  inst.instanceMatrix.needsUpdate = true;
+  if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  root.add(inst);
+ }
+
+ for (const g of shadowGroups.values()) {
+  const n = g.items.length;
+  if (!n) continue;
+  const inst = new THREE.InstancedMesh(SHADOW_GEO, g.mat, n);
+  inst.userData.sharedGeo = true;
+  inst.frustumCulled = false;
+  inst.matrixAutoUpdate = false;
+  inst.updateMatrix();
+  for (let i = 0; i < n; i++) inst.setMatrixAt(i, g.items[i]);
+  inst.instanceMatrix.needsUpdate = true;
+  root.add(inst);
+ }
+
+ // Freeze matrixAutoUpdate across the entire static area subtree so Three.js skips matrix recomputation every frame.
+ root.updateMatrixWorld(true);
+ root.traverse(o => { o.matrixAutoUpdate = false; });
 }
 
 /** Rich warm-dark elliptical contact shadow disc seated on grass under pipes, stairs, trees & bushes! */
@@ -1879,6 +2110,7 @@ export function makeContactShadow(w: number, d: number, opacity = 0.85, teal = f
  const mesh = new THREE.Mesh(SHADOW_GEO, mat);
  mesh.scale.set(w, 1, d);
  mesh.userData.sharedGeo = true;
+ mesh.userData.contactShadow = { key, mat };
  return mesh;
 }
 
@@ -2126,18 +2358,19 @@ function makePanoramaPlane(
    uMap: { value: tex ?? null },
    uRepX: { value: totalW / panTileW },
    uToyTime: toyUniforms.uToyTime,
+   uPanBlur: toyUniforms.uPanBlur,
   },
   depthWrite: true,
   vertexShader: 'varying vec2 vUv;varying vec3 vW;void main(){vUv=uv;vW=(modelMatrix*vec4(position,1.0)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
   fragmentShader: `
    uniform sampler2D uMap;
-   uniform float uRepX,uToyTime;
+   uniform float uRepX,uToyTime,uPanBlur;
    varying vec2 vUv;
    varying vec3 vW;
    ${INV_ACES_GLSL}
    void main(){
     vec2 uv=vec2(vUv.x*uRepX,vUv.y);
-    vec3 s=texture2D(uMap,uv).rgb;
+    vec3 s=texture2D(uMap,uv,uPanBlur).rgb;
     vec3 col=invACES(s);
     ${glowGlsl}
     gl_FragColor=vec4(col,1.0);
@@ -2189,7 +2422,7 @@ function makeAmbientParticles(
     gl_FragColor = vec4(${col[0].toFixed(2)}, ${col[1].toFixed(2)}, ${col[2].toFixed(2)}, vAlpha * ${mode === 'ember' ? '0.92' : mode === 'mote' ? '0.52' : '0.78'});
    }`,
  });
- const mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 7, 6), mat, count);
+ const mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), mat, count);
  const m = new THREE.Matrix4();
  for (let i = 0; i < count; i++) {
   const sc = mode === 'ember' ? 0.035 + r() * 0.055 : mode === 'mote' ? 0.028 + r() * 0.042 : 0.04 + r() * 0.055;

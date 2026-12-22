@@ -21,31 +21,40 @@ import nesPalette from '../../assets/nes-rgb-palette.json';
 const query=new URLSearchParams(location.search);
 /** Output heights (16:15 game frame): 0.5K (480p), 1K (960p), 2K (1440p), 4K (2160p). `?res=` picks one at load (older 960p/1080p links still work), `?scale=` too. */
 export const RESOLUTIONS:Record<string,number>={'0.5K':480,'1K':960,'960p':960,'1080p':1080,'2K':1440,'4K':2160};
-export type GpuTier='high'|'mid'|'low'|'software';
-function detectGpuTier(gl:WebGLRenderingContext|WebGL2RenderingContext):{tier:GpuTier;renderer:string}{
+export type GpuTier='high'|'mid'|'legacy'|'low'|'software';
+function detectGpuTier(gl:WebGLRenderingContext|WebGL2RenderingContext):{tier:GpuTier;discrete:boolean;renderer:string;maxTextureSize:number}{
  const dbg=gl.getExtension('WEBGL_debug_renderer_info');
  const raw=String((dbg?gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL):null)??gl.getParameter(gl.RENDERER)??'');
+ const maxTextureSize=Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)??4096);
  const mobile=typeof matchMedia==='function'&&matchMedia('(pointer: coarse)').matches;
- if(/swiftshader|llvmpipe|softpipe|software|microsoft basic render/i.test(raw))return {tier:'software',renderer:raw};
- if(!mobile&&(/nvidia|geforce|\brtx\b|\bgtx\b|quadro|titan|radeon\s*(rx|pro|vii|vega|r9)|rdna|navi|apple\s*m\d/i.test(raw)||(/apple gpu/i.test(raw)&&/mac/i.test(navigator.platform||navigator.userAgent)))){
-  return {tier:'high',renderer:raw};
- }
- if(mobile||/mali|adreno|powervr|immortalis|tegra|xclipse/i.test(raw))return {tier:'low',renderer:raw};
- return {tier:'mid',renderer:raw};
+ const cores=navigator.hardwareConcurrency||4;
+ const mem=(navigator as Navigator&{deviceMemory?:number}).deviceMemory??8;
+ if(/swiftshader|llvmpipe|softpipe|software|microsoft basic render/i.test(raw))return {tier:'software',discrete:false,renderer:raw,maxTextureSize};
+ const discrete=!mobile&&/nvidia|geforce|\brtx\b|\bgtx\b|quadro|titan|radeon\s*(rx|pro|vii|vega\s*(56|64)|r9)|rdna|navi|intel.*arc/i.test(raw);
+ const appleSilicon=!mobile&&(/apple\s*m\d/i.test(raw)||(/apple gpu/i.test(raw)&&/mac/i.test(navigator.platform||navigator.userAgent)));
+ if(discrete||appleSilicon)return {tier:'high',discrete,renderer:raw,maxTextureSize};
+ if(mobile||maxTextureSize<4096||/mali|adreno|powervr|immortalis|tegra|xclipse/i.test(raw))return {tier:'low',discrete:false,renderer:raw,maxTextureSize};
+ // Older integrated GPUs (e.g. 2nd-10th gen Intel HD 2000-6300 / UHD 600-630 / Iris 540-655, AMD R2-R7, or any <=4-thread iGPU laptop like 5th-gen i5).
+ const legacyIgpu=/intel.*\b(hd|uhd)\s*graphics(\s*\d{3,4})?\b|intel.*iris\s*(plus\s*)?graphics\s*(5\d\d|6\d\d|6100|6200)|\bradeon\s*(r[2-7]|vega\s*[3-8])\b/i.test(raw)&&!/iris\s*xe|arc/i.test(raw);
+ if(legacyIgpu||cores<=4||mem<=4)return {tier:'legacy',discrete:false,renderer:raw,maxTextureSize};
+ return {tier:'mid',discrete:false,renderer:raw,maxTextureSize};
 }
 export class Renderer3D{
  private gl:THREE.WebGLRenderer;private atmosphere:Atmosphere;private kit=new Kit();private world!:World;private entities!:Entities;private hud:Hud;private props=new Props(this.kit);private lava=new LavaFx();private vfx=new ToyVfx();private avatar?:IntroAvatar;scale:number;private castleHeld=false;private hudShown=false;private warmedArea='';
- readonly gpuTier:GpuTier;readonly gpuRenderer:string;
+ private spriteBanks:THREE.Group[]=[];private spritesBuf:import('./sprite-pass.js').SpriteDraw[]=[];private lastSim?:Simulation;
+ readonly gpuTier:GpuTier;readonly gpuDiscrete:boolean;readonly gpuRenderer:string;readonly maxTextureSize:number;
  /** True while the held castle picture is shown (read by tools/visual3d). */
  held=false;
  constructor(private canvas:HTMLCanvasElement){
   const res=RESOLUTIONS[query.get('res')??''];this.scale=res?res/NES_H:Number(query.get('scale')??4);
-  this.gl=new THREE.WebGLRenderer({canvas,antialias:false,alpha:false,preserveDrawingBuffer:import.meta.env.DEV,powerPreference:'high-performance'});
+  this.gl=new THREE.WebGLRenderer({canvas,antialias:false,alpha:false,preserveDrawingBuffer:false,powerPreference:'high-performance'});
   canvas.addEventListener('webglcontextlost',e=>e.preventDefault(),false);
-  const gpu=detectGpuTier(this.gl.getContext());this.gpuTier=gpu.tier;this.gpuRenderer=gpu.renderer;
+  const gpu=detectGpuTier(this.gl.getContext());this.gpuTier=gpu.tier;this.gpuDiscrete=gpu.discrete;this.gpuRenderer=gpu.renderer;this.maxTextureSize=gpu.maxTextureSize;
   this.gl.info.autoReset=false;this.gl.localClippingEnabled=true;
-  const shadowCap=this.gpuTier==='software'?512:this.gpuTier==='low'?1024:2048;
-  this.atmosphere=new Atmosphere(this.gl,NES_W*this.scale,NES_H*this.scale,(['ultra','low'].includes(query.get('quality')??'')?query.get('quality'):'high') as Quality,shadowCap);
+  const shadowCap=this.gpuTier==='software'?512:(this.gpuTier==='low'||this.gpuTier==='legacy')?1024:2048;
+  const askedQ=query.get('quality')??'';
+  const initQ:Quality=(['ultra','high','low'].includes(askedQ)?askedQ:(this.gpuTier==='software'||this.gpuTier==='low'||this.gpuTier==='legacy')?'low':'high') as Quality;
+  this.atmosphere=new Atmosphere(this.gl,NES_W*this.scale,NES_H*this.scale,initQ,shadowCap);
   this.hud=new Hud(this.scale);
   if(import.meta.env.DEV)(window as unknown as {render3d:Renderer3D}).render3d=this;
  }
@@ -61,6 +70,7 @@ export class Renderer3D{
  async load(){
   await Promise.all([this.kit.load([...TILE_MODELS,...ACTOR_MODELS]),this.hud.load(),this.atmosphere.loadSkies()]);
   this.world=new World(this.kit);this.entities=new Entities(this.kit,query.has('debug'));
+  this.spriteBanks=[this.world.group,this.entities.group,this.props.group];
   this.atmosphere.scene.add(this.world.group,this.entities.group,this.props.group,this.lava.group,this.vfx.group);
   this.avatar=new IntroAvatar(this.kit);
   this.prewarmActors();
@@ -100,6 +110,7 @@ export class Renderer3D{
   }
  }
  render(s:Simulation){
+  this.lastSim=s;
   this.gl.info.reset();
   // The title's unlit rows show the PPU backdrop, as the 2D view (renderer.ts startup): power-on grey/black/sky, and the rows after a game over or a demo.
   const startup=nativeStartupTitleShown(s.nativeStartupPicture,s.onTitle?'title':s.phase,s.nativeScreen)?s.nativeStartupPicture:undefined;
@@ -123,8 +134,18 @@ export class Renderer3D{
    this.atmosphere.setBlackout(hide);
    this.atmosphere.place(camPx);
    if(!hide){this.world.sync(s,camPx,warm);this.entities.sync(s,camPx);this.props.sync(s);this.lava.sync(s,camPx);this.vfx.sync(s,camPx,visualTheme,look.snow);if(warm){this.vfx.prewarm();this.lava.prewarm();this.atmosphere.compile();}}
-   const sprites:import('./sprite-pass.js').SpriteDraw[]=[];for(const bank of [this.world.group,this.entities.group,this.props.group])for(const root of bank.children)if(root.visible)sprites.push({root,offset:root.userData.nativeSprite?.offset??255,background:root.userData.nativeSprite?.background??false,clipRow:root.userData.nativeSprite?.clipRow,bgPlaneZ:root.userData.nativeSprite?.bgPlaneZ});
-   this.atmosphere.spritesFor(sprites.filter(d=>d.root.parent!==this.world.group||d.root.userData.nativeSprite),[this.world.group,this.entities.group,this.props.group]);
+   const sprites=this.spritesBuf;sprites.length=0;
+   for(let bi=0;bi<this.spriteBanks.length;bi++){
+    const bank=this.spriteBanks[bi],children=bank.children,isWorld=bank===this.world.group;
+    for(let ci=0;ci<children.length;ci++){
+     const root=children[ci];
+     if(!root.visible)continue;
+     const ns=root.userData.nativeSprite;
+     if(isWorld&&!ns)continue;
+     sprites.push({root,offset:ns?.offset??255,background:ns?.background??false,clipRow:ns?.clipRow,bgPlaneZ:ns?.bgPlaneZ});
+    }
+   }
+   this.atmosphere.spritesFor(sprites,this.spriteBanks);
    if(screen&&hide){this.gl.setRenderTarget(null);this.gl.setClearColor(0x000000);this.gl.clear();}else this.atmosphere.render();
   }
   // Same visibility rule as the HUD's lives screen.
@@ -135,5 +156,5 @@ export class Renderer3D{
  coverage(){return {missingModels:[...this.kit.missing].sort(),unmappedTiles:[...this.world.unmapped].sort((a,b)=>a-b),standIns:[...this.entities.standIns].sort()};}
  /** Renderer statistics of the last frame (for tools/visual3d/perf.ts). */
  stats(){const i=this.gl.info;return {calls:i.render.calls,triangles:i.render.triangles,geometries:i.memory.geometries,textures:i.memory.textures};}
- screenshot(){return this.canvas.toDataURL('image/png');}
+ screenshot(){if(this.lastSim)this.render(this.lastSim);return this.canvas.toDataURL('image/png');}
 }

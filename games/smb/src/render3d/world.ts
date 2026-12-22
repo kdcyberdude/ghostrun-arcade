@@ -10,7 +10,7 @@ import {analyseArea} from './layout.js';
 import {buildStatics,disposeGroup} from './scenery.js';
 import {buildBackdrop,type LightSpot} from './backdrop.js';
 import {resolveVisualTheme,toyUniforms} from './toy-uniforms.js';
-import {dioramaBlockParts} from './diorama-poc.js';
+import {dioramaBlockParts,batchStaticDioramaGroup} from './diorama-poc.js';
 import {nativeFlagSprites} from '../native-flag-picture.js';
 import {makeFlag,waveFlag} from './flag.js';
 import {liftRopeColumns,rotatedPalette} from '../view-rules.js';
@@ -19,13 +19,38 @@ import graphics from '../../assets/graphics/graphics-manifest.json';
 import nesPalette from '../../assets/nes-rgb-palette.json';
 const nativePalettes=graphics.palette_observations.map(o=>o.palette);
 class Pool{
- private meshes:THREE.InstancedMesh[]=[];private n=0;private tmp=new THREE.Matrix4();
+ private meshes:THREE.InstancedMesh[]=[];private n=0;private prevN=-1;private dirty=false;private tmp=new THREE.Matrix4();
  constructor(private parts:Part[],private cap:number,group:THREE.Group,varied=false,castShadow=true){
-  for(const p of parts){if(varied)vary(p.material);const m=new THREE.InstancedMesh(p.geometry,p.material,cap);m.castShadow=castShadow&&!p.geometry.userData.noShadow&&!p.material.userData.noShadow;m.receiveShadow=true;m.frustumCulled=false;m.count=0;group.add(m);this.meshes.push(m);}
+  for(const p of parts){if(varied)vary(p.material);const m=new THREE.InstancedMesh(p.geometry,p.material,cap);m.castShadow=castShadow&&!p.geometry.userData.noShadow&&!p.material.userData.noShadow;m.receiveShadow=true;m.frustumCulled=false;m.matrixAutoUpdate=false;m.updateMatrix();m.count=0;m.visible=false;group.add(m);this.meshes.push(m);}
  }
- begin(){this.n=0;}
- add(m:THREE.Matrix4){if(this.n>=this.cap)return;for(let i=0;i<this.parts.length;i++)this.meshes[i].setMatrixAt(this.n,this.tmp.multiplyMatrices(m,this.parts[i].matrix));this.n++;}
- end(){for(const m of this.meshes){m.count=this.n;m.instanceMatrix.needsUpdate=true;}}
+ begin(){this.n=0;this.dirty=false;}
+ add(m:THREE.Matrix4){
+  if(this.n>=this.cap)return;
+  const idx=this.n*16;
+  for(let i=0;i<this.parts.length;i++){
+   const te=this.tmp.multiplyMatrices(m,this.parts[i].matrix).elements;
+   const arr=this.meshes[i].instanceMatrix.array as Float32Array;
+   if(!this.dirty){
+    for(let k=0;k<16;k++){if(arr[idx+k]!==te[k]){this.dirty=true;break;}}
+   }
+   if(this.dirty)arr.set(te,idx);
+  }
+  this.n++;
+ }
+ end(){
+  const changed=this.dirty||this.n!==this.prevN;
+  this.prevN=this.n;
+  for(let i=0;i<this.meshes.length;i++){
+   const m=this.meshes[i];
+   m.count=this.n;
+   m.visible=this.n>0;
+   if(changed&&this.n>0){
+    m.instanceMatrix.clearUpdateRanges();
+    m.instanceMatrix.addUpdateRange(0,this.n*16);
+    m.instanceMatrix.needsUpdate=true;
+   }
+  }
+ }
 }
 /** Per-block variety for stone/soil/brick pieces, so walls of identical blocks stop looking copy-pasted: from the block's TILE cell (stable while a brick
  * bumps) each instance gets a mirror of its texture in u and/or v; the colour stays the same, as every block of one kind is one colour in 2D. UV mirroring is safe for the normal map: without
@@ -207,13 +232,14 @@ export function areaLook(area:{theme:string;palette:number}){const outdoor=PHOTO
  return {night:outdoor&&nativePalettes[area.palette]?.[0]===0x0f,snow:outdoor&&whiteGroup(area.palette,0)};}
 const VARIANT:Record<string,string>={underground:'_ug',castle:'_castle',water:'_water',snow:'_snow'};
 export class World{
- readonly group=new THREE.Group();private pools=new Map<string,Pool>();private area?:object;private statics?:THREE.Group;
+ readonly group=new THREE.Group();private pools=new Map<string,Pool>();private fastPools=new Map<string,Pool>();private area?:object;private statics?:THREE.Group;
  readonly unmapped=new Set<number>();private m=new THREE.Matrix4();
  private paletteMaterials:{palette:number;materials:THREE.MeshStandardMaterial[];coin:boolean}[]=[];
  private whiteScenery=false;private snowLook=false;private nightLook=false;private visualTheme='ground';private whiteStone=false;private stone:number[]=STEEL;private originalTiles=new Map<string,number>();
  private flag=makeFlag();private spots:LightSpot[]=[];private ropeArea?:object;private ropes:number[]=[];
  /** A few point lights re-aimed every frame at the torches / crystals nearest the camera (only visible in cave and castle areas). */
  private lamps=Array.from({length:6},()=>{const l=new THREE.PointLight(0xffffff,0,14,2);l.visible=false;return l;});
+ private nearSpots:LightSpot[]=[];private nearDists:number[]=[];
  constructor(private kit:Kit){this.group.add(this.flag,...this.lamps);}
  private fallback(name:string,theme:string):Part[]{
   const deco=procDeco(name,theme);if(deco)return deco;
@@ -226,9 +252,12 @@ export class World{
  private overrides=new Map<string,number|null>();
  private covered=new Set<string>();
  private ropesBuf:{col:number;top:number;bottom:number}[]=[];
+ private piecesBuf:(Simulation['freeTiles'][number]|NonNullable<Simulation['area']['decorations']>[number])[]=[];
  /** `repeatX` > 1: the model's textures repeat that often around it (a trunk widened over several columns keeps its bark proportions).
   * `shape`: a drawn shape other than the model's own, keeping the tile's pool name ('cannon' / 'cannon-plain': a blaster pedestal; else another model). */
  private pool(name:string,theme:string,palette=0,tint?:readonly number[],repeatX=1,shape?:string){
+  const fastKey=!tint&&repeatX===1&&!shape?`${name}|${theme}|${palette}`:undefined;
+  if(fastKey){const hit=this.fastPools.get(fastKey);if(hit)return hit;}
   const v=VARIANT[this.snowLook?'snow':theme]??'',want=v&&this.kit.has(name+v)?name+v:name;
   const tbKey=(v&&TOYBOX_TILE_MAP[name+v])?name+v:name;
   const model=shape&&!shape.startsWith('cannon')?(v&&this.kit.has(shape+v)?shape+v:shape):want;
@@ -306,13 +335,35 @@ export class World{
    if(theme==='water'&&!name.startsWith('liquid')&&!name.startsWith('deco_coral')&&name!=='coin_tile'&&name!=='block_question'&&name!=='reef_shadow'){parts=parts.map(part=>{const m=part.material.clone();injectTileCaustics(m);return {...part,material:m};});}
    const casts=!(name==='pipe_shadow'||name==='stair_shadow'||name==='reef_shadow'||(theme==='water'&&(name.startsWith('deco_coral')||name.startsWith('liquid'))));
    p=new Pool(parts,want.startsWith('pipe_body')?600:900,this.group,!useToybox&&!useDiorama&&!shape?.startsWith('cannon')&&VARY.test(model),casts);this.pools.set(key,p);}
+  if(fastKey)this.fastPools.set(fastKey,p);
   return p;
  }
  private light(camPx:number,frame:number){
-  const cx=(camPx+128)/16,near=this.spots.filter(p=>Math.abs(p.x-cx)<14).sort((a,b)=>Math.abs(a.x-cx)-Math.abs(b.x-cx));
-  this.lamps.forEach((l,i)=>{const p=near[i];l.visible=this.spots.length>0;if(!p){l.intensity=0;return;}
+  const cx=(camPx+128)/16,spots=this.spots,hasSpots=spots.length>0;
+  const near=this.nearSpots,dists=this.nearDists;
+  near.length=0;dists.length=0;
+  const maxLamps=this.lamps.length;
+  if(hasSpots){
+   for(let i=0;i<spots.length;i++){
+    const p=spots[i],d=Math.abs(p.x-cx);
+    if(d>=14)continue;
+    let ins=near.length;
+    if(ins===maxLamps&&d>=dists[maxLamps-1])continue;
+    if(ins<maxLamps){near.push(p);dists.push(d);}
+    else{ins=maxLamps-1;near[ins]=p;dists[ins]=d;}
+    while(ins>0&&dists[ins]<dists[ins-1]){
+     const td=dists[ins-1];dists[ins-1]=dists[ins];dists[ins]=td;
+     const tp=near[ins-1];near[ins-1]=near[ins];near[ins]=tp;
+     ins--;
+    }
+   }
+  }
+  for(let i=0;i<maxLamps;i++){
+   const l=this.lamps[i],p=near[i];
+   if(!p){l.intensity=0;continue;}
    const torch=p.color===0xff9a40,f=torch?0.82+0.1*Math.sin(frame*0.31+p.x*3.1)+0.08*Math.sin(frame*0.83+p.x):0.85+0.15*Math.sin(frame*0.05+p.x);
-   l.position.set(p.x,p.y,p.z);l.color.setHex(p.color);l.intensity=p.power*f;});
+   l.position.set(p.x,p.y,p.z);l.color.setHex(p.color);l.intensity=p.power*f;
+  }
  }
  /** One map tile (grid or free piece) at (col,row); `key` is the bump cell ('' for none). */
  private tile(s:Simulation,id:number,col:number,row:number,key:string,palette=s.area.palette){
@@ -456,11 +507,23 @@ export class World{
    this.whiteScenery=whiteGroup(s.area.palette,0);this.whiteStone=whiteGroup(s.area.palette,1);this.stone=nesLinear(nativePalettes[s.area.palette][6]);
    if(this.statics){this.group.remove(this.statics);disposeGroup(this.statics);}
    const look=areaLook(s.area),visualTheme=resolveVisualTheme(s.level.id,s.area.id,s.area.theme,look.night,look.snow);
-   this.snowLook=look.snow;this.nightLook=look.night;this.visualTheme=visualTheme;
+   this.snowLook=look.snow;this.nightLook=look.night;this.visualTheme=visualTheme;this.fastPools.clear();
    this.statics=buildStatics(analyseArea(s.area),visualTheme,this.kit,look.snow);
    const bd=buildBackdrop(visualTheme,s.area.width,undefined,s.area.id,s.level.id,look.snow,this.kit);
-   this.statics.add(bd);this.group.add(this.statics);
+   this.statics.add(bd);batchStaticDioramaGroup(this.statics);this.group.add(this.statics);
    this.spots=(bd.userData.lights as LightSpot[]|undefined)??[];
+   // Compute the exact max lamps ever within 14 tiles of any camera X in this area ONCE so NUM_POINT_LIGHTS is minimal AND never changes mid-walk (0 shader recompile stutter!).
+   let maxAreaLamps=0;
+   if(this.spots.length){
+    const xs=this.spots.map(p=>p.x).sort((a,b)=>a-b);
+    let left=0;
+    for(let right=0;right<xs.length;right++){
+     while(xs[right]-xs[left]>=28)left++;
+     if(right-left+1>maxAreaLamps)maxAreaLamps=right-left+1;
+    }
+    maxAreaLamps=Math.min(this.lamps.length,maxAreaLamps);
+   }
+   for(let i=0;i<this.lamps.length;i++){this.lamps[i].visible=i<maxAreaLamps;if(i>=maxAreaLamps)this.lamps[i].intensity=0;}
   }
   const theme=s.area.theme;for(const p of this.pools.values())p.begin();this.trunkRuns.clear();
   const c0=Math.floor(camPx/16)-2,c1=c0+21,minPx=(c0-1)*16,maxPx=(c1+1)*16;
@@ -468,7 +531,7 @@ export class World{
   // grid tile of its cell. Interactive pieces bump with their cell.
   // Reuse per-frame collections instead of cloning the full ~3,000-entry s.tiles Map every frame (eliminates ~20 MB/s GC churn & GC freezes!).
   this.overrides.clear();this.covered.clear();this.ropesBuf.length=0;
-  const pieces:(typeof s.freeTiles[number]|NonNullable<typeof s.area.decorations>[number])[]=[];
+  const pieces=this.piecesBuf;pieces.length=0;
   const decos=s.area.decorations;
   if(decos)for(let i=0;i<decos.length;i++){const d=decos[i];if(d.x>=minPx&&d.x<maxPx&&!SCENERY.has(kindIn(d.id,theme))){pieces.push(d);if((d.x&15)===0&&(d.y&15)===0)this.covered.add(`${d.x>>4},${d.y>>4}`);}}
   const hidden=s.area.hiddenFreeTiles;

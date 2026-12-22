@@ -16,12 +16,12 @@ function puffTexture(){
 const BLOBS=96,EMBERS=128,PUFFS=24,LIFE=150;
 export class LavaFx{
  readonly group=new THREE.Group();
- /** Pool glow lights plus one splash flash; always in the scene while an area has lava (toggling lights per frame would recompile every lit shader). */
+ /** Pool glow lights; fixed count per area computed once on area load so NUM_POINT_LIGHTS stays minimal with zero mid-walk shader recompiles. */
  private lights=Array.from({length:3},()=>new THREE.PointLight(0xff5a18,0,7.5,1.6));
- private flash=new THREE.PointLight(0xff7a20,0,6,1.8);
- private area?:object;private hasLava=false;private splashes:Splash[]=[];private bottoms=new Map<object,number>();private last=-1;
+ private area?:object;private hasLava=false;private activeLights=0;private splashes:Splash[]=[];private bottoms=new Map<object,number>();private last=-1;
  private blobs:THREE.InstancedMesh;private embers:THREE.InstancedMesh;private puffs:THREE.InstancedMesh;
  private m=new THREE.Matrix4();private c=new THREE.Color();private player={};
+ private splashPos=new THREE.Vector3();
  constructor(){
   // Self-lit molten droplets and sparks: instance colours above 1 so the bloom pass makes them glow.
   const hot=new THREE.MeshBasicMaterial({color:0xffffff});
@@ -32,9 +32,10 @@ export class LavaFx{
   smoke.onBeforeCompile=sh=>{sh.fragmentShader=sh.fragmentShader.replace('#include <color_fragment>','#include <color_fragment>\n#ifdef USE_COLOR\n diffuseColor.a*=vColor.r;diffuseColor.rgb=vec3(vColor.g);\n#endif');};
   smoke.customProgramCacheKey=()=>'lava-smoke';
   this.puffs=new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1),smoke,PUFFS);
-  for(const mesh of [this.blobs,this.embers,this.puffs]){mesh.frustumCulled=false;mesh.count=0;mesh.setColorAt(0,this.c.setRGB(0,0,0));}
+  for(const mesh of [this.blobs,this.embers,this.puffs]){mesh.frustumCulled=false;mesh.matrixAutoUpdate=false;mesh.updateMatrix();mesh.count=0;mesh.visible=false;mesh.setColorAt(0,this.c.setRGB(0,0,0));}
+  for(const l of this.lights)l.visible=false;
   this.puffs.renderOrder=2;
-  this.group.add(...this.lights,this.flash,this.blobs,this.embers,this.puffs);
+  this.group.add(...this.lights,this.blobs,this.embers,this.puffs);
  }
  /** Lava surface (world y) under pixel column x, or undefined. */
  private surface(s:Simulation,x:number){const col=Math.floor(x/16);for(let row=2;row<15;row++)if(s.tiles.get(`${col},${row}`)===LAVA_TOP)return 14.7-row;return undefined;}
@@ -45,18 +46,48 @@ export class LavaFx{
   if(before<px&&feet>=px)this.splashes.push({x:x/16,y:top,frame:s.frame,size,seed:this.splashes.length*7+s.frame%97});
  }
  sync(s:Simulation,camPx:number){
-  if(this.area!==s.area){this.area=s.area;this.hasLava=s.area.theme==='castle'&&[...s.tiles.values()].includes(LAVA_TOP);for(const l of [...this.lights,this.flash])l.visible=this.hasLava;this.splashes=[];this.bottoms.clear();}
+  if(this.area!==s.area){
+   this.area=s.area;
+   this.hasLava=s.area.theme==='castle'&&[...s.tiles.values()].includes(LAVA_TOP);
+   let maxRuns=0;
+   if(this.hasLava){
+    // Compute exact max lava pools simultaneously within a 22-tile viewport across the entire area (fixed per area -> 0 mid-walk recompiles!).
+    const xs:number[]=[];
+    const maxCol=Math.ceil(s.area.width/16)+2;
+    for(let row=2;row<15;row++){
+     let start=-1;
+     for(let col=0;col<=maxCol;col++){
+      const lava=col<maxCol&&s.tiles.get(`${col},${row}`)===LAVA_TOP;
+      if(lava&&start<0)start=col;
+      else if(!lava&&start>=0){xs.push((start+col)/2);start=-1;}
+     }
+    }
+    xs.sort((a,b)=>a-b);
+    let left=0;
+    for(let right=0;right<xs.length;right++){
+     while(xs[right]-xs[left]>24)left++;
+     if(right-left+1>maxRuns)maxRuns=right-left+1;
+    }
+    maxRuns=Math.min(this.lights.length,Math.max(1,maxRuns));
+   }
+   this.activeLights=maxRuns;
+   for(let i=0;i<this.lights.length;i++){this.lights[i].intensity=0;this.lights[i].visible=i<maxRuns;}
+   this.splashes=[];this.bottoms.clear();
+  }
   if(s.frame<this.last){this.splashes=[];this.bottoms.clear();}this.last=s.frame;
-  if(!this.hasLava){this.blobs.count=this.embers.count=this.puffs.count=0;return;}
+  if(!this.hasLava){this.blobs.count=this.embers.count=this.puffs.count=0;this.blobs.visible=this.embers.visible=this.puffs.visible=false;return;}
   // Runs of surface tiles on screen, nearest the screen centre first: one glow light over the middle of each.
   const c0=Math.floor(camPx/16)-3,c1=c0+22,runs:{x:number;y:number;n:number}[]=[];
   for(let row=2;row<15;row++){let start=-1;for(let col=c0;col<=c1+1;col++){const lava=col<=c1&&s.tiles.get(`${col},${row}`)===LAVA_TOP;
    if(lava&&start<0)start=col;else if(!lava&&start>=0){runs.push({x:(start+col)/2,y:14.7-row,n:col-start});start=-1;}}}
   const cx=(camPx+128)/16;runs.sort((a,b)=>Math.abs(a.x-cx)-Math.abs(b.x-cx));
   const t=s.frame;
-  this.lights.forEach((l,i)=>{const r=runs[i];if(!r){l.intensity=0;return;}
+  for(let i=0;i<this.activeLights;i++){
+   const l=this.lights[i],r=runs[i];
+   if(!r){l.intensity=0;continue;}
    const flicker=0.84+0.10*Math.sin(t*0.13+r.x*1.7)+0.06*Math.sin(t*0.41+r.x*0.6);
-   l.position.set(r.x,r.y+0.85,1.15);l.distance=6.5+Math.min(r.n,8)*0.95;l.intensity=(3.6+Math.min(r.n,6)*0.85)*flicker;});
+   l.position.set(r.x,r.y+0.85,1.15);l.distance=6.5+Math.min(r.n,8)*0.95;l.intensity=(3.6+Math.min(r.n,6)*0.85)*flicker;
+  }
   // Who can fall in: the player and Bowser (feet at their pixel y, as entities.ts places them).
   this.watch(s,this.player,s.player.x+8,s.player.y+1,1);
   for(const e of s.enemies)if(e.kind==='bowser')this.watch(s,e,e.x+16,e.y+1,2.2);
@@ -67,7 +98,7 @@ export class LavaFx{
   let nb=0,ne=0,np=0,flash=0;const m=this.m,c=this.c;
   for(const p of this.splashes){
    const age=t-p.frame,S=p.size,k=Math.sqrt(S);flash+=S*Math.exp(-age/9);
-   if(age<6)this.flash.position.set(p.x,p.y+0.5,0.8);
+   if(age<6)this.splashPos.set(p.x,p.y+0.5,0.8);
    // Molten blobs thrown up and falling back (gravity in tiles per frame squared), cooling from yellow-white to deep red.
    for(let i=0;i<Math.round(16*S)&&nb<BLOBS;i++){
     const a=hash(p.seed,i,1),b=hash(p.seed,i,2),z=hash(p.seed,i,3),r0=hash(p.seed,i,4),crown=i%3===0;
@@ -104,16 +135,27 @@ export class LavaFx{
     this.embers.setColorAt(ne++,c.setRGB(3.6*fade*tw,1.4*fade*tw,0.22*fade*tw));
    }
   }
-  this.flash.intensity=Math.min(30,14*flash);
+  const flashI=Math.min(30,14*flash);
+  if(flashI>0.05&&this.activeLights>0){
+   const l0=this.lights[0];
+   l0.position.copy(this.splashPos);
+   l0.intensity=Math.max(l0.intensity,flashI);
+  }
   this.blobs.count=nb;this.embers.count=ne;this.puffs.count=np;
-  for(const mesh of [this.blobs,this.embers,this.puffs]){if(mesh.count>0){mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;}}
+  for(const mesh of [this.blobs,this.embers,this.puffs]){
+   mesh.visible=mesh.count>0;
+   if(mesh.count>0){
+    mesh.instanceMatrix.clearUpdateRanges();mesh.instanceMatrix.addUpdateRange(0,mesh.count*16);mesh.instanceMatrix.needsUpdate=true;
+    if(mesh.instanceColor){mesh.instanceColor.clearUpdateRanges();mesh.instanceColor.addUpdateRange(0,mesh.count*3);mesh.instanceColor.needsUpdate=true;}
+   }
+  }
  }
  /** Ensure lava InstancedMeshes compile behind the intro screen in castle levels. */
  prewarm(){
   if(!this.hasLava)return;
   const hidden=new THREE.Matrix4().makeScale(0,0,0).setPosition(0,-100,0);
   for(const mesh of [this.blobs,this.embers,this.puffs]){
-   if(mesh.count===0){mesh.setMatrixAt(0,hidden);mesh.count=1;mesh.instanceMatrix.needsUpdate=true;}
+   if(mesh.count===0){mesh.setMatrixAt(0,hidden);mesh.count=1;mesh.visible=true;mesh.instanceMatrix.needsUpdate=true;}
   }
  }
 }

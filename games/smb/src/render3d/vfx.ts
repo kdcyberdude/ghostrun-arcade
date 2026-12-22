@@ -72,8 +72,9 @@ export class ToyVfx{
   this.ambient=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,0),ambMat,MAX_AMBIENT);
 
   for(const im of [this.shadows,this.puffs,this.sparks,this.ambient]){
-   im.frustumCulled=false;im.count=0;im.setColorAt(0,this.c.setRGB(1,1,1));
+   im.frustumCulled=false;im.matrixAutoUpdate=false;im.updateMatrix();im.count=0;im.visible=false;im.setColorAt(0,this.c.setRGB(1,1,1));
   }
+  // Keep actionLight always visible (intensity=0 when idle) so coin pickups / fireballs / Starman NEVER trigger a mid-jump GLSL shader recompile!
   this.group.add(this.shadows,this.puffs,this.sparks,this.ambient,this.actionLight);
  }
 
@@ -217,7 +218,7 @@ export class ToyVfx{
    this.puffs.setMatrixAt(np,this.m.makeScale(sc,sc,sc).setPosition(d.x,d.y,d.z));
    this.puffs.setColorAt(np++,this.c.setRGB(d.r,d.g,d.b));
   }
-  this.puffs.count=np;if(np>0){this.puffs.instanceMatrix.needsUpdate=true;if(this.puffs.instanceColor)this.puffs.instanceColor.needsUpdate=true;}
+  this.puffs.count=np;this.puffs.visible=np>0;if(np>0){this.puffs.instanceMatrix.clearUpdateRanges();this.puffs.instanceMatrix.addUpdateRange(0,np*16);this.puffs.instanceMatrix.needsUpdate=true;if(this.puffs.instanceColor){this.puffs.instanceColor.clearUpdateRanges();this.puffs.instanceColor.addUpdateRange(0,np*3);this.puffs.instanceColor.needsUpdate=true;}}
 
   let ns=0;
   for(const sp of this.sparkList){
@@ -226,7 +227,7 @@ export class ToyVfx{
    this.sparks.setMatrixAt(ns,this.m.makeScale(sc,sc,sc).setPosition(sp.x,sp.y,sp.z));
    this.sparks.setColorAt(ns++,this.c.setRGB(sp.r*f,sp.g*f,sp.b*f));
   }
-  this.sparks.count=ns;if(ns>0){this.sparks.instanceMatrix.needsUpdate=true;if(this.sparks.instanceColor)this.sparks.instanceColor.needsUpdate=true;}
+  this.sparks.count=ns;this.sparks.visible=ns>0;if(ns>0){this.sparks.instanceMatrix.clearUpdateRanges();this.sparks.instanceMatrix.addUpdateRange(0,ns*16);this.sparks.instanceMatrix.needsUpdate=true;if(this.sparks.instanceColor){this.sparks.instanceColor.clearUpdateRanges();this.sparks.instanceColor.addUpdateRange(0,ns*3);this.sparks.instanceColor.needsUpdate=true;}}
 
   // --- B. Projected drop-shadow blobs under Mario & active enemies ---
   let shN=0;
@@ -246,7 +247,7 @@ export class ToyVfx{
    if(ex<camPx/16-2||ex>camPx/16+18)continue;
    addShadow(ex,e.y,ef,e.kind==='bowser'?1.65:0.76);
   }
-  this.shadows.count=shN;if(shN>0)this.shadows.instanceMatrix.needsUpdate=true;
+  this.shadows.count=shN;this.shadows.visible=shN>0;if(shN>0){this.shadows.instanceMatrix.clearUpdateRanges();this.shadows.instanceMatrix.addUpdateRange(0,shN*16);this.shadows.instanceMatrix.needsUpdate=true;}
 
   // --- C. Camera-wrapping ambient biome particles (snowflakes, fireflies, sunlit pollen, cave dust) ---
   let na=0;
@@ -293,13 +294,13 @@ export class ToyVfx{
     this.ambient.setColorAt(na++,this.c);
    }
   }
-  this.ambient.count=na;if(na>0){this.ambient.instanceMatrix.needsUpdate=true;if(this.ambient.instanceColor)this.ambient.instanceColor.needsUpdate=true;}
+  this.ambient.count=na;this.ambient.visible=na>0;if(na>0){this.ambient.instanceMatrix.clearUpdateRanges();this.ambient.instanceMatrix.addUpdateRange(0,na*16);this.ambient.instanceMatrix.needsUpdate=true;if(this.ambient.instanceColor){this.ambient.instanceColor.clearUpdateRanges();this.ambient.instanceColor.addUpdateRange(0,na*3);this.ambient.instanceColor.needsUpdate=true;}}
  }
  /** Ensure all VFX InstancedMeshes compile behind the intro screen instead of on first jump/coin. */
  prewarm(){
   const hidden=this.m.makeScale(0,0,0).setPosition(0,-100,0);
   for(const im of [this.shadows,this.puffs,this.sparks,this.ambient]){
-   if(im.count===0){im.setMatrixAt(0,hidden);im.count=1;im.instanceMatrix.needsUpdate=true;}
+   if(im.count===0){im.setMatrixAt(0,hidden);im.count=1;im.visible=true;im.instanceMatrix.needsUpdate=true;}
   }
  }
 }
