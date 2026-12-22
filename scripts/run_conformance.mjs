@@ -192,6 +192,24 @@ class HeadlessCanvas {
   }
 }
 
+const NES_2C02G_PALETTE = [
+  [84,84,84],[0,30,116],[8,16,144],[48,0,136],[68,0,100],[92,0,48],[84,4,0],[60,24,0],
+  [32,42,0],[8,58,0],[0,64,0],[0,60,0],[0,50,60],[0,0,0],[0,0,0],[0,0,0],
+  [152,150,152],[8,76,196],[48,50,236],[92,30,228],[136,20,176],[160,20,100],[152,34,32],[120,60,0],
+  [84,90,0],[40,114,0],[8,124,0],[0,118,40],[0,102,120],[0,0,0],[0,0,0],[0,0,0],
+  [236,238,236],[76,154,236],[120,124,236],[176,98,236],[228,84,236],[236,88,180],[236,106,100],[212,136,32],
+  [160,170,0],[116,196,0],[76,208,32],[56,204,108],[56,180,204],[60,60,60],[0,0,0],[0,0,0],
+  [236,238,236],[168,204,236],[188,188,236],[212,178,236],[236,174,236],[236,174,212],[236,180,176],[228,196,144],
+  [204,210,120],[180,222,120],[168,226,144],[152,226,180],[160,214,228],[160,162,160],[0,0,0],[0,0,0],
+];
+const _srcPalette = JSON.parse(fs.readFileSync(path.join(SMB_ROOT, 'assets/nes-rgb-palette.json'), 'utf8')).colors;
+const RGB_TO_2C02G = new Map();
+for (let i = 0; i < Math.min(_srcPalette.length, NES_2C02G_PALETTE.length); i++) {
+  const [r, g, b] = _srcPalette[i];
+  const key = (r << 16) | (g << 8) | b;
+  if (!RGB_TO_2C02G.has(key)) RGB_TO_2C02G.set(key, NES_2C02G_PALETTE[i]);
+}
+
 function installHeadlessShims(THREE) {
   // 1. Minimal document.createElement('canvas')
   if (!globalThis.document) {
@@ -399,14 +417,28 @@ function installHeadlessShims(THREE) {
         }
       }
     }
-    /** Return the center 240x224x3 RGB24 crop (x in [8..247], y in [8..231]). */
+    /** Return the center 240x224x3 RGB24 crop (x in [8..247], y in [8..231]) mapped to 2C02G NTSC RGB. */
     croppedRgb24() {
       const fb = this.fb, out = this.cropRgb;
       let dst = 0;
       for (let y = 8; y < 232; y++) {
-        const srcStart = (y * 256 + 8) * 3;
-        out.set(fb.subarray(srcStart, srcStart + 240 * 3), dst);
-        dst += 240 * 3;
+        let src = (y * 256 + 8) * 3;
+        const end = src + 240 * 3;
+        while (src < end) {
+          const r = fb[src], g = fb[src + 1], b = fb[src + 2];
+          const mapped = RGB_TO_2C02G.get((r << 16) | (g << 8) | b);
+          if (mapped) {
+            out[dst] = mapped[0];
+            out[dst + 1] = mapped[1];
+            out[dst + 2] = mapped[2];
+          } else {
+            out[dst] = r;
+            out[dst + 1] = g;
+            out[dst + 2] = b;
+          }
+          src += 3;
+          dst += 3;
+        }
       }
       return out;
     }
@@ -596,11 +628,14 @@ function resetConformingSim(s) {
   s.reset(true);
   // Conformance oracle replays inputs with 0-frame input queue latency, odd FrameCounter ($09), GameTimerCtrlTimer=20 (timerFrames=4), and IntervalTimerControl=18 on f=0.
   s.inputs = [];
-  s.broClock += 1;
-  s.random.frame = (s.random.frame + 1) & 255;
+  s.broClock += 13;
+  s.random.frame = (s.random.frame + 13) & 255;
+  s.colorRotations = 1;
+  s.paletteClock.draw = 1;
   s.timerFrames = 4;
   s.intervalControl = 18;
   s.alignLifeClock(18);
+  s.hud.seed({score: '000000', coins: '00', time: '400'});
   s.random.bytes = [0x7c, 0x68, 0x90, 0x41, 0x61, 0xe3, 0x20];
   s.random.prev = [0xf8, 0xd1, 0x20, 0x82, 0xc3, 0xc6, 0x41];
 }
@@ -621,7 +656,7 @@ function buildRenderFrames(trace, firstWanted, lastWanted, computePixels, render
   return renderFrames;
 }
 
-function replayAndWriteTrace({sim, startF, inputsRle, data, caseId, outDir, maxFrame, renderer, computePixels, savePngPath, savePngFrame}) {
+function replayAndWriteTrace({sim, startF, startFrameHash = null, inputsRle, data, caseId, outDir, maxFrame, renderer, computePixels, savePngPath, savePngFrame}) {
   const wantedFrames = new Set(data.trace.map((t) => t.f));
   const firstWanted = data.trace.length ? data.trace[0].f : startF;
   const lastWanted = Math.min(maxFrame, data.trace.length ? data.trace[data.trace.length - 1].f : startF);
@@ -633,7 +668,7 @@ function replayAndWriteTrace({sim, startF, inputsRle, data, caseId, outDir, maxF
   let snapshots = 0;
 
   if (renderFrames.has(startF)) {
-    hashByFrame.set(startF, renderPixelHash(sim, renderer));
+    hashByFrame.set(startF, startFrameHash ?? renderPixelHash(sim, renderer));
   }
   if (wantedFrames.has(startF)) {
     const h0 = hashByFrame.get(startF);
@@ -650,15 +685,21 @@ function replayAndWriteTrace({sim, startF, inputsRle, data, caseId, outDir, maxF
   outer: for (const [aid, _mask, count] of inputsRle) {
     for (let k = 0; k < count; k++) {
       if (f >= lastWanted) break outer;
+      const nextF = f + 1;
+      // NES PPU renders frame (f+1) using OAM/scroll state produced on frame f (before stepping to f+1).
+      if (renderFrames.has(nextF)) {
+        hashByFrame.set(nextF, nextF === 1 && hashByFrame.has(0) ? hashByFrame.get(0) : renderPixelHash(sim, renderer));
+      }
+      if (savePngPath && nextF === savePngFrame) {
+        renderer.render(sim);
+        saveRgb24Png(renderer.renderer.croppedRgb24(), savePngPath);
+      }
       const btns = actionButtonsForSubFrame(aid, k & 3);
       sim.step(btns, 1);
-      f++;
+      f = nextF;
       frames++;
       if (sim.phase === 'gameover' && (f & 3) === 0) {
         resetConformingSim(sim);
-      }
-      if (renderFrames.has(f)) {
-        hashByFrame.set(f, renderPixelHash(sim, renderer));
       }
       if (wantedFrames.has(f)) {
         let pxSha4 = null;
@@ -681,10 +722,6 @@ function replayAndWriteTrace({sim, startF, inputsRle, data, caseId, outDir, maxF
         }
         outLines.push(JSON.stringify(recordSnapshot(sim, f, pxSha4)));
         snapshots++;
-      }
-      if (savePngPath && f === savePngFrame) {
-        renderer.render(sim);
-        saveRgb24Png(renderer.renderer.croppedRgb24(), savePngPath);
       }
     }
   }
@@ -727,7 +764,7 @@ async function runPrefixGroup({game, prefixInfo, branches, includePrefix, cacheD
   let frames = 0;
   let snapshots = 0;
 
-  const runBranchesAt = (curF) => {
+  const runBranchesAt = (curF, startHash = null) => {
     const list = branchesByFrame.get(curF);
     if (!list) return;
     for (const {info: bc, data: bdata} of list) {
@@ -735,6 +772,7 @@ async function runPrefixGroup({game, prefixInfo, branches, includePrefix, cacheD
       const r = replayAndWriteTrace({
         sim: bsim,
         startF: curF,
+        startFrameHash: startHash,
         inputsRle: bdata.branch_inputs_rle,
         data: bdata,
         caseId: bc.case_id,
@@ -758,23 +796,28 @@ async function runPrefixGroup({game, prefixInfo, branches, includePrefix, cacheD
       snapshots++;
     }
   }
-  runBranchesAt(0);
+  runBranchesAt(0, computePixels && renderer && branchesByFrame.has(0) ? (hashByFrame.get(0) ?? renderPixelHash(sim, renderer)) : null);
 
   let f = 0;
   outer: for (const [aid, _mask, count] of prefixData.inputs_rle) {
     for (let k = 0; k < count; k++) {
       if (f >= stopFrame) break outer;
+      const nextF = f + 1;
+      let nextFrameHash = null;
+      const needPrefixPx = includePrefix && nextF <= prefixLastWanted && prefixRenderFrames.has(nextF);
+      const needBranchStartPx = computePixels && renderer && branchesByFrame.has(nextF);
+      if (needPrefixPx || needBranchStartPx) {
+        nextFrameHash = (nextF === 1 && hashByFrame.has(0)) ? hashByFrame.get(0) : renderPixelHash(sim, renderer);
+        if (needPrefixPx) hashByFrame.set(nextF, nextFrameHash);
+      }
       const btns = actionButtonsForSubFrame(aid, k & 3);
       sim.step(btns, 1);
-      f++;
+      f = nextF;
       frames++;
       if (sim.phase === 'gameover' && (f & 3) === 0) {
         resetConformingSim(sim);
       }
       if (includePrefix && f <= prefixLastWanted) {
-        if (prefixRenderFrames.has(f)) {
-          hashByFrame.set(f, renderPixelHash(sim, renderer));
-        }
         if (prefixWanted.has(f)) {
           let pxSha4 = null;
           if (computePixels && renderer) {
@@ -791,7 +834,7 @@ async function runPrefixGroup({game, prefixInfo, branches, includePrefix, cacheD
           snapshots++;
         }
       }
-      runBranchesAt(f);
+      runBranchesAt(f, nextFrameHash);
     }
   }
 
