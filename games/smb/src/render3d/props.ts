@@ -7,6 +7,7 @@ import {platformMotionModel,nativePlatformArtworkYs} from '../platform-motion.js
 import {nativeBubbleShown} from '../view-rules.js';
 import {nativeBlockSprites} from '../native-block-picture.js';
 import {procBlock} from './proc.js';
+import {getDioramaUsedParts} from './diorama-poc.js';
 import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 /** Firebar fireball: a white-hot core in a rippling body that shades yellow -> orange -> red toward its edge, with a soft additive glow (HDR colours,
  * so the bloom pass gives the halo). The body is symmetric around the ball's centre, so its placement matches the 2D sprite. */
@@ -158,9 +159,9 @@ export class Props{
   for(const b of s.blockGraphics??[])for(const p of nativeBlockSprites(b,!['water','underground','castle'].includes(s.area.theme),s.camera)){
    const col=((p.x-((Math.floor(b.x)-Math.floor(s.camera))&255))&255)/8,row=(((p.y-1)-(b.pictureY!&255))&255)/8,used=b.metatile===196,base=used?'block_used':'block_brick';
    this.draw={offset:(s.spriteShuffle.offsets[8+b.slot]+4*(row*2+col))&255,background:false};
-   const suffix=s.area.theme==='underground'?'_ug':['water','castle','snow'].includes(s.area.theme)?'_'+s.area.theme:'',model=this.kit.has(base+suffix)?base+suffix:base;
+   const suffix=s.area.theme==='underground'?'_ug':['water','castle','snow'].includes(s.area.theme)?'_'+s.area.theme:'',model=used?'dio_used':this.kit.has(base+suffix)?base+suffix:base;
    const o=this.take((used?'blockUsed':'blockBrick')+'@'+model+'#'+b.slot+'.'+row+'.'+col,()=>{const g=new THREE.Group(),planes=[new THREE.Plane(new THREE.Vector3(1,0,0)),new THREE.Plane(new THREE.Vector3(-1,0,0)),new THREE.Plane(new THREE.Vector3(0,1,0)),new THREE.Plane(new THREE.Vector3(0,-1,0))];g.userData.clipPlanes=planes;
-    for(const part of this.kit.parts(model)??procBlock(used?'used':'brick')!){const material=part.material.clone();material.clippingPlanes=planes;material.clipShadows=true;material.polygonOffset=true;material.polygonOffsetFactor=material.polygonOffsetUnits=-1;const mesh=new THREE.Mesh(part.geometry,material);mesh.matrix.copy(part.matrix);mesh.matrixAutoUpdate=false;g.add(mesh);}return g;});
+    for(const part of (used?getDioramaUsedParts():this.kit.parts(model))??procBlock(used?'used':'brick')!){const material=part.material.clone();material.clippingPlanes=planes;material.clipShadows=true;material.polygonOffset=true;material.polygonOffsetFactor=material.polygonOffsetUnits=-1;const mesh=new THREE.Mesh(part.geometry,material);mesh.matrix.copy(part.matrix);mesh.matrixAutoUpdate=false;g.add(mesh);}return g;});
    const x=Math.floor(s.camera)+p.x,planes=o.userData.clipPlanes as THREE.Plane[];o.position.set((x-col*8+8)/16,(232-p.y+row*8)/16,0);
    planes[0].constant=-x/16;planes[1].constant=(x+8)/16;planes[2].constant=-(232-p.y)/16;planes[3].constant=(240-p.y)/16;
   }

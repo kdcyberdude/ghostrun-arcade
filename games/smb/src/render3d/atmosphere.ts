@@ -333,7 +333,12 @@ export class Atmosphere{
   const ultra=this.quality==='ultra';
   this.builtUltra=ultra;
   this.gtao?.dispose();this.bloom?.dispose();this.fxaa?.dispose();this.bokeh?.dispose();
-  this.gtao=this.bloom=this.fxaa=this.bokeh=undefined;this.composer?.dispose();
+  this.gtao=this.bloom=this.fxaa=this.bokeh=undefined;
+  if(this.composer){
+   this.composer.renderTarget1.depthTexture?.dispose();
+   this.composer.renderTarget2.depthTexture?.dispose();
+   this.composer.dispose();
+  }
   const shadowRes=ultra?Math.min(4096,Math.max(2048,this.shadowCap*2)):this.shadowCap;
   if(this.sun.shadow.mapSize.x!==shadowRes||!this.sun.shadow.map){
    this.sun.shadow.mapSize.set(shadowRes,shadowRes);this.sun.shadow.map?.dispose();this.sun.shadow.map=null;
@@ -479,6 +484,15 @@ export class Atmosphere{
  }
 
  resize(width:number,height:number){
+  // Three.js WebGL2 DepthTextures use immutable texStorage2D and are not reallocated by WebGLRenderTarget.setSize(),
+  // which otherwise leaves FBOs incomplete (GL_INVALID_FRAMEBUFFER_OPERATION) and turns background-priority sprites black.
+  for(const rt of [this.composer.renderTarget1,this.composer.renderTarget2]){
+   if((rt.width!==width||rt.height!==height)&&rt.depthTexture){
+    const oldDepth=rt.depthTexture;
+    rt.depthTexture=new THREE.DepthTexture(width,height,oldDepth.type);
+    oldDepth.dispose();
+   }
+  }
   this.renderer.setSize(width,height,false);this.composer.setSize(width,height);
   this.bloom?.resolution.set(width/2,height/2);
   this.fxaa?.material.uniforms.resolution.value.set(1/width,1/height);

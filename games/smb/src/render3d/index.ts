@@ -13,6 +13,7 @@ import {toyUniforms,resolveVisualTheme} from './toy-uniforms.js';
 import {NES_W,NES_H} from './coords.js';
 import {IntroAvatar} from './avatar.js';
 import {coinGeometry,GOLD} from './proc.js';
+import {getDioramaUsedParts} from './diorama-poc.js';
 import {TRANSITIONS} from '../simulation.js';
 import {nativeScreenPicture} from '../native-screen-picture.js';
 import {nativeStartupTitleShown} from '../native-startup-picture.js';
@@ -86,8 +87,8 @@ export class Renderer3D{
   const popCoin=new THREE.Mesh(coinGeometry(),GOLD);
   popCoin.castShadow=true;place(popCoin);
   const planes=[new THREE.Plane(new THREE.Vector3(1,0,0),100),new THREE.Plane(new THREE.Vector3(-1,0,0),100),new THREE.Plane(new THREE.Vector3(0,1,0),100),new THREE.Plane(new THREE.Vector3(0,-1,0),100)];
-  for(const model of ['block_used','block_brick']){
-   const parts=this.kit.parts(model);if(!parts)continue;
+  for(const parts of [getDioramaUsedParts(),this.kit.parts('block_used'),this.kit.parts('block_brick')]){
+   if(!parts)continue;
    const bg=new THREE.Group();
    for(const part of parts){const m=part.material.clone();m.clippingPlanes=planes;m.clipShadows=true;m.polygonOffset=true;m.polygonOffsetFactor=m.polygonOffsetUnits=-1;const mesh=new THREE.Mesh(part.geometry,m);mesh.castShadow=mesh.receiveShadow=true;mesh.userData._prewarmMat=true;mesh.matrix.copy(part.matrix);mesh.matrixAutoUpdate=false;bg.add(mesh);}
    place(bg);
@@ -124,7 +125,7 @@ export class Renderer3D{
    if(!hide){this.world.sync(s,camPx,warm);this.entities.sync(s,camPx);this.props.sync(s);this.lava.sync(s,camPx);this.vfx.sync(s,camPx,visualTheme,look.snow);if(warm){this.vfx.prewarm();this.lava.prewarm();this.atmosphere.compile();}}
    const sprites:import('./sprite-pass.js').SpriteDraw[]=[];for(const bank of [this.world.group,this.entities.group,this.props.group])for(const root of bank.children)if(root.visible)sprites.push({root,offset:root.userData.nativeSprite?.offset??255,background:root.userData.nativeSprite?.background??false,clipRow:root.userData.nativeSprite?.clipRow,bgPlaneZ:root.userData.nativeSprite?.bgPlaneZ});
    this.atmosphere.spritesFor(sprites.filter(d=>d.root.parent!==this.world.group||d.root.userData.nativeSprite),[this.world.group,this.entities.group,this.props.group]);
-   if(screen&&hide){this.gl.setRenderTarget(null);this.gl.setClearColor(!over&&s.nativeBackdrop===0x22?0x6888fc:0x000000);this.gl.clear();}else this.atmosphere.render();
+   if(screen&&hide){this.gl.setRenderTarget(null);this.gl.setClearColor(0x000000);this.gl.clear();}else this.atmosphere.render();
   }
   // Same visibility rule as the HUD's lives screen.
   if(screen?screen.avatar:s.phase==='intro'&&!(!s.introFromGameover&&s.introHiddenEarly||s.phaseFrame>=TRANSITIONS.introHiddenFromFrame))this.avatar?.render(this.gl,s.frame,Boolean(s.currentPlayer));

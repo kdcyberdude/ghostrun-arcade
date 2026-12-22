@@ -363,6 +363,7 @@ export class World{
      putPipe('pipe_top',col+1,14.5-row);
     }else if(isPipeBody(id)){
      putPipe('pipe_body',col+1,14.5-row);
+     if(row>=14)putPipe('pipe_body',col+1,14.5-15);
      if(outdoorPipe&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'){
       this.pool('pipe_shadow',theme,palette).add(this.m.makeTranslation(col+1,14.0-row,0));
      }
@@ -371,6 +372,7 @@ export class World{
      const left=s.tiles.get(`${col-1},${row}`);
      if(id===21&&left!==20&&left!==21){
       putPipe('pipe_body',col,14.5-row);
+      if(row>=14)putPipe('pipe_body',col,14.5-15);
       if(outdoorPipe&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'){
        this.pool('pipe_shadow',theme,palette).add(this.m.makeTranslation(col,14.0-row,0));
       }
@@ -425,13 +427,18 @@ export class World{
      const py=14.5-row+top/2;
      const trunkZ=this.visualTheme==='snow'||this.visualTheme==='snowTwilight'?-0.22:-0.42;
      const trunkDepth=this.visualTheme==='snow'||this.visualTheme==='snowTwilight'?Math.min(n,1.2)*0.74/TRUNK_WIDTH:Math.min(n,1.35)*0.76/TRUNK_WIDTH;
-     this.pool(hasTop?'trunk_top':'trunk',theme,palette).add(this.m.makeScale(n*0.96/TRUNK_WIDTH,sy,trunkDepth).setPosition(start+n/2,py,trunkZ));break;}
+     this.pool(hasTop?'trunk_top':'trunk',theme,palette).add(this.m.makeScale(n*0.96/TRUNK_WIDTH,sy,trunkDepth).setPosition(start+n/2,py,trunkZ));
+     // Recessed trunks sit behind z=0, so the pitched 3D camera sees below y=0 at the bottom of the screen: extend row-14 trunks past the bottom frustum.
+     if(row>=14)this.pool('trunk',theme,palette).add(this.m.makeScale(n*0.96/TRUNK_WIDTH,1.6,trunkDepth).setPosition(start+n/2,-0.78,trunkZ));
+     break;}
     if(id===101||id===102){this.pool('cannon_base',theme,palette,undefined,1,id===101?'cannon':'cannon-plain').add(this.m.makeTranslation(col+0.5,14.5-row,0));break;}
     // The stem's top piece sits under a mushroom cap whose underside is 0.38 tile above the cell (plat_mush_*): stretched up to meet it, centre kept in its cell.
     if(id===79){this.pool('mush_stem',theme,palette).add(this.m.makeScale(1,1.4,1).setPosition(col+0.5,14.5-row+0.2,pc.dz??0));}else
     put(pc.model,col+0.5,14.5-row,pc.dz??0);
+    if((id===79||id===80)&&row>=14)this.pool('mush_stem',theme,palette).add(this.m.makeScale(1,1.6,1).setPosition(col+0.5,-0.78,pc.dz??0));
+    if(id===64&&row>=14)put('rope_v',col+0.5,14.5-15,pc.dz??0);
     // Mushroom stems run from their top piece (79) to the ground; the observed tile data skips some stem rows (4-3), so fill empty rows below.
-    if(id===79)for(let r=row+1;r<15;r++){const below=s.tiles.get(`${col},${r}`);if(below===undefined)put('mush_stem',col+0.5,14.5-r,pc.dz??0);else if(below!==80)break;}
+    if(id===79)for(let r=row+1;r<15;r++){const below=s.tiles.get(`${col},${r}`);if(below===undefined){put('mush_stem',col+0.5,14.5-r,pc.dz??0);if(r===14)this.pool('mush_stem',theme,palette).add(this.m.makeScale(1,1.6,1).setPosition(col+0.5,-0.78,pc.dz??0));}else if(below!==80)break;}
     break;}
    // Tile 37 is also the pulley-lift rope: only a column topped by a flag ball is the flagpole (drawn by the flag prop).
    case 'flagPole':{let ball=false;for(let r=0;r<15&&!ball;r++)ball=s.tiles.get(`${col},${r}`)===36;if(!ball)put('rope_v',col+0.5,14.5-row,-0.3);break;}
@@ -500,7 +507,7 @@ export class World{
   for(let i=0;i<this.ropesBuf.length;i++){const rope=this.ropesBuf[i];if(rope.col>=c0&&rope.col<=c1)for(let row=Math.max(rope.top,4);row<=Math.min(rope.bottom,29);row++)this.pool('rope_v',theme).add(this.m.makeScale(1,0.5,1).setPosition(rope.col+0.5,15-(row+0.5)/2,PIECES[64].dz??0));}
   // Castle lift ropes run the full column height (as in the 2D picture), not only where the map has rope tiles.
   if(this.ropeArea!==s.area){this.ropeArea=s.area;this.ropes=liftRopeColumns(s.area);}
-  for(const col of this.ropes)if(col>=c0&&col<=c1)for(let row=2;row<15;row++)if(!s.tiles.has(`${col},${row}`))this.pool('rope_v',theme).add(this.m.makeTranslation(col+0.5,14.5-row,PIECES[64].dz??0));
+  for(const col of this.ropes)if(col>=c0&&col<=c1)for(let row=2;row<16;row++)if(!s.tiles.has(`${col},${row}`))this.pool('rope_v',theme).add(this.m.makeTranslation(col+0.5,14.5-row,PIECES[64].dz??0));
   if(prewarmAll){
    // Touch one instance of every unique tile type anywhere in this area so shaders compile behind the intro screen, never mid-scroll!
    const seen=new Set<string>();

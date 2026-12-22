@@ -440,6 +440,43 @@ function getGleamingGoldCoinParts(): Part[] | undefined {
  return cachedGoldCoinParts;
 }
 
+/** Sculpted warm-bronze spent '?' block matching diorama_question.glb's silhouette & 4 corner rivets (zero inverted/smooth-shaded black panel!). */
+let cachedDioramaUsedParts: Part[] | null = null;
+export function getDioramaUsedParts(): Part[] {
+ if (cachedDioramaUsedParts) return cachedDioramaUsedParts;
+ const bodyGeo = new RoundedBoxGeometry(1.002, 1.002, 1.0, 4, 0.062);
+ bodyGeo.userData.sharedKit = true;
+ const bodyMat = new THREE.MeshStandardMaterial({
+  name: 'M_DioramaUsed',
+  color: 0xb67b42,
+  roughness: 0.64,
+  metalness: 0.18,
+  envMapIntensity: 0.82,
+  emissive: new THREE.Color(0x2e1a08),
+  emissiveIntensity: 0.14,
+ });
+ applyBlockPolishShader(bodyMat, 0.78, 'dio-used-block-v1');
+ const rivetGeo = new THREE.SphereGeometry(0.052, 10, 8);
+ rivetGeo.scale(1, 1, 0.45);
+ rivetGeo.userData.sharedKit = true;
+ const rivetMat = new THREE.MeshStandardMaterial({
+  name: 'M_DioramaUsedRivet',
+  color: 0x6b411d,
+  roughness: 0.48,
+  metalness: 0.35,
+  envMapIntensity: 0.9,
+ });
+ rivetMat.userData.noShadow = true;
+ const parts: Part[] = [{ geometry: bodyGeo, material: bodyMat, matrix: new THREE.Matrix4() }];
+ for (const rx of [-0.36, 0.36]) {
+  for (const ry of [-0.36, 0.36]) {
+   parts.push({ geometry: rivetGeo, material: rivetMat, matrix: new THREE.Matrix4().makeTranslation(rx, ry, 0.502) });
+  }
+ }
+ cachedDioramaUsedParts = parts;
+ return cachedDioramaUsedParts;
+}
+
 /** Borderless gleaming brushed satin-gold 3D '?' block with studio softbox sheen & thick beveled ceramic '?'! */
 function getDioramaQuestionParts(): Part[] | undefined {
  const raw = glbCache.get('diorama_question.glb');
@@ -1424,6 +1461,9 @@ export function dioramaBlockParts(
  // Every single biome gets our Blender-sculpted 3D brushed satin-gold '?' block & gleaming 24k tall-oval coin!
  if (name === 'block_question') {
   return getDioramaQuestionParts();
+ }
+ if (name === 'block_used') {
+  return getDioramaUsedParts();
  }
  if (name === 'coin_tile') {
   return getGleamingGoldCoinParts();

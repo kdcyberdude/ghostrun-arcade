@@ -36,7 +36,15 @@ export class SpritePass extends Pass{
   super();this.needsSwap=false;
   this.world=new THREE.WebGLRenderTarget(1,1,{type:targetType,depthBuffer:true,depthTexture:new THREE.DepthTexture(1,1,THREE.FloatType)});
  }
- setSize(w:number,h:number){this.world.setSize(w,h);}
+ setSize(w:number,h:number){
+  if(this.world.width===w&&this.world.height===h)return;
+  const oldDepth=this.world.depthTexture;
+  if(oldDepth){
+   this.world.depthTexture=new THREE.DepthTexture(w,h,oldDepth.type);
+   oldDepth.dispose();
+  }
+  this.world.setSize(w,h);
+ }
  /** Base world still receives actor shadows; suppress their color/depth writes using a zero-cost BasicMaterial (no PBR lighting/copies). */
  worldOnly<T>(fn:()=>T,hide=false){
   const meshes:{mesh:THREE.Mesh;material:THREE.Material|THREE.Material[]}[]=[],roots:THREE.Object3D[]=[],visibility:boolean[]=[];
@@ -67,7 +75,7 @@ export class SpritePass extends Pass{
   }
   if(entry.version!==source.version){entry.material.copy(source);(entry.material as any).glslVersion=(source as any).glslVersion;entry.material.needsUpdate=true;entry.version=source.version;}
   else syncSpriteMat(entry.material,source);
-  const u=entry.uniforms;u.nativeWorldDepth.value=depth;u.nativeSize.value.copy(size);u.nativeOffset.value=draw.offset&252;u.nativeBackground.value=draw.background;u.nativeClipRow.value=draw.clipRow??-1;u.nativeBgUsePlane.value=draw.bgPlaneZ!==undefined;u.nativeBgPlaneZ.value=draw.bgPlaneZ??0;u.nativeOrigin.value=-root.getWorldPosition(this.scratchPos).applyMatrix4(this.camera.matrixWorldInverse).z;
+  const u=entry.uniforms;u.nativeWorld.value=this.world.texture;u.nativeWorldDepth.value=depth;u.nativeSize.value.copy(size);u.nativeOffset.value=draw.offset&252;u.nativeBackground.value=draw.background;u.nativeClipRow.value=draw.clipRow??-1;u.nativeBgUsePlane.value=draw.bgPlaneZ!==undefined;u.nativeBgPlaneZ.value=draw.bgPlaneZ??0;u.nativeOrigin.value=-root.getWorldPosition(this.scratchPos).applyMatrix4(this.camera.matrixWorldInverse).z;
   return entry.material;
  }
  render(renderer:THREE.WebGLRenderer,_write:THREE.WebGLRenderTarget,read:THREE.WebGLRenderTarget){
@@ -95,5 +103,5 @@ export class SpritePass extends Pass{
    this.banks.forEach((b,i)=>b.visible=bankVisibility[i]);this.scene.background=background;renderer.autoClear=auto;renderer.shadowMap.autoUpdate=shadow;renderer.shadowMap.needsUpdate=needs;renderer.setRenderTarget(target);
   }
  }
- dispose(){this.world.dispose();this.copy.material.dispose();this.copy.geometry.dispose();for(const material of this.owned)material.dispose();this.owned.clear();}
+ dispose(){this.world.depthTexture?.dispose();this.world.dispose();this.copy.material.dispose();this.copy.geometry.dispose();for(const material of this.owned)material.dispose();this.owned.clear();}
 }
