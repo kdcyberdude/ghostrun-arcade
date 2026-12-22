@@ -2,36 +2,36 @@
   "game": "smb",
   "tier": "full",
   "cases_total": 35,
-  "cases_passed": 28,
+  "cases_passed": 29,
   "frames_compared": 685369,
-  "total_events": 118877,
-  "total_large_events": 118869,
+  "total_events": 66897,
+  "total_large_events": 66887,
   "pixel_hashes_exact": 0,
   "pixel_hashes_checked": 0,
   "ranked_cause_classes": [
     {
       "class": "level_transition",
-      "count": 113834,
-      "cases": 7,
+      "count": 63809,
+      "cases": 6,
       "sample": {
         "case_id": "search_equipped",
-        "frame": 30088,
-        "level": "3-1",
+        "frame": 55852,
+        "level": "4-4",
         "field": "x",
         "expected": 0,
-        "actual": 2430
+        "actual": 1065
       }
     },
     {
       "class": "power_or_damage_state",
-      "count": 4175,
-      "cases": 6,
+      "count": 2084,
+      "cases": 5,
       "sample": {
         "case_id": "search_equipped",
-        "frame": 29408,
-        "level": "2-4",
-        "field": "power",
-        "expected": 2,
+        "frame": 54764,
+        "level": "4-3",
+        "field": "x",
+        "expected": 1628,
         "actual": 0
       }
     },
@@ -50,15 +50,15 @@
     },
     {
       "class": "player_state_machine",
-      "count": 126,
-      "cases": 2,
+      "count": 262,
+      "cases": 3,
       "sample": {
-        "case_id": "ckpt_warp_v2_greedy_explorer",
-        "frame": 203096,
-        "level": "7-1",
-        "field": "vy",
-        "expected": 4,
-        "actual": -3
+        "case_id": "search_equipped",
+        "frame": 54128,
+        "level": "4-3",
+        "field": "y",
+        "expected": 99,
+        "actual": 96
       }
     }
   ],
@@ -95,15 +95,15 @@
       "sha256": "0d6a4de0a9f8465c06590f62170218df997c746608910795094e7ac9bd9b814f",
       "pass": false,
       "frames": 31719,
-      "events": 24367,
-      "large": 24367,
+      "events": 18164,
+      "large": 18162,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 29408,
-        "cls": "power_or_damage_state",
-        "field": "power"
+        "f": 54128,
+        "cls": "player_state_machine",
+        "field": "y"
       }
     },
     {
@@ -298,13 +298,13 @@
       "sha256": "8af81a7036c858b180be8c30f6582615384d5797352fb73d28795f30e120204f",
       "pass": false,
       "frames": 35171,
-      "events": 27600,
-      "large": 27600,
+      "events": 6679,
+      "large": 6679,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 30284,
+        "f": 113968,
         "cls": "power_or_damage_state",
         "field": "power"
       }
@@ -412,18 +412,14 @@
       "case_id": "ckpt_bc_greedy_equipped",
       "tier": "full",
       "sha256": "3ef806c75b12feeae77719b2d5aa17669280bf60a58a17a4c76cc7bda2b3d4b8",
-      "pass": false,
+      "pass": true,
       "frames": 11506,
-      "events": 3935,
-      "large": 3935,
+      "events": 0,
+      "large": 0,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
-      "first_div": {
-        "f": 30284,
-        "cls": "power_or_damage_state",
-        "field": "power"
-      }
+      "first_div": null
     },
     {
       "case_id": "ckpt_bc_greedy_explorer",
@@ -509,13 +505,13 @@
       "sha256": "28c80879453d6474b893c2c2f9c6c17f75788110867c461cbd3f9dedb27f7d32",
       "pass": false,
       "frames": 35171,
-      "events": 27600,
-      "large": 27600,
+      "events": 6679,
+      "large": 6679,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 30284,
+        "f": 113968,
         "cls": "power_or_damage_state",
         "field": "power"
       }

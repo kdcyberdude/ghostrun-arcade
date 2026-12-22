@@ -856,12 +856,13 @@ export class Simulation {
   else if(this.walkOffFall()){}
   else if(this.area.theme!=='water'&&!p.grounded&&!this.headBumped)p.vy=this.nativeFallCap(p.vy+this.airGravity(b));
   p.anim+=Math.abs(p.vx);
-  if(p.size===2&&!p.duck&&!p.climbing&&Math.floor(p.y)>=32&&Math.floor(p.y)<288&&pressed('b')){
+  const fbPx=this.swimActive?p.x-this.swimPull:p.x,fbPy=this.swimActive?p.y-this.water.whirlMoved:p.y;
+  if(p.size===2&&!p.duck&&!p.climbing&&Math.floor(fbPy)>=32&&Math.floor(fbPy)<288&&pressed('b')){
    const fbSlot=this.fireballCounter&1;
    if(!this.items.some(i=>i.kind==='fireball'&&(i as Item&{fbSlot?:number}).fbSlot===fbSlot)){
-    const fy=Math.floor(p.y)-32;
+    const fy=Math.floor(fbPy)-32;
     this.fireballCounter=(this.fireballCounter+1)&255;
-    this.lastFire=this.frame;this.items.push({kind:'fireball',x:Math.floor(p.x)+4,y:fy,vx:p.facing*4,vy:POWERUPS.fireballArc.launchSpeed,age:0,life:240,fbSlot,fbMove:{y:fy,speed:4,force:this.fbSlotForce[fbSlot],fraction:this.fbSlotFrac[fbSlot]}} as Item);this.emit('sfx_fireball');
+    this.lastFire=this.frame;this.items.push({kind:'fireball',x:Math.floor(fbPx)+4,y:fy,vx:p.facing*4,vy:POWERUPS.fireballArc.launchSpeed,age:0,life:240,fbSlot,fbMove:{y:fy,speed:4,force:this.fbSlotForce[fbSlot],fraction:this.fbSlotFrac[fbSlot]}} as Item);this.emit('sfx_fireball');
    }
   }
   }
@@ -3342,7 +3343,16 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    while(nativeSlot<=Math.min(5,e.enemySlot??5))this.visitNativeBankSlot(nativeSlot++,oldBottom);
    if((this.placedCastle||this.placedActorStream)&&e.slotBorn===this.frame&&(!e.nativeGroup||!e.graphicsVisible))continue;
    const priorY=e.y,priorX=e.x,priorFraction=e.pod?.fraction??e.fall?.fraction??e.redFlight?.fraction??e.horizontalFlight?.fraction??(e.kind==='bullet'&&e.enemySlot!==undefined?this.slotVertical[e.enemySlot]?.fraction??0:0); // the native touch test reads the enemy before its own move
-   if(e.active&&!e.dead&&!e.slotFreed){const bcam=Math.floor(this.camera+this.lakituScroll);(e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox=e.kind==='bowser'?[(Math.floor(priorX)-bcam)&255,(Math.floor(priorY)-32)&255,(Math.floor(priorX)-bcam+32)&255,Math.floor(priorY)&255]:e.kind==='hammerBro'?(nativeHammerBroBox(Math.floor(priorX),Math.floor(priorY)-24,bcam)??null):(nativeNormalEnemyBox(Math.floor(priorX),Math.floor(priorY)-24,bcam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind))??null);}
+   if(e.active&&!e.dead&&!e.slotFreed){
+    const bcam=Math.floor(this.camera+this.lakituScroll);
+    if(e.kind==='bowser'){
+     const bx=Math.floor(priorX),by=Math.floor(priorY)-32,rx=bx+((e.nativeBowser?.direction??2)&1?-16:16),ry=by+8;
+     const half=(hx:number,hy:number):NativeBox|null=>(nativeMiscOffscreen(hx,hy,bcam)&(hx-bcam>0?0x48:0x44))?null:[(hx-bcam)&255,(hy+2)&255,(hx-bcam+16)&255,(hy+21)&255];
+     (e as Enemy&{prevFireballBox?:NativeBox|null;prevBowserBoxes?:(NativeBox|null)[]}).prevBowserBoxes=[half(bx,by),half(rx,ry)];
+    }else{
+     (e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox=e.kind==='hammerBro'?(nativeHammerBroBox(Math.floor(priorX),Math.floor(priorY)-24,bcam)??null):(nativeNormalEnemyBox(Math.floor(priorX),Math.floor(priorY)-24,bcam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind))??null);
+    }
+   }
    let revivedShell=false,stompY=priorY,stompFall=e.fall?{...e.fall}:undefined,stompPod=e.pod?{...e.pod}:undefined;const stompFalling=e.podobooFalling,stompRed=e.redFlight?{...e.redFlight}:undefined;
    const hurtBeforeMove=()=>{
     if(!p.invincible&&!p.star&&!this.powerChange&&this.phase==='play'){
@@ -3807,7 +3817,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
     // hammer assemblies inside the rotating 16px cell.
     const horizontal=i.kind==='hammer'&&Math.floor(i.age/4)%2===1;
     const x=i.x+(i.kind==='hammer'&&!horizontal?4:0),y=i.y+(horizontal?4:0);
-    if(i.nativeFlame?nativeFlameHit(i,p,this.random.frame):overlap(p.x+3,p.y-this.height+2,10,this.height-4,x,y,i.kind==='flame'?24:horizontal?16:8,i.kind==='flame'||horizontal?8:16))this.hurt();
+    if(i.nativeFlame?nativeFlameHit(i,p,this.random.frame,this.hammerPlayerBox,this.camera+this.lakituScroll):overlap(p.x+3,p.y-this.height+2,10,this.height-4,x,y,i.kind==='flame'?24:horizontal?16:8,i.kind==='flame'||horizontal?8:16))this.hurt();
    }else if(!p.dead&&!this.enemyContactOff&&['mushroom','flower','star','1up'].includes(i.kind)&&(i.nativePowerState!==undefined?this.nativePowerupCollision(i):overlap(p.x+2,p.y-this.height,12-6,this.height,i.x,i.y,16,16))){
     this.collectItem(i);
    }
@@ -3863,14 +3873,26 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
     const fbox:NativeBox=nativeHammerBox(Math.floor(i.x),Math.floor(hitY),cam);
     const targets=this.enemies.filter(e=>e.active&&!e.dead&&e.kind!=='podoboo'&&e.kind!=='bullet').sort((a,b)=>(b.enemySlot??-1)-(a.enemySlot??-1));
     for(const e of targets){
+     if(e.kind==='bowser'){
+      const cachedB=(e as Enemy&{prevBowserBoxes?:(NativeBox|null)[]}).prevBowserBoxes;
+      const bx=Math.floor(e.x),by=Math.floor(e.y)-32,rx=bx+((e.nativeBowser?.direction??2)&1?-16:16),ry=by+8;
+      const halves:(NativeBox|null)[]=cachedB??[[(bx-cam)&255,(by+2)&255,(bx-cam+16)&255,(by+21)&255],[(rx-cam)&255,(ry+2)&255,(rx-cam+16)&255,(ry+21)&255]];
+      let killed=false;
+      for(const hb of halves){
+       if(hb&&nativeBoxesOverlap(hb,fbox)){
+        i.exploding=7;i.vx=0;i.vy=0;
+        if(--e.hp<=0){e.dead=1;e.vy=-3;this.floateyScore(5000,5,e.enemySlot);this.enemyPopup(5000,e);this.emit('sfx_kick');killed=true;break;}
+       }
+      }
+      if(killed)break;
+      continue;
+     }
      const cached=(e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox;
-     const ebox:NativeBox|undefined=cached!==undefined?(cached??undefined):e.kind==='bowser'
-      ?[(Math.floor(e.x)-cam)&255,(Math.floor(e.y)-32)&255,(Math.floor(e.x)-cam+32)&255,Math.floor(e.y)&255]
-      :e.kind==='hammerBro'
+     const ebox:NativeBox|undefined=cached!==undefined?(cached??undefined):e.kind==='hammerBro'
       ?nativeHammerBroBox(Math.floor(e.x),Math.floor(e.y)-24,cam)
       :nativeNormalEnemyBox(Math.floor(e.x),Math.floor(e.y)-24,cam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind));
      if(ebox&&nativeBoxesOverlap(ebox,fbox)){
-      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='beetle'){this.soundQueues[0]=0x02;this.emit('sfx_bump');break;}if(e.kind==='bowser'&&--e.hp>0)break;if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else if(e.kind==='bowser'){e.dead=1;e.vy=-3;}else{this.stunShellVictim(e);}const award=e.kind==='bowser'?5000:e.kind==='hammerBro'?1000:e.kind==='goomba'?100:200;this.floateyScore(award,5,e.enemySlot);this.enemyPopup(award,e);this.emit('sfx_kick');break;
+      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='beetle'){this.soundQueues[0]=0x02;this.emit('sfx_bump');break;}if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else{this.stunShellVictim(e);}const award=e.kind==='hammerBro'?1000:e.kind==='goomba'?100:200;this.floateyScore(award,5,e.enemySlot);this.enemyPopup(award,e);this.emit('sfx_kick');break;
      }
     }
  }
