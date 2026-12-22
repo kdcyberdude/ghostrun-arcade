@@ -359,6 +359,7 @@ export class Simulation {
  /** Hardware NES CPU lag-frame state: when GameCoreRoutine exceeds the NTSC cycle budget,
   * the next VBlank NMI is missed (1 frame frozen state, scrolled HUD). */
  private lagFramesPending=0;
+ private fbEnemyChecksThisFrame=0;
  lagFrameGlitch=false;
  reset(playing=false){
   this.lagFramesPending=0;this.lagFrameGlitch=false;
@@ -519,10 +520,13 @@ export class Simulation {
    const prevCoreEnemies=cpuTrack?this.enemies.filter(e=>e.active&&e.enemySlot!==undefined&&e.enemySlot>=0&&!e.slotFreed):[];
    const prevItems=cpuTrack?countItemsForCycleBudget(this.items):undefined;
    const prevParserTask=cpuTrack?this.parserClock.task:0;
+   this.fbEnemyChecksThisFrame=0;
    {this.paletteClock.buffer1.beginFrame();this.colorRotationPending=false;const starBefore=this.player.star,bowserPaletteBefore=this.bowserPalette,warpBefore=this.warpZoneActive,paletteBefore=this.starPalette,areaBefore=this.area,cameraBefore=this.camera,phaseBefore=this.phase,engineBefore=!['title','intro','gameover','ending','castle'].includes(this.phase),fresh=this.freshA,grace=this.phase==='play'&&this.controlGrace>0;if(grace){effective.delete('a');this.controlGrace--;}this.paletteRemove=false;this.graphicsBuffer1=false;this.blockUpdateBusy=false;this.loopScrollAdjustment=0;this.titleMenu(effective);this.update(effective);this.afterTitleDemo();this.flushColorRotation();if(this.nativeScreen?.task===1&&this.nativeScreen.screen>=1)this.hud.header(this.score,this.coins);this.snapshotPlayerPriority();this.nativeBackdrop=nativeScreenBackdrop(this.nativeBackdrop,this.nativeScreen?nativeScreenPicture(this.nativeScreen,this.area.theme==='water'):undefined,graphics.palette_observations[this.area.palette].palette[0]);if(!this.paused&&(areaBefore===this.area||this.loopScrollAdjustment!==0)){if(engineBefore||phaseBefore==='castle'&&this.phase==='castle'&&this.castleStage!=='message'){const buffer2=this.paletteClock.step(Math.max(0,Math.floor(this.camera)-Math.floor(cameraBefore)+this.loopScrollAdjustment),this.colorRotations,this.paletteRemove,this.graphicsBuffer1||(this.random.frame&7)===0,this.bowserPalette&&!bowserPaletteBefore||this.warpZoneActive&&!warpBefore); /* the warp-zone text is written over buffer1 on its row, dropping that row's rotation (1512e53a 1-2 RAM 4049: $06D4 0 -> 1, $0300 $2C with the WELCOME text; the coin keeps its old color until the 4057 rotation) */this.hud.step(buffer2,this.bowserPalette&&!bowserPaletteBefore);if(!buffer2){for(const [key,id]of this.blockBackgroundQueue)this.blockBackground.set(key,id);this.blockBackgroundQueue.clear();for(const p of this.area.platforms??[])if(platformMotionModel(p,this.platformMotion.context)==='native-balance')this.ropeShown.set(p,this.platformPosition(p).y);}}else{this.paletteClock.draw=this.colorRotations;this.hud.step(false);this.ropeShown.clear();}if(this.victoryPending>=0)this.vramBuffer1.rom(12+this.victoryPending);else if(this.bowserPalette&&!bowserPaletteBefore)this.vramBuffer1.rom(8); /* PrintVictoryMessages' message buffer (17a2baf0 1-4 RAM 10834: $0773 12) and the BowserPaletteData buffer (8f90807f RAM 10195: 8) */this.starDrawPalette=starBefore||this.player.star?paletteBefore:undefined;this.starPalette=nativeStarPalette(this.player.star,this.random.frame);}if(this.paused)this.hud.step(false);if(fresh&&!grace)this.freshA=false;}this.previous=effective;
    if(cpuTrack&&this.phase==='play'&&!this.paused){
     let activeBlocks=0;for(let bi=0;bi<this.nativeBlocks.length;bi++)if(this.nativeBlocks[bi]?.state)activeBlocks++;
-    const cyc=estimateGameCoreCycles({camera:this.camera,frameCounter:this.random.frame,enemiesInCore:prevCoreEnemies,prevItems:prevItems!,items:this.items,headBumped:this.headBumped,activeBlocks,popups:this.popups.length,prevParserTask,parserTask:this.parserClock.task});
+    let firebarSlots=0,firebarBalls=0,firebarOff=0;
+    if(this.firebarSlots&&this.area.firebars?.length){const cam=Math.floor(this.camera);for(const bar of this.area.firebars)if(this.firebarSlots.slotOf(bar)!==undefined){firebarSlots++;const centers=this.firebarCenters(bar);if(!centers.length)continue;for(const c of centers){const bx=Math.floor(c.x-4)-cam;if(bx>=0&&bx<256)firebarBalls++;else firebarOff++;}}}
+    const cyc=estimateGameCoreCycles({camera:this.camera,frameCounter:this.random.frame,enemiesInCore:prevCoreEnemies,prevItems:prevItems!,items:this.items,headBumped:this.headBumped,activeBlocks,popups:this.popups.length,prevParserTask,parserTask:this.parserClock.task,firebarSlots,firebarBalls,firebarOff,fbEnemyChecks:this.fbEnemyChecksThisFrame});
     if(cyc>GAME_CORE_CYCLE_BUDGET)this.lagFramesPending=1;
    }
   }
@@ -1371,10 +1375,11 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   * The left body points are BlockBuffer_X_Adder $02 (feet-8, and feet-24 for big Mario), as the right ones are $0D: 3-2 v2 row 369, small Mario at x 909.56 takes the coin at column 56 with x+2 = 911.
   * PlayerBGCollision probes head, left foot, right foot, then each side top to bottom, and a coin (HandleCoinMetatile) ends the routine: one coin per row
   * (2-2 v2 rows 1323/1324, two coins one row apart). */
- private collectTiles(){const p=this.player,big=this.height>16,px=p.x-(this.swimActive?this.swimPull:0),py=p.y-(this.swimActive?this.water.whirlMoved:0),points=[[px+8,py-this.nativeHeadProbe(this.height)],[px+3,py],[px+12,py],...big?[[px+2,py-24]]:[],[px+2,py-8],...big?[[px+13,py-24]]:[],[px+13,py-8]];for(const [x,y] of points){
-  const col=Math.floor(x/16),row=Math.floor(y/16),key=`${col},${row}`,id=this.tiles.get(key);
-  if(id===194||id===195){this.tiles.delete(key);this.parserVramBusy=true;this.paletteRemove=true;this.coin();return;}
- }}
+ private collectTiles(){const p=this.player,big=this.height>16,px=p.x-(this.swimActive?this.swimPull:0),py=p.y-(this.swimActive?this.water.whirlMoved:0);
+  const take=(x:number,y:number)=>{const col=Math.floor(x/16),row=Math.floor(y/16),key=`${col},${row}`,id=this.tiles.get(key);if(id===194||id===195){this.tiles.delete(key);this.parserVramBusy=true;this.paletteRemove=true;this.coin();return true;}return false;};
+  for(const [x,y] of [[px+8,py-this.nativeHeadProbe(this.height)],[px+3,py],[px+12,py]])if(take(x,y))return;
+  for(const [x,y] of [...big?[[px+2,py-24]]:[],[px+2,py-8],...big?[[px+13,py-24]]:[],[px+13,py-8]]){if(take(x,y))return;if(this.isSolid(x,y))return;}
+ }
  private coin(){this.blockUpdateBusy=this.graphicsBuffer1=true;if(this.level.id.endsWith('-3'))this.coinTallyFor1Ups++;this.coins++;this.emit('sfx_coin');if(this.coins>=100){this.coins-=100;this.lives++;this.emit('sfx_1up');}this.addScore(200);}
  private vineKey(id:string){return `${this.currentPlayer}/${this.level.id}/${this.area.id}/${id}`;}
  private growVines(){
@@ -3404,8 +3409,9 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
     if(e.defeat){
      if(e.dead>=100||e.slotFreed)continue;
      const slowWater=e.kind==='blooper'||(e.kind==='cheep'&&Boolean(e.nativeSwim));
+     const slowFlight=Boolean(e.nativeFlight);
      const erased=e.y>=280||(slowWater&&Math.floor(e.x)<Math.floor(this.camera+this.lakituScroll)-72); // EnemyGfxHandler clears page2 state before MoveNormalEnemy returns through its final horizontal move.
-     if(!this.nativeTimersStopped){if(!erased)nativeImposeGravity(e.defeat,slowWater?0x0f:0x3d,slowWater?2:3);if(!slowWater)e.x+=e.vx;e.y=e.defeat.y;e.vy=e.defeat.speed+e.defeat.force/256;e.dead=Math.min(89,e.dead+1);}
+     if(!this.nativeTimersStopped){if(!erased)nativeImposeGravity(e.defeat,slowWater?0x0f:slowFlight?0x1c:0x3d,slowWater?2:3);if(!slowWater&&!slowFlight)e.x+=e.vx;e.y=e.defeat.y;e.vy=e.defeat.speed+e.defeat.force/256;e.dead=Math.min(89,e.dead+1);}
      if(e.enemySlot!==undefined)Object.assign(this.slotVertical[e.enemySlot],e.defeat);
      if(erased){this.eraseEnemy(e);if(e.enemySlot!==undefined){e.slotFreed=true;this.slotReleaseFrame[e.enemySlot]=this.frame;this.slotSub[e.enemySlot]=Math.round((e.x-Math.floor(e.x))*256)&255;}}continue;
     }
@@ -3851,15 +3857,16 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  }
  private fireballHits(i:Item,hitY=i.y,cam=Math.floor(this.camera+this.lakituScroll)){
     if(this.random.frame&1)return;
+    this.fbEnemyChecksThisFrame++;
     const fbox:NativeBox=nativeHammerBox(Math.floor(i.x),Math.floor(hitY),cam);
-    const targets=this.enemies.filter(e=>e.active&&!e.dead&&e.kind!=='beetle').sort((a,b)=>(b.enemySlot??-1)-(a.enemySlot??-1));
+    const targets=this.enemies.filter(e=>e.active&&!e.dead&&e.kind!=='podoboo'&&e.kind!=='bullet').sort((a,b)=>(b.enemySlot??-1)-(a.enemySlot??-1));
     for(const e of targets){
      const cached=(e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox;
      const ebox:NativeBox|undefined=cached!==undefined?(cached??undefined):e.kind==='bowser'
       ?[(Math.floor(e.x)-cam)&255,(Math.floor(e.y)-32)&255,(Math.floor(e.x)-cam+32)&255,Math.floor(e.y)&255]
       :nativeNormalEnemyBox(Math.floor(e.x),Math.floor(e.y)-24,cam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind));
      if(ebox&&nativeBoxesOverlap(ebox,fbox)){
-      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='bowser'&&--e.hp>0)break;if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else if(e.kind==='bowser'){e.dead=1;e.vy=-3;}else{this.stunShellVictim(e);}const award=e.kind==='bowser'?5000:e.kind==='koopa'||e.kind==='piranha'?200:100;this.floateyScore(award);if(e.kind==='goomba'||e.kind==='koopa'||e.kind==='piranha')this.enemyPopup(award,e);this.emit('sfx_kick');break;
+      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='beetle'){this.soundQueues[0]=0x02;this.emit('sfx_bump');break;}if(e.kind==='bowser'&&--e.hp>0)break;if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else if(e.kind==='bowser'){e.dead=1;e.vy=-3;}else{this.stunShellVictim(e);}const award=e.kind==='bowser'?5000:e.kind==='koopa'||e.kind==='piranha'?200:100;this.floateyScore(award);if(e.kind==='goomba'||e.kind==='koopa'||e.kind==='piranha')this.enemyPopup(award,e);this.emit('sfx_kick');break;
      }
     }
  }

@@ -7,6 +7,7 @@
  *
  * Subcommands:
  *   node arcade_client.mjs list --game smb [--tier smoke|full|stress]
+ *   node arcade_client.mjs mechanics --game smb [--sections] [--section <name>] [--md]
  *   node arcade_client.mjs fetch --game smb --case smoke_fast --out /tmp/case.json
  *   node arcade_client.mjs verify-trace --game smb --case smoke_fast --trace /tmp/sim.jsonl
  *   node arcade_client.mjs verify-pixels --game smb --case smoke_fast --frame 0 --png /tmp/f0.png [--tol 0]
@@ -45,23 +46,61 @@ async function getJson(urlPath) {
   return data;
 }
 
+async function getText(urlPath) {
+  const res = await fetch(`${BASE_URL}${urlPath}`);
+  const txt = await res.text();
+  if (!res.ok) {
+    try {
+      const data = JSON.parse(txt);
+      throw new Error(data.error || `HTTP ${res.status}`);
+    } catch {
+      throw new Error(txt || `HTTP ${res.status}`);
+    }
+  }
+  return txt;
+}
+
+function suggestMechanicsSection(causeClass, game) {
+  const c = String(causeClass || '').toLowerCase();
+  if (c.includes('jump') || c.includes('grav') || c.includes('swim') || c.includes('air') || c.includes('vertical')) {
+    return game === 'smb' ? 'jump_gravity' : 'movement';
+  }
+  if (c.includes('camera') || c.includes('scroll') || c.includes('render') || c.includes('sprite') || c.includes('pixel')) {
+    return game === 'smb' ? 'camera_rendering' : 'movement';
+  }
+  if (c.includes('fire') || c.includes('proj') || c.includes('combat') || c.includes('enemy') || c.includes('stomp') || c.includes('kill')) {
+    return game === 'smb' ? 'projectiles_combat' : 'hazards_interactions';
+  }
+  if (c.includes('hitbox') || c.includes('coll') || c.includes('block') || c.includes('tile') || c.includes('solid')) {
+    return game === 'smb' ? 'hitboxes_collision' : 'hazards_interactions';
+  }
+  if (c.includes('state') || c.includes('timer') || c.includes('power') || c.includes('pipe') || c.includes('level') || c.includes('lives') || c.includes('death') || c.includes('damage')) {
+    return game === 'smb' ? 'timers_states' : 'hazards_interactions';
+  }
+  if (c.includes('move') || c.includes('speed') || c.includes('vel') || c.includes('skid') || c.includes('accel') || c.includes('horiz')) {
+    return 'movement';
+  }
+  return 'overview';
+}
+
 async function postJson(urlPath, body) {
-  const payload = JSON.stringify(body);
+  let lastErr;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const res = await fetch(`${BASE_URL}${urlPath}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: payload,
+        headers: { 'Content-Type': 'application/json', 'Connection': 'close' },
+        body: JSON.stringify(body),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       return data;
-    } catch (err) {
-      if (attempt === 3 || !/fetch failed|ECONNRESET|socket/i.test(String(err))) throw err;
-      await new Promise((r) => setTimeout(r, 50 * (attempt + 1)));
+    } catch (e) {
+      lastErr = e;
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
     }
   }
+  throw lastErr;
 }
 
 function readTraceFile(filePath) {
@@ -97,7 +136,7 @@ async function runTriage(game, tracesDir, tier) {
     }
   }
 
-  const verified = await mapConcurrent(listing.cases, 4, async (c) => {
+  const verified = await mapConcurrent(listing.cases, 6, async (c) => {
     const pJsonl = path.join(tracesDir, `${c.case_id}.jsonl`);
     const pJson = path.join(tracesDir, `${c.case_id}.json`);
     const fp = fs.existsSync(pJsonl) ? pJsonl : fs.existsSync(pJson) ? pJson : null;
@@ -174,6 +213,8 @@ async function runTriage(game, tracesDir, tier) {
       console.log(`    f=${String(w.f).padStart(6)} | x=${e.x}->${a.x} y=${e.y}->${a.y} vx=${e.vx}->${a.vx} vy=${e.vy}->${a.vy} cam=${e.camera_x}->${a.camera_x} lvl=${e.level}->${a.level}${mark}`);
     }
     const probeFrom = Math.max(0, pb.frame - 16);
+    const specSec = suggestMechanicsSection(pb.class, game);
+    console.log(`  spec_hint   : node scripts/conformance_client.mjs mechanics --game ${game} --section ${specSec} --md`);
     console.log(`  fast_probe  : node arcade_client.mjs probe --game ${game} --case ${pb.case_id} --frame ${probeFrom} --plans '[[[0,16]],[[4,16]],[[13,16]]]'`);
     if (prefixBlockers.length > 1) {
       for (const other of prefixBlockers.slice(1, 4)) {
@@ -209,6 +250,8 @@ async function runTriage(game, tracesDir, tier) {
     console.log(`    f=${String(w.f).padStart(6)} | x=${e.x}->${a.x} y=${e.y}->${a.y} vx=${e.vx}->${a.vx} vy=${e.vy}->${a.vy} cam=${e.camera_x}->${a.camera_x} lvl=${e.level}->${a.level}${mark}`);
   }
   const probeFrom = Math.max(0, top.earliest.frame - 16);
+  const specSec = suggestMechanicsSection(top.class, game);
+  console.log(`  spec_hint   : node scripts/conformance_client.mjs mechanics --game ${game} --section ${specSec} --md`);
   console.log(`  fast_probe  : node arcade_client.mjs probe --game ${game} --case ${top.earliest.case_id} --frame ${probeFrom} --plans '[[[0,16]],[[4,16]],[[13,16]]]'`);
   if (ranked.length > 1) {
     console.log('OTHER ROOT CAUSES (solve after #1):');
@@ -231,7 +274,7 @@ async function runGate(game, tracesDir, baselinePath, saveBaseline, tier, requir
   let totalPxExact = 0;
   let passedCases = 0;
 
-  const verified = await mapConcurrent(listing.cases, 4, async (c) => {
+  const verified = await mapConcurrent(listing.cases, 6, async (c) => {
     const pJsonl = path.join(tracesDir, `${c.case_id}.jsonl`);
     const pJson = path.join(tracesDir, `${c.case_id}.json`);
     const fp = fs.existsSync(pJsonl) ? pJsonl : fs.existsSync(pJson) ? pJson : null;
@@ -339,6 +382,17 @@ async function main() {
   if (cmd === 'list') {
     const q = opts.tier ? `&tier=${encodeURIComponent(opts.tier)}` : '';
     console.log(JSON.stringify(await getJson(`/cases?game=${encodeURIComponent(game)}${q}`), null, 2));
+  } else if (cmd === 'mechanics') {
+    const fmt = opts.md ? '?format=md' : '';
+    let urlPath = `/mechanics/${encodeURIComponent(game)}`;
+    if (opts.sections) urlPath += '/sections';
+    else if (opts.section) urlPath += `/${encodeURIComponent(opts.section)}`;
+    urlPath += fmt;
+    if (opts.md) {
+      process.stdout.write(await getText(urlPath));
+    } else {
+      console.log(JSON.stringify(await getJson(urlPath), null, 2));
+    }
   } else if (cmd === 'fetch') {
     const data = await getJson(`/case/${encodeURIComponent(game)}/${encodeURIComponent(opts.case)}`);
     if (opts.out) fs.writeFileSync(opts.out, JSON.stringify(data));
