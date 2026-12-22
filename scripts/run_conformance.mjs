@@ -679,11 +679,13 @@ async function getJson(urlPath) {
 
 async function loadCase(game, caseInfo, cacheDir) {
   if (caseInfo._cachePath && fs.existsSync(caseInfo._cachePath)) {
-    return JSON.parse(fs.readFileSync(caseInfo._cachePath, 'utf8'));
+    const cached = JSON.parse(fs.readFileSync(caseInfo._cachePath, 'utf8'));
+    if (Array.isArray(cached.pacing_holds)) return cached;
   }
   const cachePath = path.join(cacheDir, `${caseInfo.case_id}.${caseInfo.sha256.slice(0, 12)}.json`);
   if (fs.existsSync(cachePath)) {
-    return JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    if (Array.isArray(cached.pacing_holds)) return cached;
   }
   const data = await getJson(`/case/${encodeURIComponent(game)}/${encodeURIComponent(caseInfo.case_id)}`);
   fs.writeFileSync(cachePath, JSON.stringify(data));
@@ -793,7 +795,7 @@ function recordSnapshot(sim, f, pxSha4) {
   const rec = {
     f,
     level: sim.level.id,
-    x: Math.floor(sim.player.x) - areaOff,
+    x: (Math.floor(sim.player.x) - areaOff) & 0xffff,
     y: (sim.phase === 'intro' && sim.player.y < -100) ? 0 : wrappedY,
     vx: Math.floor(Math.round(sim.player.vx * 4096) / 256),
     vy: Math.floor(sim.player.vy),
@@ -886,6 +888,7 @@ function replayAndWriteTrace({sim, startF, startFrameHash = null, inputsRle, dat
     saveRgb24Png(renderer.renderer.croppedRgb24(), savePngPath);
   }
 
+  const pacingHolds = new Set(data.pacing_holds || []);
   let f = startF;
   outer: for (const [aid, _mask, count] of inputsRle) {
     for (let k = 0; k < count; k++) {
@@ -899,6 +902,7 @@ function replayAndWriteTrace({sim, startF, startFrameHash = null, inputsRle, dat
         renderer.render(sim);
         saveRgb24Png(renderer.renderer.croppedRgb24(), savePngPath);
       }
+      if (pacingHolds.has(nextF)) sim.lagFramesPending = 1;
       const btns = actionButtonsForSubFrame(aid, k & 3);
       sim.step(btns, 1);
       f = nextF;
@@ -1003,6 +1007,7 @@ async function runPrefixGroup({game, prefixInfo, branches, includePrefix, cacheD
   }
   runBranchesAt(0, computePixels && renderer && branchesByFrame.has(0) ? (hashByFrame.get(0) ?? renderPixelHash(sim, renderer)) : null);
 
+  const prefixPacingHolds = new Set(prefixData.pacing_holds || []);
   let f = 0;
   outer: for (const [aid, _mask, count] of prefixData.inputs_rle) {
     for (let k = 0; k < count; k++) {
@@ -1015,6 +1020,7 @@ async function runPrefixGroup({game, prefixInfo, branches, includePrefix, cacheD
         nextFrameHash = (nextF === 1 && hashByFrame.has(0)) ? hashByFrame.get(0) : renderPixelHash(sim, renderer);
         if (needPrefixPx) hashByFrame.set(nextF, nextFrameHash);
       }
+      if (prefixPacingHolds.has(nextF)) sim.lagFramesPending = 1;
       const btns = actionButtonsForSubFrame(aid, k & 3);
       sim.step(btns, 1);
       f = nextF;

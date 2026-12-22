@@ -2,63 +2,63 @@
   "game": "smb",
   "tier": "full",
   "cases_total": 35,
-  "cases_passed": 26,
+  "cases_passed": 28,
   "frames_compared": 685369,
-  "total_events": 168800,
-  "total_large_events": 168489,
+  "total_events": 122518,
+  "total_large_events": 122506,
   "pixel_hashes_exact": 0,
   "pixel_hashes_checked": 0,
   "ranked_cause_classes": [
     {
       "class": "level_transition",
-      "count": 164223,
-      "cases": 9,
+      "count": 117812,
+      "cases": 7,
       "sample": {
-        "case_id": "search_careful",
-        "frame": 69564,
-        "level": "8-3",
-        "field": "level",
-        "expected": "8-3",
-        "actual": "8-4"
+        "case_id": "search_equipped",
+        "frame": 30088,
+        "level": "3-1",
+        "field": "x",
+        "expected": 0,
+        "actual": 2430
       }
     },
     {
       "class": "power_or_damage_state",
-      "count": 2989,
-      "cases": 7,
+      "count": 3764,
+      "cases": 6,
       "sample": {
         "case_id": "search_equipped",
-        "frame": 15256,
-        "level": "2-1",
-        "field": "x",
-        "expected": 1404,
-        "actual": 1397
+        "frame": 29408,
+        "level": "2-4",
+        "field": "power",
+        "expected": 2,
+        "actual": 0
       }
     },
     {
       "class": "death_or_life_rule",
-      "count": 1024,
-      "cases": 2,
+      "count": 742,
+      "cases": 1,
       "sample": {
-        "case_id": "search_careful",
-        "frame": 70908,
-        "level": "8-4",
+        "case_id": "ckpt_warp_v2_greedy_explorer",
+        "frame": 203752,
+        "level": "7-1",
         "field": "x",
-        "expected": 313,
+        "expected": 886,
         "actual": 0
       }
     },
     {
       "class": "player_state_machine",
-      "count": 564,
-      "cases": 9,
+      "count": 200,
+      "cases": 6,
       "sample": {
-        "case_id": "search_careful",
-        "frame": 67368,
-        "level": "8-3",
-        "field": "x",
-        "expected": 1948,
-        "actual": 1951
+        "case_id": "search_attacker",
+        "frame": 105676,
+        "level": "6-3",
+        "field": "coins",
+        "expected": 88,
+        "actual": 89
       }
     }
   ],
@@ -80,18 +80,14 @@
       "case_id": "search_careful",
       "tier": "full",
       "sha256": "ff5e185f09fee3b0d84b6b7b4bfe82b68bb4adbd8898d8f807a0555b1ac3a330",
-      "pass": false,
+      "pass": true,
       "frames": 18786,
-      "events": 1271,
-      "large": 1142,
+      "events": 0,
+      "large": 0,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
-      "first_div": {
-        "f": 67368,
-        "cls": "player_state_machine",
-        "field": "x"
-      }
+      "first_div": null
     },
     {
       "case_id": "search_equipped",
@@ -99,15 +95,15 @@
       "sha256": "0d6a4de0a9f8465c06590f62170218df997c746608910795094e7ac9bd9b814f",
       "pass": false,
       "frames": 31719,
-      "events": 27931,
-      "large": 27911,
+      "events": 24367,
+      "large": 24367,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 14444,
-        "cls": "player_state_machine",
-        "field": "x"
+        "f": 29408,
+        "cls": "power_or_damage_state",
+        "field": "power"
       }
     },
     {
@@ -142,15 +138,15 @@
       "sha256": "8839b6e94d364d910fb20d46e67d66c30652bbfa0192c9396075cb1357c9bd94",
       "pass": false,
       "frames": 38394,
-      "events": 24736,
-      "large": 24666,
+      "events": 7128,
+      "large": 7127,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 53636,
+        "f": 105676,
         "cls": "player_state_machine",
-        "field": "x"
+        "field": "coins"
       }
     },
     {
@@ -209,18 +205,14 @@
       "case_id": "ckpt_s3a_greedy_equipped",
       "tier": "full",
       "sha256": "ca4367dbffe56d285546f7238b0c84efa48db36f8291d1e0d883bc0b9eebe490",
-      "pass": false,
+      "pass": true,
       "frames": 9146,
-      "events": 5358,
-      "large": 5338,
+      "events": 0,
+      "large": 0,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
-      "first_div": {
-        "f": 14444,
-        "cls": "player_state_machine",
-        "field": "x"
-      }
+      "first_div": null
     },
     {
       "case_id": "ckpt_s3a_greedy_explorer",
@@ -306,8 +298,8 @@
       "sha256": "8af81a7036c858b180be8c30f6582615384d5797352fb73d28795f30e120204f",
       "pass": false,
       "frames": 35171,
-      "events": 27611,
-      "large": 27601,
+      "events": 27601,
+      "large": 27600,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
@@ -323,15 +315,15 @@
       "sha256": "4b6218d6afa90428185b14dec749b0b385df6797871d63d1424acb0c2c54db12",
       "pass": false,
       "frames": 64512,
-      "events": 26633,
-      "large": 26599,
+      "events": 13676,
+      "large": 13674,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 151136,
+        "f": 203096,
         "cls": "player_state_machine",
-        "field": "y"
+        "field": "vy"
       }
     },
     {
@@ -353,15 +345,15 @@
       "sha256": "42f87f47def01f466f6b2d389f400a14bb1d60386f2ff1929db700975bf99a33",
       "pass": false,
       "frames": 34860,
-      "events": 23703,
-      "large": 23695,
+      "events": 18209,
+      "large": 18203,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 44628,
+        "f": 66396,
         "cls": "player_state_machine",
-        "field": "y"
+        "field": "vy"
       }
     },
     {
@@ -422,8 +414,8 @@
       "sha256": "3ef806c75b12feeae77719b2d5aa17669280bf60a58a17a4c76cc7bda2b3d4b8",
       "pass": false,
       "frames": 11506,
-      "events": 3946,
-      "large": 3936,
+      "events": 3936,
+      "large": 3935,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
@@ -517,8 +509,8 @@
       "sha256": "28c80879453d6474b893c2c2f9c6c17f75788110867c461cbd3f9dedb27f7d32",
       "pass": false,
       "frames": 35171,
-      "events": 27611,
-      "large": 27601,
+      "events": 27601,
+      "large": 27600,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,

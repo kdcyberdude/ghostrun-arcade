@@ -7,7 +7,8 @@
  *
  * Subcommands:
  *   node arcade_client.mjs list --game smb [--tier smoke|full|stress]
- *   node arcade_client.mjs mechanics --game smb [--sections] [--section <name>] [--md]
+ *   node arcade_client.mjs mechanics --game smb [--sections] [--section <name>] [--search <keyword>] [--md]
+ *   node arcade_client.mjs pacing --game smb --case search_attacker
  *   node arcade_client.mjs fetch --game smb --case smoke_fast --out /tmp/case.json
  *   node arcade_client.mjs verify-trace --game smb --case smoke_fast --trace /tmp/sim.jsonl
  *   node arcade_client.mjs verify-pixels --game smb --case smoke_fast --frame 0 --png /tmp/f0.png [--tol 0]
@@ -84,23 +85,22 @@ function suggestMechanicsSection(causeClass, game) {
 }
 
 async function postJson(urlPath, body) {
-  let lastErr;
+  const payload = JSON.stringify(body);
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const res = await fetch(`${BASE_URL}${urlPath}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Connection': 'close' },
-        body: JSON.stringify(body),
+        body: payload,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       return data;
-    } catch (e) {
-      lastErr = e;
-      if (attempt < 3) await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+    } catch (err) {
+      if (attempt === 3 || !/fetch failed|ECONNRESET|socket/i.test(String(err?.message || err))) throw err;
+      await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
     }
   }
-  throw lastErr;
 }
 
 function readTraceFile(filePath) {
@@ -136,7 +136,7 @@ async function runTriage(game, tracesDir, tier) {
     }
   }
 
-  const verified = await mapConcurrent(listing.cases, 6, async (c) => {
+  const verified = await mapConcurrent(listing.cases, 16, async (c) => {
     const pJsonl = path.join(tracesDir, `${c.case_id}.jsonl`);
     const pJson = path.join(tracesDir, `${c.case_id}.json`);
     const fp = fs.existsSync(pJsonl) ? pJsonl : fs.existsSync(pJson) ? pJson : null;
@@ -274,7 +274,7 @@ async function runGate(game, tracesDir, baselinePath, saveBaseline, tier, requir
   let totalPxExact = 0;
   let passedCases = 0;
 
-  const verified = await mapConcurrent(listing.cases, 6, async (c) => {
+  const verified = await mapConcurrent(listing.cases, 16, async (c) => {
     const pJsonl = path.join(tracesDir, `${c.case_id}.jsonl`);
     const pJson = path.join(tracesDir, `${c.case_id}.json`);
     const fp = fs.existsSync(pJsonl) ? pJsonl : fs.existsSync(pJson) ? pJson : null;
@@ -383,16 +383,24 @@ async function main() {
     const q = opts.tier ? `&tier=${encodeURIComponent(opts.tier)}` : '';
     console.log(JSON.stringify(await getJson(`/cases?game=${encodeURIComponent(game)}${q}`), null, 2));
   } else if (cmd === 'mechanics') {
-    const fmt = opts.md ? '?format=md' : '';
+    const fmt = opts.md ? 'format=md' : '';
     let urlPath = `/mechanics/${encodeURIComponent(game)}`;
-    if (opts.sections) urlPath += '/sections';
-    else if (opts.section) urlPath += `/${encodeURIComponent(opts.section)}`;
-    urlPath += fmt;
+    if (opts.search) {
+      urlPath += `/lookup?q=${encodeURIComponent(opts.search)}${fmt ? '&' + fmt : ''}`;
+    } else if (opts.sections) {
+      urlPath += `/sections${fmt ? '?' + fmt : ''}`;
+    } else if (opts.section) {
+      urlPath += `/${encodeURIComponent(opts.section)}${fmt ? '?' + fmt : ''}`;
+    } else if (fmt) {
+      urlPath += `?${fmt}`;
+    }
     if (opts.md) {
       process.stdout.write(await getText(urlPath));
     } else {
       console.log(JSON.stringify(await getJson(urlPath), null, 2));
     }
+  } else if (cmd === 'pacing') {
+    console.log(JSON.stringify(await getJson(`/pacing/${encodeURIComponent(game)}/${encodeURIComponent(opts.case)}`), null, 2));
   } else if (cmd === 'fetch') {
     const data = await getJson(`/case/${encodeURIComponent(game)}/${encodeURIComponent(opts.case)}`);
     if (opts.out) fs.writeFileSync(opts.out, JSON.stringify(data));

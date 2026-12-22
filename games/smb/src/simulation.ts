@@ -33,7 +33,6 @@ import {nativeEntranceSetup,nativeEntranceAction} from './native-entrance.js';
 import {NativePalette} from './native-palette.js';
 import {emptyNativeEndLevelMusic,tickNativeEndLevelMusic} from './native-event-music.js';
 import {nativeSoundEngine,nativeNmiTiming} from './native-nmi-timing.js';
-import {countItemsForCycleBudget,estimateGameCoreCycles,GAME_CORE_CYCLE_BUDGET} from './native-cpu-budget.js';
 import {nativeIntervalStep,nativeStarMusic,nativeStarPalette,NATIVE_STAR_PICKUP} from './native-interval.js';
 import {nativeSpring,advanceNativeSpring,type NativeSpring} from './native-spring.js';
 import {nativeFrenzyControllers,retainNativeFrenzyController,nativeWarpZoneRelease,seedNativePageControllers,type NativeFrenzyController} from './native-frenzy-controllers.js';
@@ -356,10 +355,9 @@ export class Simulation {
  get entryTimerHidden(){return Boolean(this.area.entryFall&&this.entryTimerDelay!==0);}
  // The castle-walk scroll fraction ($0768) is only written by that scroll: the next castle starts from what the last one left (2-4 738f9c75 row 22157: 128 from 1-4).
  private victoryScrollFraction=0;
- /** Hardware NES CPU lag-frame state: when GameCoreRoutine exceeds the NTSC cycle budget,
-  * the next VBlank NMI is missed (1 frame frozen state, scrolled HUD). */
- private lagFramesPending=0;
- private fbEnemyChecksThisFrame=0;
+ /** Optional conformance-only pacing hold counter (set externally by scripts/run_conformance.mjs
+  * from case.pacing_holds; always 0 during live 2D/3D gameplay so gameplay stays locked 60 FPS). */
+ lagFramesPending=0;
  lagFrameGlitch=false;
  reset(playing=false){
   this.lagFramesPending=0;this.lagFrameGlitch=false;
@@ -516,19 +514,7 @@ export class Simulation {
    this.inputs.push(new Set(held[player]));const effective=this.inputs.shift()!;
    for(const key of ['start','select'] as Button[]){if(held[0].has(key)||(this.phase==='title'&&held[1].has(key)))effective.add(key);else effective.delete(key);}
    this.nmiBookkeeping(held[0]);
-   const cpuTrack=this.phase==='play'&&!this.paused&&!this.recordedRoute;
-   const prevCoreEnemies=cpuTrack?this.enemies.filter(e=>e.active&&e.enemySlot!==undefined&&e.enemySlot>=0&&!e.slotFreed):[];
-   const prevItems=cpuTrack?countItemsForCycleBudget(this.items):undefined;
-   const prevParserTask=cpuTrack?this.parserClock.task:0;
-   this.fbEnemyChecksThisFrame=0;
    {this.paletteClock.buffer1.beginFrame();this.colorRotationPending=false;const starBefore=this.player.star,bowserPaletteBefore=this.bowserPalette,warpBefore=this.warpZoneActive,paletteBefore=this.starPalette,areaBefore=this.area,cameraBefore=this.camera,phaseBefore=this.phase,engineBefore=!['title','intro','gameover','ending','castle'].includes(this.phase),fresh=this.freshA,grace=this.phase==='play'&&this.controlGrace>0;if(grace){effective.delete('a');this.controlGrace--;}this.paletteRemove=false;this.graphicsBuffer1=false;this.blockUpdateBusy=false;this.loopScrollAdjustment=0;this.titleMenu(effective);this.update(effective);this.afterTitleDemo();this.flushColorRotation();if(this.nativeScreen?.task===1&&this.nativeScreen.screen>=1)this.hud.header(this.score,this.coins);this.snapshotPlayerPriority();this.nativeBackdrop=nativeScreenBackdrop(this.nativeBackdrop,this.nativeScreen?nativeScreenPicture(this.nativeScreen,this.area.theme==='water'):undefined,graphics.palette_observations[this.area.palette].palette[0]);if(!this.paused&&(areaBefore===this.area||this.loopScrollAdjustment!==0)){if(engineBefore||phaseBefore==='castle'&&this.phase==='castle'&&this.castleStage!=='message'){const buffer2=this.paletteClock.step(Math.max(0,Math.floor(this.camera)-Math.floor(cameraBefore)+this.loopScrollAdjustment),this.colorRotations,this.paletteRemove,this.graphicsBuffer1||(this.random.frame&7)===0,this.bowserPalette&&!bowserPaletteBefore||this.warpZoneActive&&!warpBefore); /* the warp-zone text is written over buffer1 on its row, dropping that row's rotation (1512e53a 1-2 RAM 4049: $06D4 0 -> 1, $0300 $2C with the WELCOME text; the coin keeps its old color until the 4057 rotation) */this.hud.step(buffer2,this.bowserPalette&&!bowserPaletteBefore);if(!buffer2){for(const [key,id]of this.blockBackgroundQueue)this.blockBackground.set(key,id);this.blockBackgroundQueue.clear();for(const p of this.area.platforms??[])if(platformMotionModel(p,this.platformMotion.context)==='native-balance')this.ropeShown.set(p,this.platformPosition(p).y);}}else{this.paletteClock.draw=this.colorRotations;this.hud.step(false);this.ropeShown.clear();}if(this.victoryPending>=0)this.vramBuffer1.rom(12+this.victoryPending);else if(this.bowserPalette&&!bowserPaletteBefore)this.vramBuffer1.rom(8); /* PrintVictoryMessages' message buffer (17a2baf0 1-4 RAM 10834: $0773 12) and the BowserPaletteData buffer (8f90807f RAM 10195: 8) */this.starDrawPalette=starBefore||this.player.star?paletteBefore:undefined;this.starPalette=nativeStarPalette(this.player.star,this.random.frame);}if(this.paused)this.hud.step(false);if(fresh&&!grace)this.freshA=false;}this.previous=effective;
-   if(cpuTrack&&this.phase==='play'&&!this.paused){
-    let activeBlocks=0;for(let bi=0;bi<this.nativeBlocks.length;bi++)if(this.nativeBlocks[bi]?.state)activeBlocks++;
-    let firebarSlots=0,firebarBalls=0,firebarOff=0;
-    if(this.firebarSlots&&this.area.firebars?.length){const cam=Math.floor(this.camera);for(const bar of this.area.firebars)if(this.firebarSlots.slotOf(bar)!==undefined){firebarSlots++;const centers=this.firebarCenters(bar);if(!centers.length)continue;for(const c of centers){const bx=Math.floor(c.x-4)-cam;if(bx>=0&&bx<256)firebarBalls++;else firebarOff++;}}}
-    const cyc=estimateGameCoreCycles({camera:this.camera,frameCounter:this.random.frame,enemiesInCore:prevCoreEnemies,prevItems:prevItems!,items:this.items,headBumped:this.headBumped,activeBlocks,popups:this.popups.length,prevParserTask,parserTask:this.parserClock.task,firebarSlots,firebarBalls,firebarOff,fbEnemyChecks:this.fbEnemyChecksThisFrame});
-    if(cyc>GAME_CORE_CYCLE_BUDGET)this.lagFramesPending=1;
-   }
   }
  }
  /** Startup clocks are generated by the cold CPU / source title controller, never recording samples. */
@@ -2155,7 +2141,6 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(e.dead||this.nativeTimersStopped)return false;
   const rawY=(Math.floor(e.y)-24)&255,key=`${Math.floor((Math.floor(e.x)+8)/16)},${Math.floor(e.y/16)}`;
   if(((rawY+0x3e)&255)<0x44||this.enemyBumpCells.get(key)!==0x23)return false;
-  this.enemyBumpCells.set(key,0);if(this.brokenBrick?.key===key){this.tiles.delete(key);this.brokenBrick=undefined;}
   e.dead=1;n.state=(n.state&0x10)|0x22;n.y-=2;n.speed=-4;e.nativeDir=Math.floor(e.x)-Math.floor(this.player.x)<0?-1:1;e.vx=e.nativeDir; // the move force is kept (b25cdc78 5-2 RAM 40924-40925: hit mid-jump with $0435 122, Y 120 frac 238 -> 115 frac 104, force 183)
   this.soundQueues[0]=0x08; // ShellOrBlockDefeat queues Sfx_EnemySmack
   this.floateyScore(1000);this.enemyPopup(1000,e);this.popups[this.popups.length-1].y=n.y-8;this.moveDefeatedHammerBro(e); // FloateyNum_Y = the Y after the 2-pixel lift, counted down once that frame (all three: Y 120 -> $011E 117, OAM 109)
@@ -3345,7 +3330,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    while(nativeSlot<=Math.min(5,e.enemySlot??5))this.visitNativeBankSlot(nativeSlot++,oldBottom);
    if((this.placedCastle||this.placedActorStream)&&e.slotBorn===this.frame&&(!e.nativeGroup||!e.graphicsVisible))continue;
    const priorY=e.y,priorX=e.x,priorFraction=e.pod?.fraction??e.fall?.fraction??e.redFlight?.fraction??e.horizontalFlight?.fraction??(e.kind==='bullet'&&e.enemySlot!==undefined?this.slotVertical[e.enemySlot]?.fraction??0:0); // the native touch test reads the enemy before its own move
-   if(e.active&&!e.dead&&!e.slotFreed){const bcam=Math.floor(this.camera+this.lakituScroll);(e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox=e.kind==='bowser'?[(Math.floor(priorX)-bcam)&255,(Math.floor(priorY)-32)&255,(Math.floor(priorX)-bcam+32)&255,Math.floor(priorY)&255]:(nativeNormalEnemyBox(Math.floor(priorX),Math.floor(priorY)-24,bcam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind))??null);}
+   if(e.active&&!e.dead&&!e.slotFreed){const bcam=Math.floor(this.camera+this.lakituScroll);(e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox=e.kind==='bowser'?[(Math.floor(priorX)-bcam)&255,(Math.floor(priorY)-32)&255,(Math.floor(priorX)-bcam+32)&255,Math.floor(priorY)&255]:e.kind==='hammerBro'?(nativeHammerBroBox(Math.floor(priorX),Math.floor(priorY)-24,bcam)??null):(nativeNormalEnemyBox(Math.floor(priorX),Math.floor(priorY)-24,bcam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind))??null);}
    let revivedShell=false,stompY=priorY,stompFall=e.fall?{...e.fall}:undefined,stompPod=e.pod?{...e.pod}:undefined;const stompFalling=e.podobooFalling,stompRed=e.redFlight?{...e.redFlight}:undefined;
    const hurtBeforeMove=()=>{
     if(!p.invincible&&!p.star&&!this.powerChange&&this.phase==='play'){
@@ -3663,12 +3648,18 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   }
  }
  private stunShellVictim(e:Enemy){
+  if(e.kind==='hammerBro'&&e.hbro){
+   const n=e.hbro;
+   e.dead=1;n.state=(n.state&0x10)|0x22;n.y-=2;n.speed=-3;
+   e.nativeDir=Math.floor(e.x)-Math.floor(this.player.x)<0?-1:1;e.vx=e.nativeDir;e.direction=e.nativeDir;e.y=n.y+24;e.vy=n.speed+n.force/256;
+   return;
+  }
   const left=e.fall??e.pod??e.redFlight??(e.enemySlot===undefined?{force:0,fraction:0}:this.slotVertical[e.enemySlot]);
   const rawY=Math.floor(e.y)-24,stunY=(rawY&~255)|((rawY-2)&255); // DEC affects only Enemy_Y_Position, without borrowing from Enemy_Y_HighPos.
   const stunSpeed=e.kind==='blooper'||this.area.theme==='water'?-1:-3;
   e.defeat={y:stunY+24,speed:stunSpeed,force:left.force,fraction:left.fraction,timer:0};e.y=e.defeat.y;e.dead=1;e.squashed=false;e.movingShell=false;e.shellFalling=false;e.walkerState=2;e.vy=stunSpeed+left.force/256;
   e.vx=Math.floor(e.x)>=Math.floor(this.player.x)?1:-1;e.direction=Math.sign(e.vx) as -1|1;
-  if(e.kind==='paratroopa'){e.kind=e.nativeId===15?'redKoopa':'koopa';e.nativeId=(e.nativeId??14)&1;}
+  if(e.kind==='paratroopa'){if((e.redFlight||e.horizontalFlight)&&e.enemySlot!==undefined)e.x=Math.floor(e.x)+this.slotSub[e.enemySlot]/256;e.kind=e.nativeId===15?'redKoopa':'koopa';e.nativeId=(e.nativeId??14)&1;}
  }
  private moveDefeatedRespawnLakitu(e:Enemy){
   const n=e.pod!;if(n.y>=(e.lak?.box===8?272:280)){e.dead=100;e.active=false;e.slotFreed=true;e.slotLost=true;if(e.enemySlot!==undefined)this.slotSub[e.enemySlot]=Math.round((e.x-Math.floor(e.x))*256)&255;return;} // its X fraction stays in the slot too (0d13669b 8-2 RAM 70511-70686: slot 1 Lakitu falls out with $0402 144, the Paratroopa loaded there moves from it)
@@ -3690,7 +3681,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  // Koopa-shaped enemies touch 1 px wider than the overlap box: native integer |enemy x before its move - Mario x| <= 11 (evidence/contact3-findings-20261111.md)
  private koopaSideReach(kind:string,x:number){return nativeHurtReachX(kind)>10&&Math.abs(Math.floor(x)-Math.floor(this.player.x))<=nativeHurtReachX(kind);}
  // Piranha rectangles read Mario before a floor snap (controlled 5-1 landing: native y129 box bottom161, final y128). Other enemies retain their measured contact pose.
- private nativeTouch(e:{kind:string},y:number,unmeasured:boolean){const p=this.player,feet=e.kind==='piranha'&&p.size===0?this.piranhaTouchFeetY??p.y:p.y;return nativeHurtHeight(e.kind,Math.floor(y)-24-(Math.floor(feet)-32),p.size>0,unmeasured);}
+ private nativeTouch(e:{kind:string},y:number,unmeasured:boolean){const p=this.player,feet=e.kind==='piranha'&&p.size===0?this.piranhaTouchFeetY??p.y:p.y;return nativeHurtHeight(e.kind,Math.floor(y)-24-(Math.floor(feet)-32),p.size>0&&!p.duck,unmeasured);}
  // Native stomp reaches down to 8 px below the feet of a (rising) Paratroopa for a falling Mario with speed byte >= 1 (3-1 row 21010: Mario feet 183, Paratroopa feet 175).
  /** Native ChkForPlayerInjury/ChkInj: with Player_Y_Speed <= 0 an object of id >= 7 (Bloober) is still stomped when Mario's y + 12 is above its y (7-1 row 359: Mario rising at y 140, Paratroopa at 161).
   * Contact is the native box test (inclusive edges, enemy box before its move): Mario x+3..x+13, y+20..y+32 small or x+2..x+14, y+8..y+32 big; a winged Koopa x+2..x+14, y+9..y+21 (RAM $04AC/$04B0). */
@@ -3809,7 +3800,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
     this.collectItem(i);
    }
   }
-  this.items=this.items.filter(i=>i.life>0&&i.y<288&&(i.nativeFlame&&this.placedCastle?enemySlot!==undefined&&i.nativeFlame.slot!==enemySlot/* bounds at its own turn, after its move: the slot keeps that last sub-pixel (3-4 67829346 row 35003) */||Math.floor(i.x)>=Math.floor(this.camera+this.lakituScroll)-72:i.x>=this.camera-(i.nativeFlame?73:i.nativePowerState===undefined?32:72))&&(i.nativePowerState===undefined||i.x<this.camera+328&&Math.floor(i.y)-8<256)&&(!i.nativeFlame||i.age===0||Math.floor(i.x)<Math.floor(this.camera+(this.placedCastle?this.lakituScroll:0))+328)); // a falling power-up goes once its y passes 255 (2-1 ac9f2ef6 row 11319: y 254 -> 257, erased); a flame born past the right bound is erased too (1-4 mood row 13393: Bowser at screen 344, flame at 330)
+  this.items=this.items.filter(i=>i.life>0&&i.y<288&&(i.nativePowerState!==undefined&&enemySlot!==undefined&&enemySlot!==5||(i.nativeFlame&&this.placedCastle?enemySlot!==undefined&&i.nativeFlame.slot!==enemySlot/* bounds at its own turn, after its move: the slot keeps that last sub-pixel (3-4 67829346 row 35003) */||Math.floor(i.x)>=Math.floor(this.camera+this.lakituScroll)-72:i.nativePowerState!==undefined?Math.floor(i.x)>=Math.floor(this.camera+this.lakituScroll)-72:i.x>=this.camera-(i.nativeFlame?73:32))&&(i.nativePowerState===undefined||Math.floor(i.x)<Math.floor(this.camera+this.lakituScroll)+328&&Math.floor(i.y)-8<256)&&(!i.nativeFlame||i.age===0||Math.floor(i.x)<Math.floor(this.camera+(this.placedCastle?this.lakituScroll:0))+328))); // a falling power-up goes once its y passes 255 (2-1 ac9f2ef6 row 11319: y 254 -> 257, erased); a flame born past the right bound is erased too (1-4 mood row 13393: Bowser at screen 344, flame at 330)
   this.syncSpecialPowerup();
  }
  // Native fireball (ProcFireball_Bubble precedes EnemiesAndLoopsCore; RAM 0x24+s state, 0x8d+s x, 0xd5+s y, 0xa6+s speed, 0x43e+s force): gravity $50, cap 3, bounce at speed -3 keeping force/fraction; gone past the screen edges.
@@ -3857,16 +3848,17 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  }
  private fireballHits(i:Item,hitY=i.y,cam=Math.floor(this.camera+this.lakituScroll)){
     if(this.random.frame&1)return;
-    this.fbEnemyChecksThisFrame++;
     const fbox:NativeBox=nativeHammerBox(Math.floor(i.x),Math.floor(hitY),cam);
     const targets=this.enemies.filter(e=>e.active&&!e.dead&&e.kind!=='podoboo'&&e.kind!=='bullet').sort((a,b)=>(b.enemySlot??-1)-(a.enemySlot??-1));
     for(const e of targets){
      const cached=(e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox;
      const ebox:NativeBox|undefined=cached!==undefined?(cached??undefined):e.kind==='bowser'
       ?[(Math.floor(e.x)-cam)&255,(Math.floor(e.y)-32)&255,(Math.floor(e.x)-cam+32)&255,Math.floor(e.y)&255]
+      :e.kind==='hammerBro'
+      ?nativeHammerBroBox(Math.floor(e.x),Math.floor(e.y)-24,cam)
       :nativeNormalEnemyBox(Math.floor(e.x),Math.floor(e.y)-24,cam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind));
      if(ebox&&nativeBoxesOverlap(ebox,fbox)){
-      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='beetle'){this.soundQueues[0]=0x02;this.emit('sfx_bump');break;}if(e.kind==='bowser'&&--e.hp>0)break;if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else if(e.kind==='bowser'){e.dead=1;e.vy=-3;}else{this.stunShellVictim(e);}const award=e.kind==='bowser'?5000:e.kind==='koopa'||e.kind==='piranha'?200:100;this.floateyScore(award);if(e.kind==='goomba'||e.kind==='koopa'||e.kind==='piranha')this.enemyPopup(award,e);this.emit('sfx_kick');break;
+      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='beetle'){this.soundQueues[0]=0x02;this.emit('sfx_bump');break;}if(e.kind==='bowser'&&--e.hp>0)break;if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else if(e.kind==='bowser'){e.dead=1;e.vy=-3;}else{this.stunShellVictim(e);}const award=e.kind==='bowser'?5000:e.kind==='hammerBro'?1000:e.kind==='goomba'?100:200;this.floateyScore(award,5,e.enemySlot);this.enemyPopup(award,e);this.emit('sfx_kick');break;
      }
     }
  }
