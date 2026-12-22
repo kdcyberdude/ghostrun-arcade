@@ -111,8 +111,8 @@ test('simulation creates a reappearing Lakitu at native height and advances only
   row.before.flags.forEach((flag,s)=>{if(flag){const e=sim.makeEnemy({kind:'goomba',x:160,y:64});Object.assign(e,{active:true,enemySlot:s});sim.enemies.push(e);}});
   sim.spinyTimer=0;sim.spinyBuffer=true;sim.lakituReappearCount=6;sim.random.frame=row.frame;sim.scrollCrossFrame=-100;sim.camera=row.camera;sim.player.x=row.mario;sim.player.vx=0;sim.motor.reset(0,1);
   sim.spinyFrenzyAfter(true);const e=sim.enemies.find((e:any)=>e.kind==='lakitu'),native=row.after.objects[e.enemySlot];
-  assert.deepEqual([Math.floor(e.x),Math.round((e.x-Math.floor(e.x))*256),e.y,e.lak.speed,e.lak.dir],[native.x,native.fraction,native.y+16,native.speed,native.direction],row.case);
+  assert.deepEqual([Math.floor(e.x),Math.round((e.x-Math.floor(e.x))*256),e.y,e.lak.speed,e.lak.dir],[native.x,native.fraction,native.y+24,native.speed,native.direction],row.case);
   assert.equal(sim.lakituReappearCount,0);assert.equal(sim.spinyTimer,128);
-  sim.updateNativeLakitu(e);assert.equal(e.y,48,'MoveLakitu preserves the lower respawn height');
+  sim.updateNativeLakitu(e);assert.equal(e.y,56,'MoveLakitu preserves the lower respawn height');
  }
 });

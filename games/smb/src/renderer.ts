@@ -22,10 +22,15 @@ import popupAssemblies from '../data/popup-assemblies.json';
 import shellLaunchRules from '../data/shell-goomba-launch-rules.json';
 import type {Area,Enemy,Item} from './types.js';
 const A=(import.meta.env?.BASE_URL??'/')+'assets/graphics/';
+const METATILE_FILES=Array.from({length:30},(_,i)=>`metatiles-palette-${String(i).padStart(3,'0')}.png`);
+const TILE_RECTS_8=Array.from({length:256},(_,id)=>[(id&15)*8,(id>>4)*8,8,8]);
+const TILE_KEYS:string[]=Array.from({length:512*16},(_,i)=>`${i>>4},${i&15}`);
+const tileKey=(col:number,row:number)=>col>=0&&col<512&&row>=0&&row<16?TILE_KEYS[(col<<4)|row]:`${col},${row}`;
+type PoolBucket={meshes:THREE.Mesh[];used:number};
 export class GameRenderer {
  renderer:THREE.WebGLRenderer;scene=new THREE.Scene();camera=pixelCamera(THREE);textures=new Map<string,THREE.Texture>();
  private castleHeld=false;private enemyTopRowHidden=false;private hudMeshes:THREE.Object3D[]=[];private retainerMeshes:THREE.Object3D[]=[];private oamRows:number[]|undefined;private oam:Uint8Array|undefined;private oamWritten:Uint8Array|undefined;private oamStolen:Uint8Array|undefined;private oamContext:{base:number,count:number}|undefined;nativeOamCapability:{supported:boolean,reasons:string[]}={supported:false,reasons:['not-rendered']};
- private pools=new Map<string,THREE.Mesh[]>();private used=new Map<string,number>();private worldClip=false;private textZ=5;private enemyOamZ=2;
+ private poolsByName=new Map<string,Map<number,PoolBucket>>();private usedBuckets:PoolBucket[]=[];private worldClip=false;private textZ=5;private enemyOamZ=2;
  private rects=new Map(manifest.metatiles.map(t=>[t.id,t.rect]));
  private originalArea?:Area;private originalTiles=new Map<string,number>();private ropeColumns:number[]=[];
  private hudCoinTextures:string[]=[];private backgroundDraws:{id:number,x:number,y:number,palette:number}[]=[];private backgroundTexts:[string,number,number][]=[];private stencilMode:0|1|2=0;private backgroundShift=0;private clip?:{x0:number,x1:number,y0:number,y1:number};private splitBackdrops:THREE.Mesh[]=[];private skyBand?:THREE.Mesh;
@@ -97,15 +102,17 @@ export class GameRenderer {
     this.oamContext=context;return;
    }
   }
-  const clipTop=sprite?0:32;y=Math.floor(y)+(name.startsWith('metatiles-')||name.startsWith('background-tiles-')?this.backgroundShift:0); // the clip must cut whole pixel rows: a fractional top shifted Mario 1 px at the screen top (0d12a2e4 row 8403)
+  const clipTop=sprite?0:32;y=Math.floor(y)+(this.backgroundShift&&(name.startsWith('metatiles-')||name.startsWith('background-tiles-'))?this.backgroundShift:0); // the clip must cut whole pixel rows: a fractional top shifted Mario 1 px at the screen top (0d12a2e4 row 8403)
   if(this.clip){const c=this.clip,left=Math.max(0,c.x0-Math.floor(x)),right=Math.max(0,Math.floor(x)+rect[2]-c.x1),top=Math.max(0,c.y0-y),bottom=Math.max(0,y+rect[3]-c.y1);if(left+right>=rect[2]||top+bottom>=rect[3])return;rect=[rect[0]+(flipX?right:left),rect[1]+(flipY?bottom:top),rect[2]-left-right,rect[3]-top-bottom];x=Math.floor(x)+left;y+=top;}
   if(this.worldClip&&(y<clipTop||y+rect[3]>240)){
    const top=Math.max(0,clipTop-y),bottom=Math.max(0,y+rect[3]-240);if(top+bottom>=rect[3])return;
    rect=[rect[0],rect[1]+(flipY?bottom:top),rect[2],rect[3]-top-bottom];y+=top;
   }
-  const key=`${name}:${rect.join(',')}:${sprite}`;let pool=this.pools.get(key);if(!pool)this.pools.set(key,pool=[]);
-  const index=this.used.get(key)??0;this.used.set(key,index+1);
-  let mesh=pool[index];if(!mesh){mesh=pixelQuad(THREE,this.textures.get(name)!,rect,{sprite});pool.push(mesh);}
+  let byRect=this.poolsByName.get(name);if(!byRect)this.poolsByName.set(name,byRect=new Map());
+  const rkey=((rect[0]+rect[1]*512+rect[2]*262144)*512+rect[3])*2+(sprite?1:0);
+  let bucket=byRect.get(rkey);if(!bucket)byRect.set(rkey,bucket={meshes:[],used:0});
+  const index=bucket.used++;if(index===0)this.usedBuckets.push(bucket);
+  let mesh=bucket.meshes[index];if(!mesh){mesh=pixelQuad(THREE,this.textures.get(name)!,rect,{sprite});bucket.meshes.push(mesh);}
   {const m=mesh.material as THREE.MeshBasicMaterial;m.stencilWrite=this.stencilMode!==0;m.stencilRef=1;m.stencilFunc=this.stencilMode===2?THREE.EqualStencilFunc:THREE.AlwaysStencilFunc;m.stencilZPass=this.stencilMode===1?THREE.ReplaceStencilOp:THREE.KeepStencilOp;}
   mesh.userData.drawOrder=this.scene.children.length;
   mesh.position.set(Math.floor(x)+rect[2]/2,240-Math.floor(y)-rect[3]/2,z);mesh.scale.set(flipX?-1:1,flipY?-1:1,1);this.scene.add(mesh);
@@ -126,7 +133,7 @@ export class GameRenderer {
    this.clip=undefined;x=end;
   }
  }
- private tile(id:number,x:number,y:number,palette:number,z=0){const rect=this.rects.get(id);if(rect&&z<1)this.backgroundDraws.push({id,x,y,palette});if(rect)this.quad(`metatiles-palette-${String(palette).padStart(3,'0')}.png`,rect,x,y,z,false,false,false);}
+ private tile(id:number,x:number,y:number,palette:number,z=0){const rect=this.rects.get(id);if(rect&&z<1)this.backgroundDraws.push({id,x,y,palette});if(rect)this.quad(METATILE_FILES[palette]??`metatiles-palette-${String(palette).padStart(3,'0')}.png`,rect,x,y,z,false,false,false);}
  // Native water areas keep sky colour above the surface wave (rows 0-31, the HUD band); only the playfield below is water blue.
  private waterSurfaceSky(s:Simulation){
   if(!waterSurfaceSky(s.area))return;
@@ -157,13 +164,13 @@ export class GameRenderer {
   this.stencilMode=0;
  }
  private spriteTile(id:number,x:number,y:number,palette='0f-1a-30-27',flipX=false,flipY=false,z=this.enemyOamZ??2){
-  if(id===252)return;this.quad(`sprite-tiles-${palette}.png`,[(id%16)*8,Math.floor(id/16)*8,8,8],x,y,z,flipX,flipY);
+  if(id===252)return;this.quad(`sprite-tiles-${palette}.png`,TILE_RECTS_8[id]??[(id%16)*8,Math.floor(id/16)*8,8,8],x,y,z,flipX,flipY);
  }
  private special(name:string,x:number,y:number,z=2){const file='special/sprite-'+name+'.png';const tex=this.textures.get(file);if(tex)this.quad(file,[0,0,tex.image.width,tex.image.height],x,y,z);}
  private text(text:string,x:number,y:number,palette='background-tiles-22-30-21-0f.png#transparent'){
   for(const char of text.toUpperCase()){
    const glyph=char===' '?36:char>='0'&&char<='9'?char.charCodeAt(0)-48:char>='A'&&char<='Z'?char.charCodeAt(0)-55:char==='-'?40:char==='×'?41:char==='!'?43:char==='.'?175:char==='©'?207:36;
-   this.quad(palette,[glyph%16*8,Math.floor(glyph/16)*8,8,8],x,y,this.textZ);x+=8;
+   this.quad(palette,TILE_RECTS_8[glyph],x,y,this.textZ);x+=8;
   }
  }
  private enemy(e:Enemy,s:Simulation){
@@ -216,7 +223,8 @@ export class GameRenderer {
   }
   if(e.greenShellLaunchFrame!==undefined||e.defeat&&e.kind==='goomba'){
    const top=Math.floor(e.y)+shellLaunchRules.visibleBodyTopFromFeet,tiles=tables.enemy_cells[14].tiles;
-   for(let row=0;row<2;row++)for(let col=0;col<2;col++)this.spriteTile(tiles[(2-row)*2+col],x+col*8,top+row*8,palette,false,true);
+   const flip=(e.vx!==0?e.vx:(e.direction??1))<0;
+   for(let row=0;row<2;row++)for(let col=0;col<2;col++)this.spriteTile(tiles[(2-row)*2+col],x+(flip?1-col:col)*8,top+row*8,palette,flip,true);
    return;
   }
   if(e.defeat&&(e.kind==='koopa'||e.kind==='redKoopa')&&e.dead>0){
@@ -257,7 +265,7 @@ export class GameRenderer {
    for(let row=1;row<3;row++)for(let col=0;col<2;col++){
     this.spriteTile(tiles[row*2+col],x+(flip?1-col:col)*8,y+row*8,palette,flip,false);
    }
-  }else if(e.kind==='piranha'){if(e.pir&&e.pir.speed>=0&&e.pir.timer!==0)return; // EnemyGfxHandler skips a Piranha Plant moving with its frame timer running: drawn hidden, its priority stencil would repaint the pipe over a Bullet Bill (7-1 original picture 911)
+  }else if(e.kind==='piranha'){if(e.dead||e.pir&&e.pir.speed>=0&&e.pir.timer!==0)return; // EnemyGfxHandler skips a Piranha Plant moving with its frame timer running: drawn hidden, its priority stencil would repaint the pipe over a Bullet Bill (7-1 original picture 911)
    const z=this.enemyOamZ??2;this.behindBackgroundSprite(x,y,16,24,z,()=>this.enemyCell(cell,x,y+(e.kind==='blooper'?blooper.yOffset:0)+(cell===23?1:0),palette,e.kind==='cheep'&&!e.dead?e.vx<0:e.kind==='hammerBro'?(e.nativeDir??-1)<0:redVerticalFacing?true:walkerFacing?(e.graphicsFacing??e.vx)<0:e.kind==='spiny'&&!e.dead&&e.motion!=='falling'&&e.vx!==0&&palette==='0f-16-30-27'?(e.graphicsFacing??e.vx)<0:e.kind==='lakitu'&&e.lak?e.lak.dir===0:e.vx>0,Boolean(e.defeat)||Boolean((e.hbro?.state??0)&32)||e.dead>(e.kind==='lakitu'?0:20),z));}
   else this.enemyCell(cell,x,y+(e.kind==='blooper'?blooper.yOffset:0)+(cell===23?1:0),palette,e.kind==='cheep'&&!e.dead?e.vx<0:e.kind==='hammerBro'?(e.nativeDir??-1)<0:redVerticalFacing?true:walkerFacing?(e.graphicsFacing??e.vx)<0:e.kind==='spiny'&&!e.dead&&e.motion!=='falling'&&e.vx!==0&&palette==='0f-16-30-27'?(e.graphicsFacing??e.vx)<0:e.kind==='lakitu'&&e.lak?e.lak.dir===0:e.vx>0,Boolean(e.defeat)||Boolean((e.hbro?.state??0)&32)||e.dead>(e.kind==='lakitu'?0:20),this.enemyOamZ);
  }
@@ -273,12 +281,19 @@ export class GameRenderer {
  private item(i:Item,s:Simulation){
   if(!itemShown(i)||s.itemPictureShown?.(i)===false)return;const x=i.x-s.camera; // a flame is drawn from the frame after it appears (32183fd4 1-4 row 9196: in RAM, first in OAM row 9197)
   if(i.kind==='mushroom'||i.kind==='flower'||i.kind==='star'||i.kind==='1up'){const context=this.oamContext;this.oamContext=this.oamRows&&i.nativePowerState!==undefined?{base:s.spriteShuffle.offsets[6],count:4}:undefined;const powerZ=i.emerging?-0.1:i.nativePowerState!==undefined?2+(255-s.spriteShuffle.offsets[6])/4096:1.5; // its slot's OAM depth: a Star at entries 10-13 covers a Koopa at 46-51 (1f738e06 1-1 picture 1549)
-   if(i.kind==='star'){const k=(s.random.frame>>1)&3,palette=this.palettes[s.area.palette].slice(16+k*4,20+k*4).map(v=>v.toString(16).padStart(2,'0')).join('-'),y=i.y+(i.nativePowerState===undefined?0:1);for(const [row,tile] of [[0,0x8d],[1,0xe4]])for(let col=0;col<2;col++)this.spriteTile(tile,Math.floor(x)+col*8,y+row*8,palette,col===1,false,powerZ);} // DrawPowerUp: every Star tile takes sprite palette (FrameCounter>>1)&3 (2-1 4426d320 rows 12020-12034, PowerUpType 2: $20-$23 in turn)
+   // DrawPowerUp: Star cycles sprite palette (FrameCounter>>1)&3 on all 4 tiles; Fire Flower cycles top row ($D6) on (FrameCounter>>1)&3 while bottom stem ($D9) keeps sprite palette 1.
+   const drawPowerup=(z:number)=>{
+    const y=i.y+(i.nativePowerState===undefined?0:1);
+    if(i.kind==='star'||i.kind==='flower'){
+     const k=(s.random.frame>>1)&3,pal=(g:number)=>this.palettes[s.area.palette].slice(16+g*4,20+g*4).map(v=>v.toString(16).padStart(2,'0')).join('-');
+     const topPal=pal(k),botPal=i.kind==='flower'?pal(1):topPal,rows=i.kind==='flower'?[[0,0xd6],[1,0xd9]]:[[0,0x8d],[1,0xe4]];
+     for(const [row,tile] of rows)for(let col=0;col<2;col++)this.spriteTile(tile,Math.floor(x)+col*8,y+row*8,row===0?topPal:botPal,col===1,false,z);
+    }else this.special(`powerups-${({mushroom:0,flower:1,star:2,'1up':3} as Record<string,number>)[i.kind]}`,x,y,z);
+   };
    // An emerging power-up is behind the background yet keeps its entries' OAM priority: it hides a later Goomba where the sky is clear
    // (ebc1bc65 1-1 RAM 814: mushroom entries 10-13 attribute $22 at X 4-12, Goomba entries 40-45 at X 14-22, picture 815 shows the mushroom over him).
    // The block it rises from is background by then and covers it (6ef303eb 2-1 pictures 10610-10637 and 11782-11814).
-   else{const draw=(z:number)=>this.special(`powerups-${({mushroom:0,flower:1,star:2,'1up':3} as Record<string,number>)[i.kind]}`,x,i.y+(i.nativePowerState===undefined?0:1),z);
-    if(i.emerging&&i.nativePowerState!==undefined&&s.spriteShuffle){const z=2+(255-s.spriteShuffle.offsets[6])/4096,cover=s.blockGraphics.filter((b:any)=>s.blockBackground.get(b.key)===b.metatile).map((b:any)=>({id:b.metatile,x:Math.floor(b.x-s.camera),y:b.y,palette:this.rotation(s.area.palette)}));this.backgroundDraws.push(...cover);this.behindBackgroundSprite(Math.floor(x),Math.floor(i.y+1),16,16,z,()=>draw(z),i.y+1<32?[[s.currentPlayer?'LUIGI':'MARIO',24,16],['WORLD',144,16],['TIME',200,16],[s.hud.draw.score,24,24],['×'+s.hud.draw.coins,96,24],[s.hudLevelId,152,24],[s.hud.draw.time,208,24]]:undefined);this.backgroundDraws.length-=cover.length;}else draw(powerZ);}this.oamContext=context;} // the used block covers it only once its metatile is in the name table: a write held behind a busy buffer leaves the cell clear (3a9d96b1 2-1 picture 10252: the block's write waits for RAM row 10252, the mushroom shows whole); rising into the HUD rows it goes behind the status-bar digits too (44d7a855 4-3 picture 35417: the score's 9 covers the mushroom)
+   if(i.emerging&&i.nativePowerState!==undefined&&s.spriteShuffle){const z=2+(255-s.spriteShuffle.offsets[6])/4096,cover=s.blockGraphics.filter((b:any)=>s.blockBackground.get(b.key)===b.metatile).map((b:any)=>({id:b.metatile,x:Math.floor(b.x-s.camera),y:b.y,palette:this.rotation(s.area.palette)}));this.backgroundDraws.push(...cover);this.behindBackgroundSprite(Math.floor(x),Math.floor(i.y+1),16,16,z,()=>drawPowerup(z),i.y+1<32?[[s.currentPlayer?'LUIGI':'MARIO',24,16],['WORLD',144,16],['TIME',200,16],[s.hud.draw.score,24,24],['×'+s.hud.draw.coins,96,24],[s.hudLevelId,152,24],[s.hud.draw.time,208,24]]:undefined);this.backgroundDraws.length-=cover.length;}else drawPowerup(powerZ);this.oamContext=context;} // the used block covers it only once its metatile is in the name table: a write held behind a busy buffer leaves the cell clear (3a9d96b1 2-1 picture 10252: the block's write waits for RAM row 10252, the mushroom shows whole); rising into the HUD rows it goes behind the status-bar digits too (44d7a855 4-3 picture 35417: the score's 9 covers the mushroom)
   if(i.kind==='coin'){
    if(i.nativeCoin){
     const y=Math.floor(i.y),screenX=Math.floor(x)&255;const context=this.oamContext;this.oamContext=this.oamRows?{base:s.spriteShuffle.miscOffset(i.nativeCoin.slot),count:2}:undefined;
@@ -304,7 +319,7 @@ export class GameRenderer {
   const victoryHold=s.phase==='intro'&&s.levelLoad?.engine===8&&s.levelLoad.task===0;
   if(victoryHold&&this.castleHeld){for(const m of [...this.retainerMeshes,...(s.levelLoad!.screen===0?this.hudMeshes:[])])this.scene.remove(m);this.renderer.render(this.scene,this.camera);return;}
   this.castleHeld=s.phase==='castle';this.hudMeshes=[];this.backgroundDraws=[];this.backgroundTexts=[];this.backgroundShift=s.backgroundRowShift;this.retainerMeshes=[];
-  this.scene.clear();this.used.clear();const over=s.gameOverScreen;if(over){this.renderer.setClearColor('#000000');if(over.text){this.hud(s,s.area.palette,true);if(s.twoPlayer)this.text(s.currentPlayer?'LUIGI':'MARIO',104,112);this.text('GAME OVER',88,128);}this.renderer.render(this.scene,this.camera);return;}const titlePicture=nativeStartupTitleShown(s.nativeStartupPicture,s.onTitle?'title':s.phase,s.nativeScreen),startup=titlePicture?s.nativeStartupPicture:undefined;if(startup&&!startup.rendering){this.renderer.setClearColor('#'+nesPalette.colors[startup.backdrop].map(c=>c.toString(16).padStart(2,'0')).join(''));this.renderer.render(this.scene,this.camera);return;}const preview=s.pipePreviewArea;if(preview){this.renderer.setClearColor(preview.background??'#000000');this.worldClip=true;for(const [col,row,id]of preview.tiles)if(row>=2)this.tile(id,col*16,row*16,preview.palette);this.worldClip=false;this.hud(s,preview.palette,true);this.renderer.render(this.scene,this.camera);return;}const dark=['underground','castle','night'].includes(s.area.theme);
+  this.scene.clear();for(let bi=0;bi<this.usedBuckets.length;bi++)this.usedBuckets[bi].used=0;this.usedBuckets.length=0;const over=s.gameOverScreen;if(over){this.renderer.setClearColor('#000000');if(over.text){this.hud(s,s.area.palette,true);if(s.twoPlayer)this.text(s.currentPlayer?'LUIGI':'MARIO',104,112);this.text('GAME OVER',88,128);}this.renderer.render(this.scene,this.camera);return;}const titlePicture=nativeStartupTitleShown(s.nativeStartupPicture,s.onTitle?'title':s.phase,s.nativeScreen),startup=titlePicture?s.nativeStartupPicture:undefined;if(startup&&!startup.rendering){this.renderer.setClearColor('#'+nesPalette.colors[startup.backdrop].map(c=>c.toString(16).padStart(2,'0')).join(''));this.renderer.render(this.scene,this.camera);return;}const preview=s.pipePreviewArea;if(preview){this.renderer.setClearColor(preview.background??'#000000');this.worldClip=true;for(const [col,row,id]of preview.tiles)if(row>=2)this.tile(id,col*16,row*16,preview.palette);this.worldClip=false;this.hud(s,preview.palette,true);this.renderer.render(this.scene,this.camera);return;}const dark=['underground','castle','night'].includes(s.area.theme);
   if(this.originalArea!==s.area){this.originalArea=s.area;this.originalTiles=new Map(s.area.tiles.map(([x,y,id])=>[`${x},${y}`,id]));this.ropeColumns=liftRopeColumns(s.area);}
   this.renderer.setClearColor(s.area.background??(dark?'#000000':'#6888fc'));
   const screen=s.nativeScreen?nativeScreenPicture(s.nativeScreen,s.area.theme==='water'):undefined,black=screen?!screen.world:['intro','gameover'].includes(s.phase)||s.pipeLoading||s.pipeClearing;
@@ -313,32 +328,51 @@ export class GameRenderer {
    const ordinary=s.spritePictureOwner!=='empty'&&s.spritePictureOwner!=='victory';
    this.waterSurfaceSky(s);
    this.worldClip=true;
-   const pictureTiles=new Map(s.tiles);
-   // Jumpspring writes metatiles 0x67 (blank) and 0x68 (half brick) into its two rows; the picture shows the half brick under the spring (2-1 1ae7aeeb rows 11657+, column 188 row 12).
-   for(const spring of s.area.springs??[]){const col=Math.floor(spring.x/16),row=Math.floor((spring.y-8)/16);pictureTiles.set(`${col},${row-1}`,0x67);pictureTiles.set(`${col},${row}`,0x68);}
-   for(const [key,id]of s.blockBackground){if(id===null)pictureTiles.delete(key);else pictureTiles.set(key,id);}
+   const cam=Math.floor(s.camera),areaRotPal=this.rotation(s.area.palette);
+   // Fast visible-window tile scan without cloning the entire level's s.tiles map every frame.
+   const tileOverrides=s.area.springs?.length||s.blockBackground.size?new Map<string,number|null>():undefined;
+   if(tileOverrides){
+    // Jumpspring writes metatiles 0x67 (blank) and 0x68 (half brick) into its two rows; the picture shows the half brick under the spring (2-1 1ae7aeeb rows 11657+, column 188 row 12).
+    for(const spring of s.area.springs??[]){const col=Math.floor(spring.x/16),row=Math.floor((spring.y-8)/16);tileOverrides.set(tileKey(col,row-1),0x67);tileOverrides.set(tileKey(col,row),0x68);}
+    for(const [key,id]of s.blockBackground)tileOverrides.set(key,id);
+   }
    // Balance lift ropes (SetupPlatformRope): each frame the pair writes its rope's 8-pixel row at the lift's Y, rope ($A2/$A3) moving down and
    // blank one row lower moving up, in the column of Enemy X + 24 (X + 8 for SecondaryHardMode's 32-pixel lifts: 6-3 rope columns 71/75/79/82), so the rope ends on the tile row holding the lift's top (6-3 original picture 500).
-   const ropes:{col:number,top:number,bottom:number}[]=[],context={levelId:s.level.id,areaId:s.area.id};
+   const ropes:{col:number,top:number,bottom:number}[]=[],ropeHidden=new Set<string>(),context={levelId:s.level.id,areaId:s.area.id};
    for(const platform of s.area.platforms??[]){const object=nativePlatformObject(platform,context);if(object?.kind!=='balance'||platformMotionModel(platform,context)!=='native-balance')continue;
-    const at={x:s.platformPosition(platform).x,y:s.ropeShown.get(platform)??s.platformPosition(platform).y},col=Math.floor((at.x+(s.platformWidth(platform)===32?8:24))/16),rows=[...pictureTiles].filter(([key,id])=>id===64&&key.startsWith(col+',')).map(([key])=>Number(key.split(',')[1]));if(!rows.length)continue;
-    for(const row of rows)pictureTiles.delete(`${col},${row}`);ropes.push({col,top:Math.min(...rows)*2,bottom:Math.floor((Math.floor(at.y)-1)/8)});}
-   for(const[key,id]of pictureTiles){const[col,row]=key.split(',').map(Number);const x=col*16-Math.floor(s.camera);if(x<-16||x>=256||row<2)continue;
-    if(id===95||id===96)continue;let y=row*16;
-    const below=doorwayBottomTile(id,s.tiles.has(`${col},${row+1}`));if(below!==undefined)this.tile(below,x,y+16,this.rotation(s.area.palette));
-    const age=s.bump.get(key);if(age!==undefined&&!s.blockGraphics.some(b=>b.key===key)&&!s.usedBlockRehits.has(key)&&bumpShown(id))y-=Math.round(Math.sin(age/16*Math.PI)*4);
-    const original=this.originalTiles.get(key);
-    if(s.blockBackground.has(key)&&original!==undefined&&original>>6!==id>>6){
-     // A block write-back sends only the four name-table tiles, never the attribute byte, so the cell keeps its original palette group
-     // (b230c302 row 13193: $2640/$2660 <- 57 58 / 59 5A over hidden block $5F, drawn gray in 1-4; same in 8-4 area-2 at 38,9).
-     const palette=this.palettes[this.rotation(s.area.palette)],group=original>>6,colors=[palette[0],...palette.slice(group*4+1,group*4+4)].map(n=>n.toString(16).padStart(2,'0')).join('-');
-     const tiles=tables.metatiles.find(m=>m.metatile_id===id)!.tiles; // TL,BL,TR,BR
-     for(const [index,tile] of tiles.entries())this.quad(`background-tiles-${colors}.png`,[(tile%16)*8,Math.floor(tile/16)*8,8,8],x+Math.floor(index/2)*8,y+(index%2)*8,0,false,false,false);
-    }else{
-     this.tile(id,x,y,this.rotation(s.area.palette));
+    const at={x:s.platformPosition(platform).x,y:s.ropeShown.get(platform)??s.platformPosition(platform).y},col=Math.floor((at.x+(s.platformWidth(platform)===32?8:24))/16),rows:number[]=[];
+    for(let r=0;r<15;r++){const k=tileKey(col,r),tid=tileOverrides&&tileOverrides.has(k)?tileOverrides.get(k):s.tiles.get(k);if(tid===64)rows.push(r);}
+    if(!rows.length)continue;
+    for(const row of rows)ropeHidden.add(tileKey(col,row));ropes.push({col,top:Math.min(...rows)*2,bottom:Math.floor((Math.floor(at.y)-1)/8)});}
+   const colMin=Math.floor((cam-16)/16),colMax=Math.floor((cam+255)/16);
+   for(let col=colMin;col<=colMax;col++){
+    const x=col*16-cam;if(x<-16||x>=256)continue;
+    for(let row=2;row<15;row++){
+     const key=tileKey(col,row);
+     if(ropeHidden.size&&ropeHidden.has(key))continue;
+     let id:number|null|undefined=tileOverrides&&tileOverrides.has(key)?tileOverrides.get(key):s.tiles.get(key);
+     if(id===undefined||id===null||id===95||id===96)continue;
+     let y=row*16;
+     const below=doorwayBottomTile(id,s.tiles.has(tileKey(col,row+1)));if(below!==undefined)this.tile(below,x,y+16,areaRotPal);
+     const age=s.bump.size?s.bump.get(key):undefined;if(age!==undefined&&!s.blockGraphics.some(b=>b.key===key)&&!s.usedBlockRehits.has(key)&&bumpShown(id))y-=Math.round(Math.sin(age/16*Math.PI)*4);
+     const original=s.blockBackground.size&&s.blockBackground.has(key)?this.originalTiles.get(key):undefined;
+     if(original!==undefined&&original>>6!==id>>6){
+      // A block write-back sends only the four name-table tiles, never the attribute byte, so the cell keeps its original palette group
+      // (b230c302 row 13193: $2640/$2660 <- 57 58 / 59 5A over hidden block $5F, drawn gray in 1-4; same in 8-4 area-2 at 38,9).
+      const palette=this.palettes[areaRotPal],group=original>>6,colors=[palette[0],...palette.slice(group*4+1,group*4+4)].map(n=>n.toString(16).padStart(2,'0')).join('-');
+      const tiles=tables.metatiles.find(m=>m.metatile_id===id)!.tiles; // TL,BL,TR,BR
+      for(const [index,tile] of tiles.entries())this.quad(`background-tiles-${colors}.png`,TILE_RECTS_8[tile],x+Math.floor(index/2)*8,y+(index%2)*8,0,false,false,false);
+     }else{
+      this.tile(id,x,y,areaRotPal);
+     }
     }
    }
-   this.lateSplitStrips(s,pictureTiles);
+   if(s.lateSplit){
+    const pictureTiles=new Map(s.tiles);
+    if(tileOverrides)for(const [k,v]of tileOverrides){if(v===null)pictureTiles.delete(k);else pictureTiles.set(k,v);}
+    for(const k of ropeHidden)pictureTiles.delete(k);
+    this.lateSplitStrips(s,pictureTiles);
+   }
    for(const rope of ropes){const x=rope.col*16-Math.floor(s.camera),palette=this.palettes[this.rotation(s.area.palette)],colors=[palette[0],...palette.slice(5,8)].map(n=>n.toString(16).padStart(2,'0')).join('-');if(x<=-16||x>=256)continue;
     for(let row=rope.top;row<=rope.bottom;row++)for(const [i,tile] of [162,163].entries())this.quad(`background-tiles-${colors}.png`,[(tile%16)*8,Math.floor(tile/16)*8,8,8],x+i*8,row*8,0,false,false,false);}
    for(const col of this.ropeColumns){const x=col*16-Math.floor(s.camera);if(x>-16&&x<256)for(let row=2;row<15;row++)if(!s.tiles.has(`${col},${row}`))this.tile(64,x,row*16,this.rotation(s.area.palette));}
@@ -386,7 +420,7 @@ export class GameRenderer {
     this.enemy(e,s);this.enemyTopRowHidden=false;this.oamContext=undefined;}}this.enemyOamZ=2;
    if(ordinary){
    for(const b of s.blockGraphics){this.oamContext=this.oamRows&&b.pictureY!==undefined?{base:s.spriteShuffle.offsets[8+b.slot],count:4}:undefined;for(const p of nativeBlockSprites(b,!['water','underground','castle'].includes(s.area.theme),s.camera)){const palette=this.palettes[s.area.palette].slice(16+p.palette*4,20+p.palette*4).map(v=>v.toString(16).padStart(2,'0')).join('-');this.spriteTile(p.tile,p.x,p.y,palette,p.flipX,p.flipY,2+(255-s.spriteShuffle.offsets[8+b.slot])/4096);}this.oamContext=undefined;}
-   for(const c of s.brickChunkPictures())for(const p of nativeBrickChunkSprites(c,s.random.frame,s.camera)){const palette=this.palettes[s.area.palette].slice(16+p.palette*4,20+p.palette*4).map(v=>v.toString(16).padStart(2,'0')).join('-');this.spriteTile(p.tile,p.x,p.y,palette,p.flipX,p.flipY,2+(255-s.spriteShuffle.offsets[8+c.slot])/4096);} // its own OAM depth: a bumped brick at entries 26-29 covers a Koopa head at entry 40 (1-2 4340c9fa picture 3456)
+   for(const c of s.brickChunkPictures()){this.oamContext=this.oamRows?{base:s.spriteShuffle.offsets[8+c.slot],count:4}:undefined;for(const p of nativeBrickChunkSprites(c,s.random.frame,s.camera)){const palette=this.palettes[s.area.palette].slice(16+p.palette*4,20+p.palette*4).map(v=>v.toString(16).padStart(2,'0')).join('-');this.spriteTile(p.tile,p.x,p.y,palette,p.flipX,p.flipY,2+(255-s.spriteShuffle.offsets[8+c.slot])/4096);}this.oamContext=undefined;} // its own OAM depth: a bumped brick at entries 26-29 covers a Koopa head at entry 40 (1-2 4340c9fa picture 3456)
    for(const i of s.pictureItems)this.item(i,s);
    if(s.area.theme==='water')for(const [slot,bubble]of s.bubbles.entries())if(nativeBubbleShown(bubble,s.player.y,s.camera))this.spriteTile(0x74,(Math.floor(bubble.x)-Math.floor(s.camera))&255,bubble.y+1,'0f-16-30-27',false,false,2+(255-s.spriteShuffle.offsets[10+slot])/4096);
    for(const popup of s.popups){

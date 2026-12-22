@@ -378,7 +378,7 @@ export class Simulation {
  loadArea(id:string,spawn?:[number,number],camera?:number,preserveTimer=false,lifeEntry=false,deferTerrain=lifeEntry){
   this.piranhaTouchFeetY=undefined;this.fallGravity=FALL_GRAVITY_AFTER_LOAD;this.landingFraction=0;this.walkingOff=false;this.jumpArc=false;this.bouncing=false;this.runJump=false;this.mediumJump=false;this.landJump='inactive';
   this.fallingThroughCastleLava=false;this.pitMusic=false;
-  this.spinyTimer=0;this.spinyBuffer=false;this.fireballCounter=0;this.fbSlotFrac=[0,0];this.fbSlotForce=[0,0];this.lakituReappearCount=0;this.nativeStompTimer=0;this.specialSlot5=new NativeSpecialSlot();this.nativeFrenzyTurn=undefined;this.slotBroJump=[0,0,0,0,0];this.miscHammerBytes=Array.from({length:9},()=>({force:0,fraction:0,collision:false}));this.miscOffscreen=0;this.hammerPlayerBox=undefined;this.miscPositions=Array.from({length:9},()=>({x:0,y:0}));this.blockControl=0;this.nativeBlockBounce=0;this.nativeBlocks=Array.from({length:4},(_,slot)=>({slot,x:0,y:0,state:0,speed:0,force:0,fraction:0,origX:0})); // InitializeArea clears the timers ($0780-$07A1) and the frenzy buffer (8-2 row 684 after a death: $078F 0, $06CB 0)
+  this.spinyTimer=0;this.spinyBuffer=false;this.fireballCounter=0;this.fbSlotFrac=[0,0];this.fbSlotForce=[0,0];this.fbSlotBounce=[0,0];this.lakituReappearCount=0;this.nativeStompTimer=0;this.specialSlot5=new NativeSpecialSlot();this.nativeFrenzyTurn=undefined;this.slotBroJump=[0,0,0,0,0];this.miscHammerBytes=Array.from({length:9},()=>({force:0,fraction:0,collision:false}));this.miscOffscreen=0;this.hammerPlayerBox=undefined;this.miscPositions=Array.from({length:9},()=>({x:0,y:0}));this.blockControl=0;this.nativeBlockBounce=0;this.nativeBlocks=Array.from({length:4},(_,slot)=>({slot,x:0,y:0,state:0,speed:0,force:0,fraction:0,origX:0})); // InitializeArea clears the timers ($0780-$07A1) and the frenzy buffer (8-2 row 684 after a death: $078F 0, $06CB 0)
   const [world,course]=this.level.id.split('-').map(Number);this.secondaryHardMode=world>5||world===5&&course>=3;
   const source=this.level.areas.find(a=>a.id===id);if(!source)throw new Error(`Unmapped area ${this.level.id}/${id}`);
   this.nativeAreaOffset=/^[1-8]-[1-4]$/.test(this.level.id)?nativeAreaBindings(this.level).bindings.find(b=>b.area===id)?.offset??0:0;
@@ -711,7 +711,9 @@ export class Simulation {
     // (371fe2fe 2-1 rows 15059-15073, a3899256 rows 12113-12125: big walk frame 0 after the sequence).
     const frozen=POWERUPS.transformFreezeNativeFrames.mushroomGrowthValue-next.remaining,grow=growCell(frozen,this.random.frame);
     if(frozen>=7)this.playerAnim.ctrl=0;
-    if((frozen<7||grow==='big')&&this.locomotionPose.kind==='walk'&&(this.player.grounded||this.powerupStateZero))this.locomotionPose.frame=this.playerAnim.animate(3);
+    if((Math.floor(this.motor.speed/256)&255)===0&&this.area.theme!=='water'&&(this.player.grounded||this.powerupStateZero)){this.locomotionPose.kind='stand';this.playerAnim.still();}
+    else if((frozen<7||grow==='big')&&this.locomotionPose.kind==='walk'&&(this.player.grounded||this.powerupStateZero))this.locomotionPose.frame=this.playerAnim.animate(3);
+    this.lakituScroll=0;this.updateNativeMisc();this.advanceNativeBlockPictures();
    }
    else{
     const shrinkDone=this.powerChange.kind==='shrink'&&(this.powerChange.steps??0)>=10;
@@ -733,7 +735,7 @@ export class Simulation {
      }
     }
     const before=this.camera;this.releaseNativeSlots();{const busy=this.busyNativeSlots();this.groupSlotsBefore=Array.from({length:5},(_,s)=>busy.has(s));}this.shrinkScroll();if(!(this.random.frame&1))this.waterScrollX=(Math.floor(this.player.x)-Math.floor(this.camera))&255;this.eraseOffscreenEnemies();{const swim=this.swimTimer;this.birthNativeWaterEnemies();if(swim>0)this.swimTimer=swim;}this.lakituScroll=0;this.passNativeObjects();this.advanceNativeAreaParser(this.camera-before); // the held enemies still leave by the left bound and new ones are made (5708387c 2-2 RAM 13344: slot 2's Cheep at X 1430 freed as the camera reaches 1504; RAM 13346 a Cheep made there at X 1793)
-   for(const e of this.enemies)this.settleFrozenWalker(e);this.emergeFrozenNativePowerups();this.updateBubbles(false,false);}}
+   for(const e of this.enemies)this.settleFrozenWalker(e);this.emergeFrozenNativePowerups();this.updateNativeMisc();this.advanceNativeBlockPictures();this.updateBubbles(false,false);}}
    if(this.powerChange?.kind==='shrink'){const pc=this.powerChange,done=(pc.steps??0)>=10;if(pc.remaining<=40&&!done&&!(this.random.frame&3))pc.steps=(pc.steps??0)+1;if(!done)return;if(pc.jump&&this.player.grounded&&this.area.theme!=='water'&&![this.player.x+3,this.player.x+12].some(foot=>this.isSolid(foot,this.player.y)||this.pipeTopAt(foot,this.player.y,this.player.y)!==undefined)){this.player.grounded=false;this.player.y+=this.landingFraction;this.walkingOff=true;this.player.vy=0;pc.jump=false;}} // PlayerChangeSize takes ten steps on FrameCounter & 3 = 0 after its flag row (TimerControl 240), the last clearing PlayerChangeSizeFlag $070B; on any remaining rows while TimerControl still runs, Mario takes his own step (land & water alike). On solid tiles PlayerBGCollision already restored Player_State 0; on a frozen platform InjurePlayer's Player_State 1 remains active.
    else if(this.powerChange)return;
   }
@@ -864,12 +866,12 @@ export class Simulation {
   else if(this.walkOffFall()){}
   else if(this.area.theme!=='water'&&!p.grounded&&!this.headBumped)p.vy=this.nativeFallCap(p.vy+this.airGravity(b));
   p.anim+=Math.abs(p.vx);
-  if(p.size===2&&!p.duck&&Math.floor(p.y)>=32&&Math.floor(p.y)<288&&pressed('b')){
+  if(p.size===2&&!p.duck&&!p.climbing&&Math.floor(p.y)>=32&&Math.floor(p.y)<288&&pressed('b')){
    const fbSlot=this.fireballCounter&1;
-   if(!this.items.some(i=>i.kind==='fireball'&&(i as Item&{fbSlot?:number}).fbSlot===fbSlot&&!(i.exploding===1))){
-    const fy=Math.floor(p.y)-28;
+   if(!this.items.some(i=>i.kind==='fireball'&&(i as Item&{fbSlot?:number}).fbSlot===fbSlot)){
+    const fy=Math.floor(p.y)-32;
     this.fireballCounter=(this.fireballCounter+1)&255;
-    this.lastFire=this.frame;this.items.push({kind:'fireball',x:Math.floor(oldX)+(p.facing>0?8:0),y:fy,vx:p.facing*4,vy:POWERUPS.fireballArc.launchSpeed,age:0,life:240,fbPending:true,fbSlot} as Item);this.emit('sfx_fireball');
+    this.lastFire=this.frame;this.items.push({kind:'fireball',x:Math.floor(p.x)+4,y:fy,vx:p.facing*4,vy:POWERUPS.fireballArc.launchSpeed,age:0,life:240,fbSlot,fbMove:{y:fy,speed:4,force:this.fbSlotForce[fbSlot],fraction:this.fbSlotFrac[fbSlot]}} as Item);this.emit('sfx_fireball');
    }
   }
   }
@@ -1233,7 +1235,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    // (0d13669b 6-2 RAM 47789: $077F tick and first hit, $079D 11, 10 at 47810; 48020 0 before the hit at 48033 pays and leaves a used block).
    if(this.brickCoinTickedAt!==this.frame&&nativeIntervalStep(this.intervalControl,this.player.star).tick&&this.brickCoinTimer>0)this.brickCoinTimer--;this.brickCoinTickedAt=this.frame;
    if(!this.brickCoinStarted){this.brickCoinStarted=true;this.brickCoinTimer=11;}
-   if(this.brickCoinTimer===0)this.tiles.set(key,196);
+   if(this.brickCoinTimer===0){this.tiles.set(key,196);this.brickCoinStarted=false;}
    this.coin();this.spawnNativeBlockCoin(x);
   }else if(powerupContent||id===192||id===193||id===95||id===96||id>=85&&id<=94){this.soundQueues[0]=0x02;
    let item:Item['kind']='coin';
@@ -1623,7 +1625,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  private beginPipeRise(frames:number){this.playerBackgroundPriority=true;this.pipeRise=frames;this.player.y+=frames;this.player.grounded=false;this.player.vx=0;this.player.vy=0;}
  private updatePipeRise(){
   this.tickIntervalTimers(); // NMI interval bank runs before PlayerEntrance, including its early-return pipe rise.
-  this.pipeRise--;this.player.y--;this.updateBubbles(true,false);this.enemyContactOff=true;this.updateEnemies(this.player.y);this.enemyContactOff=false;if(this.walkerStream)this.primeNativeEntryObjects(); // native engine 7 (pipe exit): enemies run, PlayerEnemyCollision does not (8-4 area 2: no touch from the hidden Piranha at the exit pipe)
+  this.pipeRise--;this.player.y--;this.updateBubbles(true,false);this.enemyContactOff=true;this.updateEnemies(this.player.y);this.enemyContactOff=false;if(this.walkerStream)this.primeNativeEntryObjects();else this.passNativeObjects();this.updateNativeCannons();this.passNativeCannons(); // native engine 7 (pipe exit): enemies, ProcessEnemyData, and cannons run, PlayerEnemyCollision does not (8-4 area 2: no touch from the hidden Piranha at the exit pipe)
   if(this.pipeRise===0){this.player.grounded=this.isSolid(this.player.x+8,this.player.y);this.entrancePreviousAB=this.nativePlayerAB;} // PlayerEntrance did not read held pads; SaveAB retains the last actual controller AB byte.
   this.consumeGameTimer(this.pipeRise===0&&this.player.y<288);
  }
@@ -2324,7 +2326,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    const flags=Array.from({length:5},(_,s)=>Number(used.has(s))),ids=flags.map((_,s)=>this.enemies.some(e=>e.kind==='lakitu'&&e.enemySlot===s&&!e.slotFreed&&this.holdsNativeSlot(e))?17:0);
    const n={timer:this.spinyTimer,count:this.lakituReappearCount},born=lakituReappear(n,ids,flags);this.spinyTimer=this.nativeFrenzyTimer=n.timer;this.lakituReappearCount=n.count;
    if(born!==undefined){
-    const e=this.makeEnemy({kind:'lakitu',x:this.camera+this.lakituScroll+287,y:48,evidence:'Native LakituAndSpinyHandler / SetupLakitu / PutAtRightExtent.'});
+    const e=this.makeEnemy({kind:'lakitu',x:this.camera+this.lakituScroll+287,y:56,evidence:'Native LakituAndSpinyHandler / SetupLakitu / PutAtRightExtent.'});
     Object.assign(e,{active:true,enemySlot:born,age:0,lak:{dir:0,speed:0,box:8}});this.slotSub[born]=0;this.slotVertical[born].speed=0;this.slotVertical[born].force=0;this.enemies.push(e);
     // A higher slot still has its normal turn in this pass; the initiating slot returns from its loader.
     const first=flags.findIndex(f=>!f);if(born>first){e.age++;this.updateNativeLakitu(e);}
@@ -2834,7 +2836,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  }
  private holdsNativeSlot(e:Enemy){
   // Source-owned plants/Bros retain Enemy_Flag until their handler actually erases it.
-  if(e.kind==='piranha'&&e.nativePipe&&!e.dead||e.kind==='hammerBro'&&e.nativeId===5)return e.active&&!e.slotFreed&&e.dead<100;
+  if(e.kind==='piranha'&&e.nativePipe||e.kind==='hammerBro'&&e.nativeId===5)return e.active&&!e.slotFreed&&e.dead<100;
   if(e.kind==='bullet'&&e.nativeShot&&!e.frenzy)return e.active&&e.dead<100; // the cannon pass erases its shots, after the enemy loader's turn (5-2 original row 1338)
   if(e.kind==='cheep'&&e.nativeFlight)return e.active&&e.dead<100; // a leaping Cheep keeps its slot behind the screen until it falls out (moods corpus)
   const reach=e.kind==='piranha'||e.kind==='hammerBro'?17:73;
@@ -2849,6 +2851,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(e.kind==='hammerBro'&&e.nativeId===5)return (left&255)+57>255?left-271:left-16;
   if(e.dead&&!e.squashed){
    // MoveNormalEnemy's defeated branch still returns through OffscreenBoundsCheck.
+   if(e.kind==='piranha')return (left&255)+57>255?left-271:left-16;
    if(e.kind==='lakitu')return left-72; // a defeated Lakitu too (8-2 smb-fast bd15161f RAM 71206: state $20 at x 426 erased with ScreenLeft 499, -73)
    if(!e.defeat||!Simulation.SUBPIXEL_WALKERS.includes(e.kind))return;
    const id=e.nativeId??(e.kind==='paratroopa'?14:0);return left-(id<13?73:72);
@@ -3216,6 +3219,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  /** An inactive enemy that the remake activates on the next frame, i.e. one the native loader makes on this frame (after this frame's scroll). */
  private nativeLoadsThisFrame(e:Enemy){
   if(this.placedStream)return false;
+  if(e.nativeColumn!==undefined&&e.nativeColumn<Math.floor(this.camera)+255)return false;
   return !e.active&&!e.slotLost&&e.kind!=='piranha'&&(e.spawnCamera!==undefined&&!this.nativeLoadRule(e)?this.spawnCameraReached(e):e.x<this.camera+304)&&e.x>this.camera-32&&!this.parserClock.blocked&&(e.spawnFrame===undefined||this.areaFrame+1>=e.spawnFrame);
  }
  /** Ordinary water objects are initialized in the enemy-slot pass after ScrollHandler, before the swimming frenzy sees free slots. Their first movement is next row. */
@@ -3336,6 +3340,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    while(nativeSlot<=Math.min(5,e.enemySlot??5))this.visitNativeBankSlot(nativeSlot++,oldBottom);
    if((this.placedCastle||this.placedActorStream)&&e.slotBorn===this.frame&&(!e.nativeGroup||!e.graphicsVisible))continue;
    const priorY=e.y,priorX=e.x,priorFraction=e.pod?.fraction??e.fall?.fraction??e.redFlight?.fraction??e.horizontalFlight?.fraction??(e.kind==='bullet'&&e.enemySlot!==undefined?this.slotVertical[e.enemySlot]?.fraction??0:0); // the native touch test reads the enemy before its own move
+   if(e.active&&!e.dead&&!e.slotFreed){const bcam=Math.floor(this.camera+this.lakituScroll);(e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox=e.kind==='bowser'?[(Math.floor(priorX)-bcam)&255,(Math.floor(priorY)-32)&255,(Math.floor(priorX)-bcam+32)&255,Math.floor(priorY)&255]:(nativeNormalEnemyBox(Math.floor(priorX),Math.floor(priorY)-24,bcam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind))??null);}
    let revivedShell=false,stompY=priorY,stompFall=e.fall?{...e.fall}:undefined,stompPod=e.pod?{...e.pod}:undefined;const stompFalling=e.podobooFalling,stompRed=e.redFlight?{...e.redFlight}:undefined;
    const hurtBeforeMove=()=>{
     if(!p.invincible&&!p.star&&!this.powerChange&&this.phase==='play'){
@@ -3383,7 +3388,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
       e.y=((Math.floor(e.y)-24)&~255)+n.y+24;e.vx=((n.xSpeed<<24)>>24)/16;e.direction=n.direction===1?1:-1;
       e.defeat={y:e.y,speed:n.speed,force:n.force,fraction:n.fraction,timer:0};e.dead=1;e.squashed=false;e.walkerState=n.state;e.vy=n.speed+n.force/256;
       this.soundQueues[0]=0x08; // ShellOrBlockDefeat queues Sfx_EnemySmack (8f90807f 1-1 RAM 780)
-      this.floateyScore(points);
+      this.floateyScore(points);this.enemyPopup(points,e);this.popups[this.popups.length-1].y=((rawY-2)&255)-8;
      }else{
       // Koopa/Beetle bumped from below (SetStun): flips upside down into airborne shell (state 2, speed -3, vx +-1 away from Mario), landing as stationary shell (state 3).
       const dir=((Math.floor(e.x)-Math.floor(p.x))&0x8000)?-1:1;
@@ -3391,15 +3396,16 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
       e.shell=true;e.movingShell=false;e.walkerState=2;e.shellAge=0;e.shellChain=0;
       e.fall={speed:-3,force:left.force,fraction:left.fraction};e.vy=-3+left.force/256;
       this.soundQueues[0]=0x08;
-      this.floateyScore(100);
+      this.floateyScore(100);this.enemyPopup(100,e);this.popups[this.popups.length-1].y=((rawY-2)&255)-8;
      }
     }
    }
    if(e.dead&&!e.squashed){
     if(e.defeat){
      if(e.dead>=100||e.slotFreed)continue;
-     const erased=e.y>=280; // EnemyGfxHandler clears page2 state before MoveNormalEnemy returns through its final horizontal move.
-     if(!this.nativeTimersStopped){if(!erased)nativeImposeGravity(e.defeat,0x3d,3);e.x+=e.vx;e.y=e.defeat.y;e.vy=e.defeat.speed+e.defeat.force/256;e.dead++;}
+     const slowWater=e.kind==='blooper'||(e.kind==='cheep'&&Boolean(e.nativeSwim));
+     const erased=e.y>=280||(slowWater&&Math.floor(e.x)<Math.floor(this.camera+this.lakituScroll)-72); // EnemyGfxHandler clears page2 state before MoveNormalEnemy returns through its final horizontal move.
+     if(!this.nativeTimersStopped){if(!erased)nativeImposeGravity(e.defeat,slowWater?0x0f:0x3d,slowWater?2:3);if(!slowWater)e.x+=e.vx;e.y=e.defeat.y;e.vy=e.defeat.speed+e.defeat.force/256;e.dead=Math.min(89,e.dead+1);}
      if(e.enemySlot!==undefined)Object.assign(this.slotVertical[e.enemySlot],e.defeat);
      if(erased){this.eraseEnemy(e);if(e.enemySlot!==undefined){e.slotFreed=true;this.slotReleaseFrame[e.enemySlot]=this.frame;this.slotSub[e.enemySlot]=Math.round((e.x-Math.floor(e.x))*256)&255;}}continue;
     }
@@ -3408,8 +3414,8 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
 
     if(e.nativeFlight&&e.pod){if(e.dead>=100||e.slotFreed)continue;if(e.y>=280){this.eraseBulletObject(e);continue;}nativeImposeGravity(e.pod,0x1c,3);e.y=e.pod.y+24;e.vy=e.pod.speed+e.pod.force/256;continue;}
     if(e.kind==='bullet'&&e.pod){if(e.dead>=100||e.slotFreed)continue;if(e.frenzy&&e.y>=280){this.eraseBulletObject(e,false);continue;} /* the frenzy Bullet Bill ($08) is erased at the start of its own turn, before FloateyNumbersRoutine: its number is neither drawn nor counted that row (ba9b128f 5-3 RAM 42201: slot 4 control 2 -> 0, timer stays 4) */nativeImposeGravity(e.pod,e.frenzy?0x1c:0x3d,3);e.y=e.pod.y;e.vy=e.pod.speed+e.pod.force/256;if(!e.frenzy&&e.y>=280)this.eraseBulletObject(e);continue;}
+    if(e.kind==='piranha'){if(e.dead<100)e.dead=Math.min(89,e.dead+1);continue;}
     e.dead++;
-    if(e.kind==='piranha')continue;
     if(e.dead>20||e.vy!==0){e.y+=e.vy;e.vy+=0.25;}continue;
    }
    const eraseGreenAfterMove=greenBounceSpec(e)&&e.y>=280;
@@ -3653,7 +3659,8 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  private stunShellVictim(e:Enemy){
   const left=e.fall??e.pod??e.redFlight??(e.enemySlot===undefined?{force:0,fraction:0}:this.slotVertical[e.enemySlot]);
   const rawY=Math.floor(e.y)-24,stunY=(rawY&~255)|((rawY-2)&255); // DEC affects only Enemy_Y_Position, without borrowing from Enemy_Y_HighPos.
-  e.defeat={y:stunY+24,speed:-3,force:left.force,fraction:left.fraction,timer:0};e.y=e.defeat.y;e.dead=1;e.squashed=false;e.movingShell=false;e.shellFalling=false;e.walkerState=2;e.vy=-3+left.force/256;
+  const stunSpeed=e.kind==='blooper'||this.area.theme==='water'?-1:-3;
+  e.defeat={y:stunY+24,speed:stunSpeed,force:left.force,fraction:left.fraction,timer:0};e.y=e.defeat.y;e.dead=1;e.squashed=false;e.movingShell=false;e.shellFalling=false;e.walkerState=2;e.vy=stunSpeed+left.force/256;
   e.vx=Math.floor(e.x)>=Math.floor(this.player.x)?1:-1;e.direction=Math.sign(e.vx) as -1|1;
   if(e.kind==='paratroopa'){e.kind=e.nativeId===15?'redKoopa':'koopa';e.nativeId=(e.nativeId??14)&1;}
  }
@@ -3692,6 +3699,8 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   * (2-3 41a57f77 row 22976: falling at feet 4 px below its top, stomped). undefined: no contact. */
  private flyingCheepContact(p:Player,priorX:number,priorY:number){
   const my=Math.floor(p.y)-32,ny=Math.floor(priorY)-24,mx=Math.floor(p.x),ex=Math.floor(priorX),small=p.size===0||p.duck;
+  const cam=Math.floor(this.camera+this.lakituScroll);
+  if(nativeMiscOffscreen(ex,ny,cam)&(ex-cam>0?0x48:0x44))return undefined;
   if(!(mx+(small?3:2)<=ex+13&&ex+3<=mx+(small?13:14)&&my+(small?20:8)<=ny+20&&ny+14<=my+32))return undefined;
   return Math.floor(p.vy)>0||my+12<ny;
  }
@@ -3798,61 +3807,59 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   this.syncSpecialPowerup();
  }
  // Native fireball (ProcFireball_Bubble precedes EnemiesAndLoopsCore; RAM 0x24+s state, 0x8d+s x, 0xd5+s y, 0xa6+s speed, 0x43e+s force): gravity $50, cap 3, bounce at speed -3 keeping force/fraction; gone past the screen edges.
- private fbSlotFrac=[0,0];private fbSlotForce=[0,0];
+ private fbSlotFrac=[0,0];private fbSlotForce=[0,0];private fbSlotBounce=[0,0];
  private updateFireballs(){
   let any=false;
-  const p=this.player;
-  const fbs=this.items.filter(i=>i.kind==='fireball').sort((a,b)=>((b as Item&{fbSlot?:number}).fbSlot??0)-((a as Item&{fbSlot?:number}).fbSlot??0));
+  const fbs=this.items.filter(i=>i.kind==='fireball').sort((a,b)=>((a as Item&{fbSlot?:number}).fbSlot??0)-((b as Item&{fbSlot?:number}).fbSlot??0));
   for(const i of fbs){
    any=true;i.age++;i.life--;
    if(i.exploding){if(--i.exploding<=0)i.life=0;continue;}
-   const fb=i as Item&{fbPending?:boolean;fbSlot?:number;fbMove?:{y:number;speed:number;force:number;fraction:number};drawY?:number};
-   if(i.age===1){this.fireballHits(i);continue;}
-   if(fb.fbPending){
-    fb.fbPending=false;
-    const fy=Math.floor(p.y)-28,slot=fb.fbSlot??0;
-    fb.y=fy;fb.fbMove={y:fy,speed:4,force:0x50,fraction:this.fbSlotFrac[slot]};
-    this.moveFireball(i);continue;
-   }
    this.moveFireball(i);
   }
-  if(any)this.items=this.items.filter(i=>i.kind!=='fireball'||(i.life>0&&i.y<288&&i.x>=this.camera-32));
+  if(any)this.items=this.items.filter(i=>i.kind!=='fireball'||i.life>0);
  }
  private moveFireball(i:Item){
   const arc=POWERUPS.fireballArc,fb=i as Item&{fbSlot?:number;fbMove?:{y:number;speed:number;force:number;fraction:number};drawY?:number},m=fb.fbMove;
+  const fbCam=Math.floor(this.camera+this.lakituScroll);
   let hitY:number;
   if(m){
    nativeImposeGravity(m,0x50,3);
    if(fb.fbSlot!==undefined){this.fbSlotFrac[fb.fbSlot]=m.fraction;this.fbSlotForce[fb.fbSlot]=m.force;}
    i.x+=i.vx;
    hitY=m.y;fb.drawY=hitY;i.y=m.y;i.vy=m.speed+m.force/256;
-   const hit=this.collisionAt(i.x+4,hitY+8);
-   if(hit){
-    if(m.speed>=0&&(Math.floor(hitY+8)&15)<8){m.y=m.y&~7;i.y=m.y;m.speed=-3;m.force=0;i.vy=-3;}
-    else{i.exploding=7;i.vx=0;i.vy=0;}
+   const off=nativeMiscOffscreen(Math.floor(i.x),hitY,fbCam);
+   const hit=hitY>=24?this.collisionAt(i.x+4,hitY+8):null;
+   if(!hit){
+    if(fb.fbSlot!==undefined)this.fbSlotBounce[fb.fbSlot]=0;
+   }else if(m.speed<0||(fb.fbSlot!==undefined&&this.fbSlotBounce[fb.fbSlot]!==0)){
+    i.exploding=7;i.vx=0;i.vy=0;
+   }else{
+    m.speed=-3;if(fb.fbSlot!==undefined)this.fbSlotBounce[fb.fbSlot]=1;
+    m.y=m.y&~7;i.y=m.y;i.vy=m.speed+m.force/256;
    }
+   if(off&0xcc){i.life=0;return;}
   }else{
    i.x+=i.vx;i.y+=i.vy;hitY=i.y;
-   const hit=this.collisionAt(i.x+4,i.y+8);
+   const hit=i.y>=24?this.collisionAt(i.x+4,i.y+8):null;
    if(hit){
     if((Math.floor(i.y+8)&15)<8){i.y=hit.y-8;i.vy=arc.bounceSpeed;}
     else{i.exploding=7;i.vx=0;i.vy=0;}
    }else i.vy=Math.min(POWERUPS.fireballTerminalFallPixelsPerNativeFrame.value,i.vy+arc.gravity);
+   if(i.x<fbCam||i.x-fbCam>=arc.rightEdge){i.life=0;return;}
   }
-  if(i.x<this.camera||i.x-this.camera>=arc.rightEdge)i.life=0;
-  if(i.life>0&&!i.exploding)this.fireballHits(i,hitY);
+  if(i.life>0&&!i.exploding)this.fireballHits(i,hitY,fbCam);
  }
- private fireballHits(i:Item,hitY=i.y){
-    const cam=Math.floor(this.camera+this.lakituScroll),relX=Math.floor(i.x)-cam;
-    if(relX<0||relX>=256)return;
+ private fireballHits(i:Item,hitY=i.y,cam=Math.floor(this.camera+this.lakituScroll)){
     if(this.random.frame&1)return;
-    const fbox:NativeBox=[relX&255,(Math.floor(hitY)+4)&255,(relX+8)&255,(Math.floor(hitY)+12)&255];
-    for(const e of this.enemies)if(e.active&&!e.dead&&e.kind!=='beetle'){
-     const ebox:NativeBox|undefined=e.kind==='bowser'
+    const fbox:NativeBox=nativeHammerBox(Math.floor(i.x),Math.floor(hitY),cam);
+    const targets=this.enemies.filter(e=>e.active&&!e.dead&&e.kind!=='beetle').sort((a,b)=>(b.enemySlot??-1)-(a.enemySlot??-1));
+    for(const e of targets){
+     const cached=(e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox;
+     const ebox:NativeBox|undefined=cached!==undefined?(cached??undefined):e.kind==='bowser'
       ?[(Math.floor(e.x)-cam)&255,(Math.floor(e.y)-32)&255,(Math.floor(e.x)-cam+32)&255,Math.floor(e.y)&255]
-      :nativeNormalEnemyBox(Math.floor(e.x),Math.floor(e.y)-24,cam,this.nativeAreaOffset,e.kind==='goomba'||e.kind==='piranha');
+      :nativeNormalEnemyBox(Math.floor(e.x),Math.floor(e.y)-24,cam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind));
      if(ebox&&nativeBoxesOverlap(ebox,fbox)){
-      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='bowser'&&--e.hp>0)break;if(e.kind==='piranha'){e.dead=1;e.vy=0;e.vx=0;e.walkerState=0x22;}else if(e.kind==='bowser'){e.dead=1;e.vy=-3;}else{this.stunShellVictim(e);}const award=e.kind==='bowser'?5000:e.kind==='koopa'||e.kind==='piranha'?200:100;this.floateyScore(award);if(e.kind==='goomba'||e.kind==='koopa'||e.kind==='piranha')this.enemyPopup(award,e);this.emit('sfx_kick');break;
+      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='bowser'&&--e.hp>0)break;if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else if(e.kind==='bowser'){e.dead=1;e.vy=-3;}else{this.stunShellVictim(e);}const award=e.kind==='bowser'?5000:e.kind==='koopa'||e.kind==='piranha'?200:100;this.floateyScore(award);if(e.kind==='goomba'||e.kind==='koopa'||e.kind==='piranha')this.enemyPopup(award,e);this.emit('sfx_kick');break;
      }
     }
  }

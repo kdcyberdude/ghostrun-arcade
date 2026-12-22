@@ -19,37 +19,40 @@ export const GAME_CORE_CYCLE_BUDGET = 23874;
  *   active bouncing blocks/debris), FloateyNumbersRoutine, and AreaParserTaskHandler
  *   (AreaParserCore vs RenderAreaGraphics vs RenderAttributeTables vs IncrementColumnPos). */
 const CYCLES = {
- base: 6030,
- walkIn: 2447,
- walkOff: 1953,
- paraIn: 1750,
+ base: 6148,
+ walkIn: 2685,
+ walkOff: 2335,
+ paraIn: 1714,
  paraOff: 1200,
- hamBroIn: 2660,
- hamBroOff: 2152,
- deadIn: 1519,
- deadOff: 700,
- pirIn: 2380,
- pirOff: 414,
- bulIn: 1262,
+ hamBroIn: 2802,
+ hamBroOff: 2502,
+ deadIn: 1625,
+ deadOff: 1325,
+ pirIn: 2600,
+ pirOff: 1105,
+ bulIn: 1498,
  bulOff: 850,
  podIn: 1100,
  podOff: 700,
- bgCheck: 603,
- enemyPairs: 20,
- fireball: 1767,
- fbEnemyCheck: 417,
- hammerFly: 1096,
- hammerHeld: 782,
- movPowerup: 2807,
- statPowerup: 520,
- jcoin: 1381,
- headBumped: 1461,
- blockAct: 698,
- popup: 248,
- ptParse: 3173,
- ptRender: 2078,
- ptAttr: 350,
- ptInc: 150,
+ waterIn: 1800,
+ waterOff: 1100,
+ shellIn: 1987,
+ bgCheck: 506,
+ enemyPairs: 23,
+ fireball: 1686,
+ fbEnemyCheck: 381,
+ hammerFly: 831,
+ hammerHeld: 581,
+ movPowerup: 2784,
+ statPowerup: 682,
+ jcoin: 1441,
+ headBumped: 1274,
+ blockAct: 495,
+ popup: 676,
+ ptParse: 2345,
+ ptRender: 1625,
+ ptAttr: 675,
+ ptInc: 119,
 } as const;
 
 export interface ItemCycleCounts {
@@ -113,11 +116,19 @@ export function estimateGameCoreCycles(input: GameCoreCycleInput): number {
   }
   const kind = e.kind;
   if (kind === 'piranha') {
-   cyc += isIn ? CYCLES.pirIn : CYCLES.pirOff;
+   // EnemyGfxHandler returns early without drawing sprites when a Piranha Plant is hidden inside its pipe (speed >= 0 && timer !== 0).
+   const pirHidden = Boolean(e.pir && e.pir.speed >= 0 && e.pir.timer !== 0);
+   cyc += (isIn && !pirHidden) ? CYCLES.pirIn : CYCLES.pirOff;
   } else if (kind === 'bullet') {
    cyc += isIn ? CYCLES.bulIn : CYCLES.bulOff;
   } else if (kind === 'podoboo') {
    cyc += isIn ? CYCLES.podIn : CYCLES.podOff;
+  } else if (kind === 'blooper' || kind === 'cheep') {
+   // MoveBloober / MoveSwimmingCheepCheep / MoveFlyingCheepCheep skip EnemyToBGCollisionDet and EnemiesCollision.
+   cyc += isIn ? CYCLES.waterIn : CYCLES.waterOff;
+  } else if (e.shell && !e.movingShell) {
+   // Stationary shells (state 3/4) skip horizontal motion and enemy-enemy collisions in MoveNormalEnemy.
+   cyc += isIn ? CYCLES.shellIn : CYCLES.walkOff;
   } else if (kind === 'paratroopa') {
    if (isIn) { cyc += CYCLES.paraIn; activeIn++; } else cyc += CYCLES.paraOff;
   } else if (kind === 'hammerBro') {
@@ -126,7 +137,7 @@ export function estimateGameCoreCycles(input: GameCoreCycleInput): number {
   } else {
    if (isIn) { cyc += CYCLES.walkIn; activeIn++; } else cyc += CYCLES.walkOff;
    if (isIn && (((e.enemySlot! ^ fc) & 1) === 0) &&
-       kind !== 'cheep' && kind !== 'blooper' && kind !== 'lakitu' && kind !== 'bowser') {
+       kind !== 'lakitu' && kind !== 'bowser') {
     cyc += CYCLES.bgCheck;
    }
   }
@@ -141,8 +152,8 @@ export function estimateGameCoreCycles(input: GameCoreCycleInput): number {
  const hammersHeld = post.hammersHeld;
  const movPow = Math.max(pre.movPow, post.movPow);
  const statPow = Math.max(pre.statPow, post.statPow);
- const jcoins = post.jcoins;
- const popups = input.popups + post.jcoinScores;
+ const jcoins = Math.max(pre.jcoins, post.jcoins);
+ const popups = input.popups + pre.jcoinScores;
 
  cyc += fireballs * CYCLES.fireball;
  if ((fc & 1) === 0) cyc += fbLive * CYCLES.fbEnemyCheck;

@@ -78,7 +78,9 @@ class HeadlessCanvas2D {
     this.sy *= y;
   }
   clearRect(x, y, w, h) {
-    const {width, height, data} = this.canvas._ensureData();
+    const c = this.canvas._ensureData();
+    const {width, height, data} = c;
+    c._ver++;
     const x0 = Math.max(0, Math.floor(x)), y0 = Math.max(0, Math.floor(y));
     const x1 = Math.min(width, Math.floor(x + w)), y1 = Math.min(height, Math.floor(y + h));
     for (let yy = y0; yy < y1; yy++) {
@@ -96,11 +98,44 @@ class HeadlessCanvas2D {
     } else if (args.length === 8) {
       [sx, sy, sw, sh, dx, dy, dw, dh] = args;
     }
-    const {width: dstW, height: dstH, data: dstData} = this.canvas._ensureData();
+    const c = this.canvas._ensureData();
+    const {width: dstW, height: dstH, data: dstData} = c;
+    c._ver++;
     const flipX = this.sx < 0;
     const flipY = this.sy < 0;
     const ox = Math.round(this.tx + dx * this.sx);
     const oy = Math.round(this.ty + dy * this.sy);
+    // Fast path: 1:1 unflipped integer blit using Uint32Array
+    if (!flipX && !flipY && sw === dw && sh === dh && (sx | 0) === sx && (sy | 0) === sy && (dw | 0) === dw && (dh | 0) === dh) {
+      const pyStart = Math.max(0, -sy, -oy);
+      const pyEnd = Math.min(dh, srcH - sy, dstH - oy);
+      const pxStart = Math.max(0, -sx, -ox);
+      const pxEnd = Math.min(dw, srcW - sx, dstW - ox);
+      if (pxStart >= pxEnd || pyStart >= pyEnd) return;
+      const src32 = new Uint32Array(srcData.buffer, srcData.byteOffset, srcW * srcH);
+      const dst32 = new Uint32Array(dstData.buffer, dstData.byteOffset, dstW * dstH);
+      for (let py = pyStart; py < pyEnd; py++) {
+        let si = (sy + py) * srcW + sx + pxStart;
+        let di = (oy + py) * dstW + ox + pxStart;
+        const count = pxEnd - pxStart;
+        for (let k = 0; k < count; k++, si++, di++) {
+          const v = src32[si];
+          const sa = v >>> 24;
+          if (sa === 0) continue;
+          if (sa === 255) {
+            dst32[di] = v;
+          } else {
+            const sOff = si << 2, dOff = di << 2;
+            const a = sa / 255, ia = 1 - a;
+            dstData[dOff] = Math.round(srcData[sOff] * a + dstData[dOff] * ia);
+            dstData[dOff + 1] = Math.round(srcData[sOff + 1] * a + dstData[dOff + 1] * ia);
+            dstData[dOff + 2] = Math.round(srcData[sOff + 2] * a + dstData[dOff + 2] * ia);
+            dstData[dOff + 3] = Math.min(255, Math.round(sa + dstData[dOff + 3] * ia));
+          }
+        }
+      }
+      return;
+    }
     for (let py = 0; py < dh; py++) {
       const iy = sy + Math.floor((py * sh) / dh);
       if (iy < 0 || iy >= srcH) continue;
@@ -133,37 +168,31 @@ class HeadlessCanvas2D {
   getImageData(x, y, w, h) {
     const {width, height, data} = this.canvas._ensureData();
     const out = new Uint8ClampedArray(w * h * 4);
-    for (let py = 0; py < h; py++) {
-      const sy = y + py;
-      if (sy < 0 || sy >= height) continue;
-      for (let px = 0; px < w; px++) {
-        const sx = x + px;
-        if (sx < 0 || sx >= width) continue;
-        const si = (sy * width + sx) * 4;
-        const di = (py * w + px) * 4;
-        out[di] = data[si];
-        out[di + 1] = data[si + 1];
-        out[di + 2] = data[si + 2];
-        out[di + 3] = data[si + 3];
+    const pyStart = Math.max(0, -y), pyEnd = Math.min(h, height - y);
+    const pxStart = Math.max(0, -x), pxEnd = Math.min(w, width - x);
+    if (pxStart < pxEnd && pyStart < pyEnd) {
+      const rowBytes = (pxEnd - pxStart) * 4;
+      for (let py = pyStart; py < pyEnd; py++) {
+        const sOff = ((y + py) * width + (x + pxStart)) * 4;
+        const dOff = (py * w + pxStart) * 4;
+        out.set(data.subarray(sOff, sOff + rowBytes), dOff);
       }
     }
     return new HeadlessImageData(w, h, out);
   }
   putImageData(imgData, dx, dy) {
-    const {width, height, data} = this.canvas._ensureData();
+    const c = this.canvas._ensureData();
+    const {width, height, data} = c;
+    c._ver++;
     const sw = imgData.width, sh = imgData.height, src = imgData.data;
-    for (let py = 0; py < sh; py++) {
-      const ty = dy + py;
-      if (ty < 0 || ty >= height) continue;
-      for (let px = 0; px < sw; px++) {
-        const tx = dx + px;
-        if (tx < 0 || tx >= width) continue;
-        const si = (py * sw + px) * 4;
-        const di = (ty * width + tx) * 4;
-        data[di] = src[si];
-        data[di + 1] = src[si + 1];
-        data[di + 2] = src[si + 2];
-        data[di + 3] = src[si + 3];
+    const pyStart = Math.max(0, -dy), pyEnd = Math.min(sh, height - dy);
+    const pxStart = Math.max(0, -dx), pxEnd = Math.min(sw, width - dx);
+    if (pxStart < pxEnd && pyStart < pyEnd) {
+      const rowBytes = (pxEnd - pxStart) * 4;
+      for (let py = pyStart; py < pyEnd; py++) {
+        const sOff = (py * sw + pxStart) * 4;
+        const dOff = ((dy + py) * width + (dx + pxStart)) * 4;
+        data.set(src.subarray(sOff, sOff + rowBytes), dOff);
       }
     }
   }
@@ -173,15 +202,17 @@ class HeadlessCanvas {
   constructor() {
     this._width = 0;
     this._height = 0;
+    this._ver = 0;
     this.data = new Uint8ClampedArray(0);
     this._ctx = new HeadlessCanvas2D(this);
   }
   get width() { return this._width; }
-  set width(v) { this._width = v; this.data = new Uint8ClampedArray(this._width * this._height * 4); }
+  set width(v) { this._width = v; this._ver++; this.data = new Uint8ClampedArray(this._width * this._height * 4); }
   get height() { return this._height; }
-  set height(v) { this._height = v; this.data = new Uint8ClampedArray(this._width * this._height * 4); }
+  set height(v) { this._height = v; this._ver++; this.data = new Uint8ClampedArray(this._width * this._height * 4); }
   _ensureData() {
     if (this.data.length !== this._width * this._height * 4) {
+      this._ver++;
       this.data = new Uint8ClampedArray(this._width * this._height * 4);
     }
     return this;
@@ -204,10 +235,44 @@ const NES_2C02G_PALETTE = [
 ];
 const _srcPalette = JSON.parse(fs.readFileSync(path.join(SMB_ROOT, 'assets/nes-rgb-palette.json'), 'utf8')).colors;
 const RGB_TO_2C02G = new Map();
+const RGB_TO_2C02G_PACKED = new Map();
 for (let i = 0; i < Math.min(_srcPalette.length, NES_2C02G_PALETTE.length); i++) {
   const [r, g, b] = _srcPalette[i];
   const key = (r << 16) | (g << 8) | b;
-  if (!RGB_TO_2C02G.has(key)) RGB_TO_2C02G.set(key, NES_2C02G_PALETTE[i]);
+  if (!RGB_TO_2C02G.has(key)) {
+    const m = NES_2C02G_PALETTE[i];
+    RGB_TO_2C02G.set(key, m);
+    RGB_TO_2C02G_PACKED.set(key, (m[0] | (m[1] << 8) | (m[2] << 16)) >>> 0);
+  }
+}
+
+function packRgb2C02G(r, g, b) {
+  const key = (r << 16) | (g << 8) | b;
+  const packed = RGB_TO_2C02G_PACKED.get(key);
+  return packed !== undefined ? packed : ((r | (g << 8) | (b << 16)) >>> 0);
+}
+
+/** Return cached Uint32Array of image pixels pre-mapped to 2C02G RGB (bytes 0..2) + alpha (byte 3). */
+function getMappedImage32(img) {
+  const ver = img._ver ?? 0;
+  if (img._mapped32 && img._mappedVer === ver) return img._mapped32;
+  const n = img.width * img.height;
+  const src = img.data;
+  const out = new Uint32Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const a = src[p + 3];
+    if (a === 0) {
+      out[i] = 0;
+    } else {
+      const key = (src[p] << 16) | (src[p + 1] << 8) | src[p + 2];
+      const mapped = RGB_TO_2C02G_PACKED.get(key);
+      const rgb = mapped !== undefined ? mapped : (src[p] | (src[p + 1] << 8) | (src[p + 2] << 16));
+      out[i] = (rgb | (a << 24)) >>> 0;
+    }
+  }
+  img._mapped32 = out;
+  img._mappedVer = ver;
+  return out;
 }
 
 function installHeadlessShims(THREE) {
@@ -256,14 +321,22 @@ function installHeadlessShims(THREE) {
       this.clearR = 0;
       this.clearG = 0;
       this.clearB = 0;
+      this.clearPacked = 0;
       this.transparentSort = null;
       this.outputColorSpace = THREE.SRGBColorSpace;
       this.toneMapping = THREE.NoToneMapping;
-      this.fb = new Uint8Array(256 * 240 * 3);
+      // Pre-mapped 2C02G packed RGB pixels (R | G<<8 | B<<16) for zero-Map-lookup rendering & cropping.
+      this.fb32 = new Uint32Array(256 * 240);
       this.depth = new Float32Array(256 * 240);
       this.stencil = new Uint8Array(256 * 240);
+      this.stencilDirty = false;
       this.cropRgb = new Uint8Array(240 * 224 * 3);
       this.domElement = { width: 256, height: 240 };
+      this._clearCache = new Map();
+      this._opaque = [];
+      this._transparent = [];
+      this._itemPool = [];
+      this._tmpColor = new THREE.Color();
     }
     setPixelRatio() {}
     setSize(w, h) {
@@ -274,12 +347,30 @@ function installHeadlessShims(THREE) {
       this.transparentSort = fn;
     }
     setClearColor(color) {
+      if (typeof color === 'string') {
+        let cached = this._clearCache.get(color);
+        if (!cached) {
+          const c = new THREE.Color(color);
+          const s = c.clone().convertLinearToSRGB();
+          const r = Math.round(Math.max(0, Math.min(1, s.r)) * 255);
+          const g = Math.round(Math.max(0, Math.min(1, s.g)) * 255);
+          const b = Math.round(Math.max(0, Math.min(1, s.b)) * 255);
+          cached = {c, r, g, b, packed: packRgb2C02G(r, g, b)};
+          this._clearCache.set(color, cached);
+        }
+        this.clearR = cached.r;
+        this.clearG = cached.g;
+        this.clearB = cached.b;
+        this.clearPacked = cached.packed;
+        this._clearColor = cached.c;
+        return;
+      }
       const c = color instanceof THREE.Color ? color : new THREE.Color(color);
-      // Note: THREE.Color converts sRGB hex strings to linear internally; convert back to sRGB bytes!
-      const s = c.clone().convertLinearToSRGB();
+      const s = this._tmpColor.copy(c).convertLinearToSRGB();
       this.clearR = Math.round(Math.max(0, Math.min(1, s.r)) * 255);
       this.clearG = Math.round(Math.max(0, Math.min(1, s.g)) * 255);
       this.clearB = Math.round(Math.max(0, Math.min(1, s.b)) * 255);
+      this.clearPacked = packRgb2C02G(this.clearR, this.clearG, this.clearB);
       this._clearColor = c;
     }
     getClearColor(target) {
@@ -288,45 +379,62 @@ function installHeadlessShims(THREE) {
       return target;
     }
     render(scene, camera) {
-      const W = 256, H = 240;
-      const fb = this.fb, depth = this.depth, stencil = this.stencil;
-      const cr = this.clearR, cg = this.clearG, cb = this.clearB;
-      for (let i = 0, p = 0; i < W * H; i++, p += 3) {
-        fb[p] = cr; fb[p + 1] = cg; fb[p + 2] = cb;
+      this.fb32.fill(this.clearPacked);
+      this.depth.fill(-1e9);
+      if (this.stencilDirty) {
+        this.stencil.fill(0);
+        this.stencilDirty = false;
       }
-      depth.fill(-1e9);
-      stencil.fill(0);
 
-      const opaque = [];
-      const transparent = [];
+      const opaque = this._opaque;
+      const transparent = this._transparent;
+      opaque.length = 0;
+      transparent.length = 0;
+      const pool = this._itemPool;
+      let poolIdx = 0;
       const camZ = camera.position.z;
       const children = scene.children;
-      for (let i = 0; i < children.length; i++) {
+      const nChildren = children.length;
+      let opaqueSorted = true;
+      let prevOpaqueZ = -Infinity;
+      let prevOpaqueOrder = -Infinity;
+      for (let i = 0; i < nChildren; i++) {
         const obj = children[i];
         const mat = obj.material;
         if (!mat) continue;
-        const item = {
-          object: obj,
-          groupOrder: 0,
-          renderOrder: obj.renderOrder || 0,
-          z: camZ - obj.position.z, // camera-space depth (smaller = closer)
-          posZ: obj.position.z,
-          drawOrder: obj.userData?.drawOrder ?? i,
-        };
-        if (mat.transparent) transparent.push(item);
-        else opaque.push(item);
+        let item = pool[poolIdx];
+        if (!item) {
+          item = {object: obj, groupOrder: 0, renderOrder: 0, z: 0, posZ: 0, drawOrder: 0};
+          pool[poolIdx] = item;
+        }
+        poolIdx++;
+        const posZ = obj.position.z;
+        const drawOrder = obj.userData?.drawOrder ?? i;
+        item.object = obj;
+        item.renderOrder = obj.renderOrder || 0;
+        item.z = camZ - posZ;
+        item.posZ = posZ;
+        item.drawOrder = drawOrder;
+        if (mat.transparent) {
+          transparent.push(item);
+        } else {
+          if (posZ < prevOpaqueZ || (posZ === prevOpaqueZ && drawOrder < prevOpaqueOrder)) opaqueSorted = false;
+          prevOpaqueZ = posZ;
+          prevOpaqueOrder = drawOrder;
+          opaque.push(item);
+        }
       }
 
       // Draw opaque meshes (lower z first, then drawOrder; depth test >= ensures higher z wins)
-      opaque.sort((a, b) => (a.posZ - b.posZ) || (a.drawOrder - b.drawOrder));
-      for (let i = 0; i < opaque.length; i++) {
+      if (!opaqueSorted) opaque.sort((a, b) => (a.posZ - b.posZ) || (a.drawOrder - b.drawOrder));
+      for (let i = 0, len = opaque.length; i < len; i++) {
         this._drawMesh(opaque[i].object, true);
       }
 
       // Draw transparent meshes using GameRenderer's exact transparentSort
       if (this.transparentSort) transparent.sort(this.transparentSort);
       else transparent.sort((a, b) => (b.z - a.z) || (a.drawOrder - b.drawOrder));
-      for (let i = 0; i < transparent.length; i++) {
+      for (let i = 0, len = transparent.length; i < len; i++) {
         this._drawMesh(transparent[i].object, false);
       }
     }
@@ -335,25 +443,23 @@ function installHeadlessShims(THREE) {
       const mat = mesh.material;
       const geom = mesh.geometry;
       const params = geom.parameters;
-      const baseW = params.width;
-      const baseH = params.height;
       const scaleX = mesh.scale.x;
       const scaleY = mesh.scale.y;
       const flipX = scaleX < 0;
       const flipY = scaleY < 0;
-      const w = Math.round(baseW * Math.abs(scaleX));
-      const h = Math.round(baseH * Math.abs(scaleY));
-      const dx = Math.round(mesh.position.x - w / 2);
-      const dy = Math.round(H - mesh.position.y - h / 2);
+      const w = Math.round(params.width * (flipX ? -scaleX : scaleX));
+      const h = Math.round(params.height * (flipY ? -scaleY : scaleY));
+      const dx = Math.round(mesh.position.x - w * 0.5);
+      const dy = Math.round(H - mesh.position.y - h * 0.5);
       const z = mesh.position.z;
 
-      const x0 = Math.max(0, dx);
-      const y0 = Math.max(0, dy);
-      const x1 = Math.min(W, dx + w);
-      const y1 = Math.min(H, dy + h);
+      let x0 = dx < 0 ? 0 : dx;
+      let y0 = dy < 0 ? 0 : dy;
+      let x1 = dx + w > W ? W : dx + w;
+      let y1 = dy + h > H ? H : dy + h;
       if (x0 >= x1 || y0 >= y1) return;
 
-      const fb = this.fb, depth = this.depth, stencil = this.stencil;
+      const fb32 = this.fb32, depth = this.depth;
       const stencilWrite = mat.stencilWrite === true;
       const stencilEqual = stencilWrite && mat.stencilFunc === THREE.EqualStencilFunc;
       const stencilReplace = stencilWrite && mat.stencilZPass === THREE.ReplaceStencilOp;
@@ -363,55 +469,143 @@ function installHeadlessShims(THREE) {
       const map = mat.map;
       if (!map) {
         // Solid color quad (skyBand / splitBackdrops)
-        const s = mat.color.clone().convertLinearToSRGB();
-        const r = Math.round(Math.max(0, Math.min(1, s.r)) * 255);
-        const g = Math.round(Math.max(0, Math.min(1, s.g)) * 255);
-        const b = Math.round(Math.max(0, Math.min(1, s.b)) * 255);
-        for (let py = y0; py < y1; py++) {
-          let idx = py * W + x0;
-          let p = idx * 3;
-          for (let px = x0; px < x1; px++, idx++, p += 3) {
-            if (z < depth[idx]) continue;
-            if (stencilEqual && stencil[idx] !== stencilRef) continue;
-            fb[p] = r; fb[p + 1] = g; fb[p + 2] = b;
-            if (depthWrite) depth[idx] = z;
-            if (stencilReplace) stencil[idx] = stencilRef;
+        const hex = mat.color.getHex();
+        let packed = mat._packedColor;
+        if (mat._packedHex !== hex) {
+          const s = this._tmpColor.copy(mat.color).convertLinearToSRGB();
+          const r = Math.round(Math.max(0, Math.min(1, s.r)) * 255);
+          const g = Math.round(Math.max(0, Math.min(1, s.g)) * 255);
+          const b = Math.round(Math.max(0, Math.min(1, s.b)) * 255);
+          packed = packRgb2C02G(r, g, b);
+          mat._packedHex = hex;
+          mat._packedColor = packed;
+        }
+        if (!stencilEqual && !stencilReplace) {
+          for (let py = y0; py < y1; py++) {
+            let idx = py * W + x0;
+            const end = py * W + x1;
+            for (; idx < end; idx++) {
+              if (z < depth[idx]) continue;
+              fb32[idx] = packed;
+              if (depthWrite) depth[idx] = z;
+            }
+          }
+        } else {
+          const stencil = this.stencil;
+          if (stencilReplace) this.stencilDirty = true;
+          for (let py = y0; py < y1; py++) {
+            let idx = py * W + x0;
+            const end = py * W + x1;
+            for (; idx < end; idx++) {
+              if (z < depth[idx]) continue;
+              if (stencilEqual && stencil[idx] !== stencilRef) continue;
+              fb32[idx] = packed;
+              if (depthWrite) depth[idx] = z;
+              if (stencilReplace) stencil[idx] = stencilRef;
+            }
           }
         }
         return;
       }
 
       const img = map.image;
-      const imgW = img.width, imgH = img.height, src = img.data;
-      // Cache integer source rect on geometry to avoid recomputing from Float32 UVs
+      const imgW = img.width, imgH = img.height;
+      const src32 = getMappedImage32(img);
       let rect = geom._pixelRect;
       if (!rect) {
         const uv = geom.attributes.uv.array;
-        const sx = Math.round(uv[0] * imgW);
-        const sy = Math.round((1 - uv[1]) * imgH);
-        rect = geom._pixelRect = [sx, sy];
+        rect = geom._pixelRect = [Math.round(uv[0] * imgW), Math.round((1 - uv[1]) * imgH)];
       }
       const sx0 = rect[0], sy0 = rect[1];
       const alphaCut = mat.alphaTest > 0 ? Math.round(mat.alphaTest * 255) : (mat.transparent ? 1 : 0);
 
+      // Fast path A: opaque, unflipped, no stencil, no alphaCut (all background metatiles!)
+      if (isOpaque && !flipX && !flipY && !stencilEqual && !stencilReplace && alphaCut === 0 && z >= -1e9) {
+        if (sy0 + y0 - dy < 0) y0 = dy - sy0;
+        if (sy0 + y1 - dy > imgH) y1 = dy + imgH - sy0;
+        if (sx0 + x0 - dx < 0) x0 = dx - sx0;
+        if (sx0 + x1 - dx > imgW) x1 = dx + imgW - sx0;
+        if (x0 >= x1 || y0 >= y1) return;
+        const rowW = x1 - x0;
+        const sxOff = sx0 + x0 - dx;
+        for (let py = y0; py < y1; py++) {
+          let si = (sy0 + py - dy) * imgW + sxOff;
+          let di = py * W + x0;
+          for (let k = 0; k < rowW; k++, si++, di++) {
+            fb32[di] = src32[si];
+            depth[di] = z;
+          }
+        }
+        return;
+      }
+
+      // Fast path B: non-stencil, non-depthWrite textured sprite (almost all sprites & HUD text!)
+      if (!stencilEqual && !stencilReplace && !depthWrite) {
+        const rowW = x1 - x0;
+        if (!flipX && !flipY) {
+          if (sy0 + y0 - dy < 0) y0 = dy - sy0;
+          if (sy0 + y1 - dy > imgH) y1 = dy + imgH - sy0;
+          if (sx0 + x0 - dx < 0) x0 = dx - sx0;
+          if (sx0 + x1 - dx > imgW) x1 = dx + imgW - sx0;
+          if (x0 >= x1 || y0 >= y1) return;
+          const rw = x1 - x0;
+          const sxOff = sx0 + x0 - dx;
+          for (let py = y0; py < y1; py++) {
+            let si = (sy0 + py - dy) * imgW + sxOff;
+            let di = py * W + x0;
+            for (let k = 0; k < rw; k++, si++, di++) {
+              const v = src32[si];
+              if ((v >>> 24) >= alphaCut && z >= depth[di]) {
+                fb32[di] = v;
+              }
+            }
+          }
+          return;
+        }
+        // Flipped sprite without stencil/depthWrite
+        for (let py = y0; py < y1; py++) {
+          const ly = py - dy;
+          const sy = sy0 + (flipY ? h - 1 - ly : ly);
+          if (sy < 0 || sy >= imgH) continue;
+          const srcRow = sy * imgW;
+          let di = py * W + x0;
+          if (flipX) {
+            let sx = sx0 + w - 1 - (x0 - dx);
+            for (let k = 0; k < rowW; k++, sx--, di++) {
+              if (sx < 0 || sx >= imgW) continue;
+              const v = src32[srcRow + sx];
+              if ((v >>> 24) >= alphaCut && z >= depth[di]) fb32[di] = v;
+            }
+          } else {
+            let sx = sx0 + (x0 - dx);
+            for (let k = 0; k < rowW; k++, sx++, di++) {
+              if (sx < 0 || sx >= imgW) continue;
+              const v = src32[srcRow + sx];
+              if ((v >>> 24) >= alphaCut && z >= depth[di]) fb32[di] = v;
+            }
+          }
+        }
+        return;
+      }
+
+      // General path (handles stencilEqual, stencilReplace, depthWrite, flipX, flipY)
+      const stencil = this.stencil;
+      if (stencilReplace) this.stencilDirty = true;
       for (let py = y0; py < y1; py++) {
         const ly = py - dy;
         const sy = sy0 + (flipY ? h - 1 - ly : ly);
         if (sy < 0 || sy >= imgH) continue;
         const srcRow = sy * imgW;
         let idx = py * W + x0;
-        let p = idx * 3;
-        for (let px = x0; px < x1; px++, idx++, p += 3) {
+        for (let px = x0; px < x1; px++, idx++) {
           const lx = px - dx;
           const sx = sx0 + (flipX ? w - 1 - lx : lx);
           if (sx < 0 || sx >= imgW) continue;
-          const si = (srcRow + sx) * 4;
-          if (alphaCut > 0 && src[si + 3] < alphaCut) continue;
+          const v = src32[srcRow + sx];
+          if (alphaCut > 0 && (v >>> 24) < alphaCut) continue;
           if (z < depth[idx]) continue;
           if (stencilEqual && stencil[idx] !== stencilRef) continue;
-          fb[p] = src[si];
-          fb[p + 1] = src[si + 1];
-          fb[p + 2] = src[si + 2];
+          fb32[idx] = v;
           if (depthWrite) depth[idx] = z;
           if (stencilReplace) stencil[idx] = stencilRef;
         }
@@ -419,25 +613,16 @@ function installHeadlessShims(THREE) {
     }
     /** Return the center 240x224x3 RGB24 crop (x in [8..247], y in [8..231]) mapped to 2C02G NTSC RGB. */
     croppedRgb24() {
-      const fb = this.fb, out = this.cropRgb;
+      const fb32 = this.fb32, out = this.cropRgb;
       let dst = 0;
       for (let y = 8; y < 232; y++) {
-        let src = (y * 256 + 8) * 3;
-        const end = src + 240 * 3;
+        let src = y * 256 + 8;
+        const end = src + 240;
         while (src < end) {
-          const r = fb[src], g = fb[src + 1], b = fb[src + 2];
-          const mapped = RGB_TO_2C02G.get((r << 16) | (g << 8) | b);
-          if (mapped) {
-            out[dst] = mapped[0];
-            out[dst + 1] = mapped[1];
-            out[dst + 2] = mapped[2];
-          } else {
-            out[dst] = r;
-            out[dst + 1] = g;
-            out[dst + 2] = b;
-          }
-          src += 3;
-          dst += 3;
+          const v = fb32[src++];
+          out[dst++] = v & 255;
+          out[dst++] = (v >>> 8) & 255;
+          out[dst++] = (v >>> 16) & 255;
         }
       }
       return out;
@@ -584,6 +769,17 @@ function evaluateLocal(cases, outDir, cacheDir, requirePixels, maxFrame) {
   }
 }
 
+function attachFastHeadlessScene(renderer) {
+  const sc = renderer.scene;
+  sc.clear = function () { this.children.length = 0; return this; };
+  sc.add = function (obj) { this.children.push(obj); return this; };
+  sc.remove = function (obj) {
+    const idx = this.children.indexOf(obj);
+    if (idx !== -1) this.children.splice(idx, 1);
+    return this;
+  };
+}
+
 function renderPixelHash(sim, renderer) {
   renderer.render(sim);
   const rgb = renderer.renderer.croppedRgb24();
@@ -624,7 +820,7 @@ function saveRgb24Png(rgb24, outPath) {
   fs.writeFileSync(outPath, PNG.sync.write(png));
 }
 
-function resetConformingSim(s) {
+function resetConformingSim(s, nativeSoundEngine) {
   s.reset(true);
   // Conformance oracle replays inputs with 0-frame input queue latency, odd FrameCounter ($09), GameTimerCtrlTimer=20 (timerFrames=4), and IntervalTimerControl=18 on f=0.
   s.inputs = [];
@@ -635,6 +831,14 @@ function resetConformingSim(s) {
   s.timerFrames = 4;
   s.intervalControl = 18;
   s.alignLifeClock(18);
+  // By f=0 Mario has already run OnGroundStateSub on 1-1 at speed 0 (PlayerAnimTimerSet $070C = 7) and 1-1 overworld music has run 6 NMI ticks.
+  s.playerAnim.timerSet = 7;
+  s.playerAnim.fresh = false;
+  if (nativeSoundEngine) {
+    s.soundRam[0x770] = 1;
+    s.soundRam[0xfb] = 1;
+    for (let i = 0; i < 6; i++) nativeSoundEngine(s.soundRam);
+  }
   s.hud.seed({score: '000000', coins: '00', time: '400'});
   s.random.bytes = [0x7c, 0x68, 0x90, 0x41, 0x61, 0xe3, 0x20];
   s.random.prev = [0xf8, 0xd1, 0x20, 0x82, 0xc3, 0xc6, 0x41];
@@ -656,6 +860,7 @@ function buildRenderFrames(trace, firstWanted, lastWanted, computePixels, render
   return renderFrames;
 }
 
+let _nativeSoundEngine = null;
 function replayAndWriteTrace({sim, startF, startFrameHash = null, inputsRle, data, caseId, outDir, maxFrame, renderer, computePixels, savePngPath, savePngFrame}) {
   const wantedFrames = new Set(data.trace.map((t) => t.f));
   const firstWanted = data.trace.length ? data.trace[0].f : startF;
@@ -699,7 +904,7 @@ function replayAndWriteTrace({sim, startF, startFrameHash = null, inputsRle, dat
       f = nextF;
       frames++;
       if (sim.phase === 'gameover' && (f & 3) === 0) {
-        resetConformingSim(sim);
+        resetConformingSim(sim, _nativeSoundEngine);
       }
       if (wantedFrames.has(f)) {
         let pxSha4 = null;
@@ -757,7 +962,7 @@ async function runPrefixGroup({game, prefixInfo, branches, includePrefix, cacheD
   const stopFrame = Math.min(maxFrame, Math.max(maxBranchFrame, prefixLastWanted));
 
   const sim = new Simulation(levels);
-  resetConformingSim(sim);
+  resetConformingSim(sim, _nativeSoundEngine);
 
   const prefixOutLines = [];
   const hashByFrame = new Map();
@@ -815,7 +1020,7 @@ async function runPrefixGroup({game, prefixInfo, branches, includePrefix, cacheD
       f = nextF;
       frames++;
       if (sim.phase === 'gameover' && (f & 3) === 0) {
-        resetConformingSim(sim);
+        resetConformingSim(sim, _nativeSoundEngine);
       }
       if (includePrefix && f <= prefixLastWanted) {
         if (prefixWanted.has(f)) {
@@ -851,7 +1056,7 @@ async function main() {
   const tier = opts.tier === 'all' ? '' : (opts.tier || (opts.case ? '' : 'smoke'));
   const targetCase = opts.case || '';
   const maxFrame = opts['max-frame'] !== undefined ? Number(opts['max-frame']) : Infinity;
-  const outDir = path.resolve(ROOT, opts['out-dir'] || '.tmp_conformance_traces');
+  const outDir = path.resolve(ROOT, opts['traces-dir'] || opts['out-dir'] || '.tmp_conformance_traces');
   const cacheDir = path.join(outDir, '.cache');
   const computePixels = !opts['no-pixels'];
   const savePngPath = opts['save-png'] || '';
@@ -1000,12 +1205,15 @@ async function main() {
     const THREE = await import('three');
     const SoftwareWebGLRenderer = installHeadlessShims(THREE);
     const {Simulation} = await import('../games/smb/src/simulation.ts');
+    const {nativeSoundEngine} = await import('../games/smb/src/native-nmi-timing.ts');
+    _nativeSoundEngine = nativeSoundEngine;
     const {observedLevels} = await import('../games/smb/src/levels.ts');
     const {GameRenderer} = await import('../games/smb/src/renderer.ts');
     const levels = observedLevels();
     let renderer = null;
     if (computePixels || savePngPath) {
       renderer = new GameRenderer({}, new SoftwareWebGLRenderer());
+      attachFastHeadlessScene(renderer);
       await renderer.load();
     }
     let totalFramesSimulated = 0;
@@ -1028,12 +1236,15 @@ async function main() {
   const THREE = await import('three');
   const SoftwareWebGLRenderer = installHeadlessShims(THREE);
   const {Simulation} = await import('../games/smb/src/simulation.ts');
+  const {nativeSoundEngine} = await import('../games/smb/src/native-nmi-timing.ts');
+  _nativeSoundEngine = nativeSoundEngine;
   const {observedLevels} = await import('../games/smb/src/levels.ts');
   const {GameRenderer} = await import('../games/smb/src/renderer.ts');
   const levels = observedLevels();
   let renderer = null;
   if (computePixels) {
     renderer = new GameRenderer({}, new SoftwareWebGLRenderer());
+    attachFastHeadlessScene(renderer);
     await renderer.load();
   }
   process.on('message', async (msg) => {
@@ -1063,7 +1274,7 @@ async function main() {
 async function runOneCase({game, c, cacheDir, outDir, maxFrame, Simulation, levels, renderer, computePixels, savePngPath, savePngFrame}) {
   const data = await loadCase(game, c, cacheDir);
   const sim = new Simulation(levels);
-  resetConformingSim(sim);
+  resetConformingSim(sim, _nativeSoundEngine);
   return replayAndWriteTrace({
     sim,
     startF: 0,
