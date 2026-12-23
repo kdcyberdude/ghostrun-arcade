@@ -12,10 +12,11 @@ import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type {Part} from './kit.js';
+import type {FloorSupport} from './layout.js';
 import {toyUniforms} from './toy-uniforms.js';
 import {getToyPbrSet} from './toy-materials.js';
 
-const BASE = import.meta.env.BASE_URL + 'assets3d/diorama/';
+const BASE = (import.meta.env?.BASE_URL ?? '/') + 'assets3d/diorama/';
 const loader = new THREE.TextureLoader();
 const gltfLoader = new GLTFLoader();
 const texCache = new Map<string, THREE.Texture>();
@@ -2119,76 +2120,147 @@ const rand = (seed: number) => () => {
  return seed / 4294967296;
 };
 
+const PANORAMA_EXTRA_BOT = 2.6;
+
+/**
+ * Add ground-edge apron quads STRICTLY over contiguous solid-floor spans (never bridging pits!).
+ * Pit-facing ends are inset by 0.05 tiles and softly feathered so cliff walls stay razor-clean.
+ */
+function addSegmentedApron(
+ g: THREE.Group,
+ floor: FloorSupport | undefined,
+ x0: number,
+ x1: number,
+ depth: number,
+ yPos: number,
+ zPos: number,
+ mat: THREE.ShaderMaterial,
+): void {
+ const spans = floor ? floor.spans(x0 - 20, x1 + 20) : [{ x0: x0 - 20, x1: x1 + 20, leftPit: false, rightPit: false }];
+ const geos: THREE.BufferGeometry[] = [];
+ for (const sp of spans) {
+  const s0 = sp.leftPit ? sp.x0 + 0.05 : sp.x0;
+  const s1 = sp.rightPit ? sp.x1 - 0.05 : sp.x1;
+  const w = s1 - s0;
+  if (w <= 0.15) continue;
+  const seg = new THREE.PlaneGeometry(w, depth, 1, 1);
+  seg.rotateX(-Math.PI / 2);
+  seg.translate((s0 + s1) * 0.5, yPos, zPos);
+  // Encode per-segment [s0, s1, leftPit, rightPit] in a vertex attribute so one draw call handles all segments!
+  const count = seg.attributes.position.count;
+  const bounds = new Float32Array(count * 4);
+  for (let i = 0; i < count; i++) {
+   bounds[i * 4] = s0;
+   bounds[i * 4 + 1] = s1;
+   bounds[i * 4 + 2] = sp.leftPit ? 1.0 : 0.0;
+   bounds[i * 4 + 3] = sp.rightPit ? 1.0 : 0.0;
+  }
+  seg.setAttribute('aSpan', new THREE.BufferAttribute(bounds, 4));
+  geos.push(seg);
+ }
+ if (!geos.length) return;
+ const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false)!;
+ if (geos.length > 1) for (const geo of geos) geo.dispose();
+ g.add(new THREE.Mesh(merged, mat));
+}
+
+const APRON_VS = `
+ attribute vec4 aSpan;
+ varying vec2 vUv;
+ varying vec3 vW;
+ varying vec4 vSpan;
+ void main(){
+  vUv = uv;
+  vSpan = aSpan;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vW = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+ }`;
+
+const APRON_EDGE_FADE_GLSL = `
+ float pitFade = 1.0;
+ if (vSpan.z > 0.5) pitFade *= smoothstep(0.0, 0.22, vW.x - vSpan.x);
+ if (vSpan.w > 0.5) pitFade *= smoothstep(0.0, 0.22, vSpan.y - vW.x);
+`;
+
 /**
  * Build the Hybrid 2.5D Photorealistic Diorama Backdrop for World 1-1 Overworld.
  */
-export function buildW1DioramaBackdrop(x0: number, x1: number, high: boolean): THREE.Group {
+export function buildW1DioramaBackdrop(x0: number, x1: number, high: boolean, floor?: FloorSupport): THREE.Group {
  const g = new THREE.Group();
  const tex = getDioramaTex('w1_bg_panorama.jpg');
  const totalW = x1 - x0 + 140;
  const panH = 26.0;
+ const yPos = high ? 4.8 : 7.05;
+ const yBot = yPos - panH * 0.5;
  const panTileW = panH * (32 / 9);
- const panGeo = new THREE.PlaneGeometry(totalW, panH, 1, 1);
+ const fullH = panH + PANORAMA_EXTRA_BOT;
+ const panGeo = new THREE.PlaneGeometry(totalW, fullH, 1, 1);
  const panMat = new THREE.ShaderMaterial({
   uniforms: {
    uMap: { value: tex ?? null },
-   uRepX: { value: totalW / panTileW },
+   uPanTileW: { value: panTileW },
+   uYBot: { value: yBot },
+   uPanH: { value: panH },
    uToyTime: toyUniforms.uToyTime,
   },
   depthWrite: true,
-  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  vertexShader: 'varying vec3 vW;void main(){vW=(modelMatrix*vec4(position,1.0)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
   fragmentShader: `
    uniform sampler2D uMap;
-   uniform float uRepX,uToyTime;
-   varying vec2 vUv;
+   uniform float uPanTileW,uYBot,uPanH,uToyTime;
+   varying vec3 vW;
    ${INV_ACES_GLSL}
    void main(){
-    vec2 uv=vec2(vUv.x*uRepX,vUv.y);
+    float origV=(vW.y-uYBot)/uPanH;
+    float sampleV=clamp(abs(origV),0.001,0.999);
+    vec2 uv=vec2(vW.x/uPanTileW,sampleV);
     vec3 s=texture2D(uMap,uv).rgb;
     vec3 col=invACES(s);
     gl_FragColor=vec4(col,1.0);
    }`,
  });
  const pan = new THREE.Mesh(panGeo, panMat);
- pan.position.set((x0 + x1) * 0.5, high ? 4.8 : 7.05, -22.0);
+ pan.position.set((x0 + x1) * 0.5, yPos - PANORAMA_EXTRA_BOT * 0.5, -22.0);
  pan.renderOrder = 50; // Draw opaque distant panorama AFTER foreground tiles so Early-Z/TBDR HSR skips occluded background pixels!
  g.add(pan);
 
  if (!high) {
   const gsAlb = getDioramaTex('w1_grass_surface_albedo.jpg');
-  const apronW = x1 - x0 + 40;
-  const apronGeo = new THREE.PlaneGeometry(apronW, 1.25, 1, 1);
-  apronGeo.rotateX(-Math.PI / 2);
   const apronMat = new THREE.ShaderMaterial({
    uniforms: {
     uMap: { value: gsAlb ?? null },
-    uRepX: { value: apronW / 2.2 },
    },
    transparent: true,
    depthWrite: false,
-   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+   vertexShader: APRON_VS,
    fragmentShader: `
     uniform sampler2D uMap;
-    uniform float uRepX;
     varying vec2 vUv;
+    varying vec3 vW;
+    varying vec4 vSpan;
     ${INV_ACES_GLSL}
     void main(){
-     vec2 uv=vec2(vUv.x*uRepX,vUv.y*1.2);
+     vec2 uv=vec2(vW.x/2.2,vUv.y*1.2);
      vec3 s=texture2D(uMap,uv).rgb;
      vec3 col=invACES(s)*vec3(0.76,0.84,0.72);
-     float alpha=1.0-smoothstep(0.05,0.82,vUv.y);
+     ${APRON_EDGE_FADE_GLSL}
+     float alpha=(1.0-smoothstep(0.05,0.82,vUv.y))*pitFade;
      gl_FragColor=vec4(col,alpha);
     }`,
   });
-  const apron = new THREE.Mesh(apronGeo, apronMat);
-  apron.position.set((x0 + x1) * 0.5, 1.985, -1.08);
-  g.add(apron);
+  addSegmentedApron(g, floor, x0, x1, 1.25, 1.985, -1.08, apronMat);
 
-  // Cozy sunlit Pixar grass tufts nestled cleanly right along the back rim of Mario's lawn!
+  // Cozy sunlit Pixar grass tufts nestled cleanly right along the back rim of Mario's lawn (never floating over pits!).
   const r = rand(101);
   for (let x = x0 + 8; x < x1 - 8; x += 5.2 + r() * 4.2) {
-   const tuft = makeDioramaPropMesh('prop_w1_tuft.png', 0.48 + r() * 0.24, 0.36 + r() * 0.18, 0.032, 2.2, false, r() > 0.5);
-   tuft.position.set(x, 1.98, -0.52 - r() * 0.30);
+   const w = 0.48 + r() * 0.24;
+   const h = 0.36 + r() * 0.18;
+   const flip = r() > 0.5;
+   const z = -0.52 - r() * 0.30;
+   if (floor && !floor.hasGround(x, 0.55)) continue;
+   const tuft = makeDioramaPropMesh('prop_w1_tuft.png', w, h, 0.032, 2.2, false, flip);
+   tuft.position.set(x, 1.98, z);
    g.add(tuft);
   }
  }
@@ -2200,28 +2272,32 @@ export function buildW1DioramaBackdrop(x0: number, x1: number, high: boolean): T
  * Build the Hybrid 2.5D Photorealistic Diorama Backdrop for World 2-2 Underwater Coral Reef:
  *  - Seamless 32:9 Pixar reef panorama with rippling ocean surface & cathedral god-rays
  *  - Lush grounded 2-3-species miniature coral gardens embedded solidly ON TOP of the verdigris brick ledge
- *    (ZERO floating mid-air props over the sand, ZERO dark rectangular shadow-quad halos, ZERO pasted 2D wall stickers!)
+ *    (ZERO floating mid-air props over the sand or pits, ZERO dark rectangular shadow-quad halos, ZERO pasted 2D wall stickers!)
  *  - Rising glossy pearl swim bubbles!
  */
-export function buildW2DioramaBackdrop(x0: number, x1: number): THREE.Group {
+export function buildW2DioramaBackdrop(x0: number, x1: number, floor?: FloorSupport): THREE.Group {
  const g = new THREE.Group();
  const tex = getDioramaTex('w2_bg_panorama.jpg');
  const totalW = x1 - x0 + 140;
  const panH = 24.4;
+ const yPos = 6.55;
+ const yBot = yPos - panH * 0.5;
  const panTileW = panH * (32 / 9);
- const panGeo = new THREE.PlaneGeometry(totalW, panH, 1, 1);
+ const fullH = panH + PANORAMA_EXTRA_BOT;
+ const panGeo = new THREE.PlaneGeometry(totalW, fullH, 1, 1);
  const panMat = new THREE.ShaderMaterial({
   uniforms: {
    uMap: { value: tex ?? null },
-   uRepX: { value: totalW / panTileW },
+   uPanTileW: { value: panTileW },
+   uYBot: { value: yBot },
+   uPanH: { value: panH },
    uToyTime: toyUniforms.uToyTime,
   },
   depthWrite: true,
-  vertexShader: 'varying vec2 vUv;varying vec3 vW;void main(){vUv=uv;vW=(modelMatrix*vec4(position,1.0)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  vertexShader: 'varying vec3 vW;void main(){vW=(modelMatrix*vec4(position,1.0)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
   fragmentShader: `
    uniform sampler2D uMap;
-   uniform float uRepX,uToyTime;
-   varying vec2 vUv;
+   uniform float uPanTileW,uYBot,uPanH,uToyTime;
    varying vec3 vW;
    ${INV_ACES_GLSL}
    float caust(vec2 p,float t){
@@ -2232,23 +2308,25 @@ export function buildW2DioramaBackdrop(x0: number, x1: number): THREE.Group {
     return clamp(pow(1.0-clamp(w1,0.0,1.0),14.0)*0.65+pow(1.0-clamp(w2,0.0,1.0),14.0)*0.55,0.0,1.0);
    }
    void main(){
-    float topMask=smoothstep(0.76,0.96,vUv.y);
-    float rip=sin(vUv.x*uRepX*28.0+uToyTime*2.1+sin(vUv.y*22.0)*1.2)*0.0022*topMask;
-    vec2 uv=vec2(vUv.x*uRepX+rip,clamp(vUv.y+rip*0.6,0.001,0.999));
+    float origV=(vW.y-uYBot)/uPanH;
+    float baseV=clamp(abs(origV),0.001,0.999);
+    float topMask=smoothstep(0.76,0.96,origV);
+    float rip=sin((vW.x/uPanTileW)*28.0+uToyTime*2.1+sin(baseV*22.0)*1.2)*0.0022*topMask;
+    vec2 uv=vec2(vW.x/uPanTileW+rip,clamp(baseV+rip*0.6,0.001,0.999));
     vec3 s=texture2D(uMap,uv).rgb;
     vec3 col=invACES(s);
-    float floorMask=smoothstep(0.50,0.12,vUv.y);
+    float floorMask=smoothstep(0.50,0.12,baseV);
     float cw=caust(vec2(vW.x*0.32+uToyTime*0.04,vW.y*0.34),uToyTime*0.46);
     col+=vec3(0.24,0.78,0.88)*cw*0.18*floorMask;
     float ray1=pow(0.5+0.5*sin((vW.x*0.38+vW.y*0.24)+uToyTime*0.55),3.2);
     float ray2=pow(0.5+0.5*sin((vW.x*0.62-vW.y*0.18)-uToyTime*0.35),4.0);
-    float beamMask=smoothstep(0.32,0.90,vUv.y);
+    float beamMask=smoothstep(0.32,0.90,origV);
     col+=vec3(0.18,0.54,0.64)*(ray1*0.22+ray2*0.12)*beamMask;
     gl_FragColor=vec4(col,1.0);
    }`,
  });
  const pan = new THREE.Mesh(panGeo, panMat);
- pan.position.set((x0 + x1) * 0.5, 6.55, -20.0);
+ pan.position.set((x0 + x1) * 0.5, yPos - PANORAMA_EXTRA_BOT * 0.5, -20.0);
  pan.renderOrder = 50; // Draw opaque distant panorama AFTER foreground tiles so Early-Z/TBDR HSR skips occluded background pixels!
  g.add(pan);
 
@@ -2270,7 +2348,9 @@ export function buildW2DioramaBackdrop(x0: number, x1: number): THREE.Group {
    const sc = (k === 0 ? 0.88 : 0.68) + r() * 0.24;
    const dx = (k - (clusterSize - 1) * 0.5) * (0.72 + r() * 0.28);
    const z = -0.18 - k * 0.05 - r() * 0.04;
-   const prop = makeDioramaPropMesh(sp.file, sp.w * sc, sp.h * sc, sp.sway, sp.speed, true, r() > 0.5);
+   const flip = r() > 0.5;
+   if (floor && !floor.hasGround(x + dx, sp.w * sc * 0.45)) continue;
+   const prop = makeDioramaPropMesh(sp.file, sp.w * sc, sp.h * sc, sp.sway, sp.speed, true, flip);
    prop.position.set(x + dx, 2.015, z);
    g.add(prop);
    // Tight grounded dark-teal contact AO strictly inside z in [-0.44, +0.44] (never overhangs onto sand!)
@@ -2334,7 +2414,7 @@ export function buildW2DioramaBackdrop(x0: number, x1: number): THREE.Group {
  return g;
 }
 
-/** Helper: seamless 32:9 diorama panorama plane with invACES color fidelity & optional subtle shimmer. */
+/** Helper: seamless 32:9 diorama panorama plane with invACES color fidelity, bottom-skirt pit coverage, & optional subtle shimmer. */
 function makePanoramaPlane(
  texFile: string,
  x0: number,
@@ -2347,11 +2427,13 @@ function makePanoramaPlane(
  const tex = getDioramaTex(texFile);
  const totalW = x1 - x0 + 180;
  const panTileW = panH * (32 / 9);
- const panGeo = new THREE.PlaneGeometry(totalW, panH, 1, 1);
+ const yBot = yPos - panH * 0.5;
+ const fullH = panH + PANORAMA_EXTRA_BOT;
+ const panGeo = new THREE.PlaneGeometry(totalW, fullH, 1, 1);
  const glowGlsl = extraGlow
   ? `
     float pulse = 0.5 + 0.5 * sin(uToyTime * ${extraGlow.speed.toFixed(2)} + contX * 0.25);
-    float mask = ${extraGlow.bottomBias ? 'smoothstep(0.42, 0.04, vUv.y)' : 'smoothstep(0.45, 0.92, vUv.y)'};
+    float mask = ${extraGlow.bottomBias ? 'smoothstep(0.42, 0.04, sampleV)' : 'smoothstep(0.45, 0.92, origV)'};
     col += vec3(${extraGlow.color[0].toFixed(3)}, ${extraGlow.color[1].toFixed(3)}, ${extraGlow.color[2].toFixed(3)}) * pulse * mask;
    `
   : '';
@@ -2359,21 +2441,24 @@ function makePanoramaPlane(
   uniforms: {
    uMap: { value: tex ?? null },
    uPanTileW: { value: panTileW },
+   uYBot: { value: yBot },
+   uPanH: { value: panH },
    uToyTime: toyUniforms.uToyTime,
    uPanBlur: toyUniforms.uPanBlur,
    uLoopScrollTiles: toyUniforms.uLoopScrollTiles,
   },
   depthWrite: true,
-  vertexShader: 'varying vec2 vUv;varying vec3 vW;void main(){vUv=uv;vW=(modelMatrix*vec4(position,1.0)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  vertexShader: 'varying vec3 vW;void main(){vW=(modelMatrix*vec4(position,1.0)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
   fragmentShader: `
    uniform sampler2D uMap;
-   uniform float uPanTileW,uToyTime,uPanBlur,uLoopScrollTiles;
-   varying vec2 vUv;
+   uniform float uPanTileW,uYBot,uPanH,uToyTime,uPanBlur,uLoopScrollTiles;
    varying vec3 vW;
    ${INV_ACES_GLSL}
    void main(){
     float contX=vW.x+uLoopScrollTiles;
-    vec2 uv=vec2(contX/uPanTileW,vUv.y);
+    float origV=(vW.y-uYBot)/uPanH;
+    float sampleV=clamp(abs(origV),0.001,0.999);
+    vec2 uv=vec2(contX/uPanTileW,sampleV);
     vec3 s=texture2D(uMap,uv,uPanBlur).rgb;
     vec3 col=invACES(s);
     ${glowGlsl}
@@ -2381,7 +2466,7 @@ function makePanoramaPlane(
    }`,
  });
  const pan = new THREE.Mesh(panGeo, panMat);
- pan.position.set((x0 + x1) * 0.5, yPos, zPos);
+ pan.position.set((x0 + x1) * 0.5, yPos - PANORAMA_EXTRA_BOT * 0.5, zPos);
  pan.renderOrder = 50; // Draw opaque distant panorama AFTER foreground tiles so Early-Z/TBDR HSR skips occluded background pixels!
  return pan;
 }
@@ -2452,16 +2537,19 @@ function makeAmbientParticles(
 }
 
 /** Underground Crystal Cavern Diorama (Photo 4): seamless cavern panorama, glowing amethyst/cyan crystals & sunbeam dust motes! */
-export function buildUgDioramaBackdrop(x0: number, x1: number, root: THREE.Group): THREE.Group {
+export function buildUgDioramaBackdrop(x0: number, x1: number, root: THREE.Group, floor?: FloorSupport): THREE.Group {
  const g = new THREE.Group();
  g.add(makePanoramaPlane('ug_bg_panorama.jpg', x0, x1, 23.6, 7.1, -19.5));
 
- // Grounded glowing amethyst & cyan crystal clusters tucked cleanly behind Mario's cavern floor rim
+ // Grounded glowing amethyst & cyan crystal clusters tucked cleanly behind Mario's cavern floor rim (never floating over pits!)
  const r = rand(402);
  const lights: { x: number; y: number; z: number; color: number; power: number }[] = [];
  for (let x = x0 + 6; x < x1 - 6; x += 6.2 + r() * 4.8) {
   const isCyan = r() > 0.48;
   const sc = 0.85 + r() * 0.55;
+  const flip = r() > 0.5;
+  const z = -0.82 - r() * 0.55;
+  if (floor && !floor.hasGround(x, 0.72 * sc)) continue;
   const prop = makeDioramaPropMesh(
    isCyan ? 'prop_crystal_cyan.png' : 'prop_crystal_amethyst.png',
    1.35 * sc,
@@ -2469,9 +2557,9 @@ export function buildUgDioramaBackdrop(x0: number, x1: number, root: THREE.Group
    0.0,
    1.0,
    false,
-   r() > 0.5,
+   flip,
   );
-  prop.position.set(x, 1.98, -0.82 - r() * 0.55);
+  prop.position.set(x, 1.98, z);
   g.add(prop);
   lights.push({ x, y: 3.4, z: -0.6, color: isCyan ? 0x52e0ff : 0xc068ff, power: 4.5 });
  }
@@ -2495,29 +2583,32 @@ export function buildCastleDioramaBackdrop(x0: number, x1: number, root: THREE.G
 }
 
 /** Starry Winter Night Diorama (Photo 3): full-moon nebula sky, snow-capped eye-hills, snow apron & drifting snowflakes! */
-export function buildNightDioramaBackdrop(x0: number, x1: number, high: boolean): THREE.Group {
+export function buildNightDioramaBackdrop(x0: number, x1: number, high: boolean, floor?: FloorSupport): THREE.Group {
  const g = new THREE.Group();
  g.add(makePanoramaPlane('night_bg_panorama.jpg', x0, x1, 25.4, high ? 5.0 : 7.05, -22.0));
  if (!high) {
-  const apronW = x1 - x0 + 40;
-  const apronGeo = new THREE.PlaneGeometry(apronW, 1.4, 1, 1);
-  apronGeo.rotateX(-Math.PI / 2);
   const apronMat = new THREE.ShaderMaterial({
    transparent: true,
    depthWrite: false,
-   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-   fragmentShader: 'varying vec2 vUv;void main(){float a=1.0-smoothstep(0.05,0.85,vUv.y);gl_FragColor=vec4(0.56,0.68,0.86,a*0.85);}',
+   vertexShader: APRON_VS,
+   fragmentShader: `
+    varying vec2 vUv;
+    varying vec3 vW;
+    varying vec4 vSpan;
+    void main(){
+     ${APRON_EDGE_FADE_GLSL}
+     float a=(1.0-smoothstep(0.05,0.85,vUv.y))*0.85*pitFade;
+     gl_FragColor=vec4(0.56,0.68,0.86,a);
+    }`,
   });
-  const apron = new THREE.Mesh(apronGeo, apronMat);
-  apron.position.set((x0 + x1) * 0.5, 1.985, -1.12);
-  g.add(apron);
+  addSegmentedApron(g, floor, x0, x1, 1.4, 1.985, -1.12, apronMat);
  }
  g.add(makeAmbientParticles(x0, x1, Math.min(220, Math.round((x1 - x0) * 1.2)), 'snow', 301));
  return g;
 }
 
 /** Sunny Snow Day (Photo 5) & Frosty Alpine Twilight (Photo 6) Diorama: crisp alpine vistas & falling snow! */
-export function buildSnowDioramaBackdrop(x0: number, x1: number, high: boolean, twilight: boolean): THREE.Group {
+export function buildSnowDioramaBackdrop(x0: number, x1: number, high: boolean, twilight: boolean, floor?: FloorSupport): THREE.Group {
  const g = new THREE.Group();
  g.add(
   makePanoramaPlane(
@@ -2530,18 +2621,21 @@ export function buildSnowDioramaBackdrop(x0: number, x1: number, high: boolean, 
   ),
  );
  if (!high && !twilight) {
-  const apronW = x1 - x0 + 40;
-  const apronGeo = new THREE.PlaneGeometry(apronW, 1.4, 1, 1);
-  apronGeo.rotateX(-Math.PI / 2);
   const apronMat = new THREE.ShaderMaterial({
    transparent: true,
    depthWrite: false,
-   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-   fragmentShader: 'varying vec2 vUv;void main(){float a=1.0-smoothstep(0.05,0.85,vUv.y);gl_FragColor=vec4(0.84,0.92,0.99,a*0.88);}',
+   vertexShader: APRON_VS,
+   fragmentShader: `
+    varying vec2 vUv;
+    varying vec3 vW;
+    varying vec4 vSpan;
+    void main(){
+     ${APRON_EDGE_FADE_GLSL}
+     float a=(1.0-smoothstep(0.05,0.85,vUv.y))*0.88*pitFade;
+     gl_FragColor=vec4(0.84,0.92,0.99,a);
+    }`,
   });
-  const apron = new THREE.Mesh(apronGeo, apronMat);
-  apron.position.set((x0 + x1) * 0.5, 1.985, -1.12);
-  g.add(apron);
+  addSegmentedApron(g, floor, x0, x1, 1.4, 1.985, -1.12, apronMat);
  }
  g.add(makeAmbientParticles(x0, x1, Math.min(240, Math.round((x1 - x0) * 1.35)), 'snow', twilight ? 603 : 501));
  return g;
@@ -2556,34 +2650,31 @@ export function buildOceanDioramaBackdrop(x0: number, x1: number): THREE.Group {
 }
 
 /** World 8 Golden-Crimson Sunset Valley Diorama (8-1, 8-2, 8-3): dramatic sunset clouds, silhouetted fortress towers & warm grass! */
-export function buildDuskDioramaBackdrop(x0: number, x1: number, high: boolean): THREE.Group {
+export function buildDuskDioramaBackdrop(x0: number, x1: number, high: boolean, floor?: FloorSupport): THREE.Group {
  const g = new THREE.Group();
  g.add(makePanoramaPlane('dusk_bg_panorama.jpg', x0, x1, 26.0, high ? 5.0 : 7.05, -22.0));
  if (!high) {
   const gsAlb = getDioramaTex('w1_grass_surface_albedo.jpg');
-  const apronW = x1 - x0 + 40;
-  const apronGeo = new THREE.PlaneGeometry(apronW, 1.25, 1, 1);
-  apronGeo.rotateX(-Math.PI / 2);
   const apronMat = new THREE.ShaderMaterial({
-   uniforms: { uMap: { value: gsAlb ?? null }, uRepX: { value: apronW / 2.2 } },
+   uniforms: { uMap: { value: gsAlb ?? null } },
    transparent: true,
    depthWrite: false,
-   vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+   vertexShader: APRON_VS,
    fragmentShader: `
     uniform sampler2D uMap;
-    uniform float uRepX;
     varying vec2 vUv;
+    varying vec3 vW;
+    varying vec4 vSpan;
     ${INV_ACES_GLSL}
     void main(){
-     vec2 uv=vec2(vUv.x*uRepX,vUv.y*1.2);
+     vec2 uv=vec2(vW.x/2.2,vUv.y*1.2);
      vec3 col=invACES(texture2D(uMap,uv).rgb)*vec3(0.72,0.62,0.44);
-     float alpha=1.0-smoothstep(0.05,0.82,vUv.y);
+     ${APRON_EDGE_FADE_GLSL}
+     float alpha=(1.0-smoothstep(0.05,0.82,vUv.y))*pitFade;
      gl_FragColor=vec4(col,alpha);
     }`,
   });
-  const apron = new THREE.Mesh(apronGeo, apronMat);
-  apron.position.set((x0 + x1) * 0.5, 1.985, -1.08);
-  g.add(apron);
+  addSegmentedApron(g, floor, x0, x1, 1.25, 1.985, -1.08, apronMat);
  }
  return g;
 }

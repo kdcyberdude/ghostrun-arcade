@@ -397,7 +397,7 @@ export class World{
    // A hard block carrying a cannon barrel is drawn as the blaster's skull pedestal (8-2's brick row), so the column is one piece as in the 2D picture.
    case 'hard':if(s.tiles.get(`${col},${row-1}`)===100){this.pool('block_hard',theme,palette,undefined,1,'cannon').add(this.m.makeTranslation(col+0.5,14.5-row,0));break;}
     put('block_hard',col+0.5,14.5-row);
-    if((this.visualTheme==='ground'||this.visualTheme==='dusk'||this.visualTheme==='night'||this.visualTheme==='snow'||this.visualTheme==='snowTwilight')&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'){
+    if((this.visualTheme==='ground'||this.visualTheme==='dusk'||this.visualTheme==='night'||this.visualTheme==='snow'||this.visualTheme==='snowTwilight')&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'&&kindOf(s.tiles.get(`${col+1},${row+1}`)??0)==='ground'){
      this.pool('stair_shadow',theme,palette).add(this.m.makeTranslation(col+0.5,14.0-row,0));
     }
     break;
@@ -418,7 +418,7 @@ export class World{
     }else if(isPipeBody(id)){
      putPipe('pipe_body',col+1,14.5-row);
      if(row>=14)putPipe('pipe_body',col+1,14.5-15);
-     if(outdoorPipe&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'){
+     if(outdoorPipe&&kindOf(s.tiles.get(`${col-1},${row+1}`)??0)==='ground'&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'&&kindOf(s.tiles.get(`${col+1},${row+1}`)??0)==='ground'&&kindOf(s.tiles.get(`${col+2},${row+1}`)??0)==='ground'){
       this.pool('pipe_shadow',theme,palette).add(this.m.makeTranslation(col+1,14.0-row,0));
      }
     }
@@ -427,7 +427,7 @@ export class World{
      if(id===21&&left!==20&&left!==21){
       putPipe('pipe_body',col,14.5-row);
       if(row>=14)putPipe('pipe_body',col,14.5-15);
-      if(outdoorPipe&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'){
+      if(outdoorPipe&&kindOf(s.tiles.get(`${col-2},${row+1}`)??0)==='ground'&&kindOf(s.tiles.get(`${col-1},${row+1}`)??0)==='ground'&&kindOf(s.tiles.get(`${col},${row+1}`)??0)==='ground'&&kindOf(s.tiles.get(`${col+1},${row+1}`)??0)==='ground'){
        this.pool('pipe_shadow',theme,palette).add(this.m.makeTranslation(col,14.0-row,0));
       }
      }else if((id===17||id===19)&&left!==16&&left!==18){
@@ -516,8 +516,9 @@ export class World{
     if(this.statics){this.group.remove(this.statics);disposeGroup(this.statics);}
     const look=areaLook(s.area),visualTheme=resolveVisualTheme(s.level.id,s.area.id,s.area.theme,look.night,look.snow);
     this.snowLook=look.snow;this.nightLook=look.night;this.visualTheme=visualTheme;this.fastPools.clear();
-    this.statics=buildStatics(analyseArea(s.area),visualTheme,this.kit,look.snow);
-    const bd=buildBackdrop(visualTheme,s.area.width,undefined,s.area.id,s.level.id,look.snow,this.kit);
+    const layout=analyseArea(s.area);
+    this.statics=buildStatics(layout,visualTheme,this.kit,look.snow);
+    const bd=buildBackdrop(visualTheme,s.area.width,undefined,s.area.id,s.level.id,look.snow,this.kit,layout.floor);
     this.statics.add(bd);batchStaticDioramaGroup(this.statics);this.group.add(this.statics);
     this.spots=(bd.userData.lights as LightSpot[]|undefined)??[];
     // Use a single fixed lamp count (4) for ALL castle & underground areas (0 for outdoor/water) so NUM_POINT_LIGHTS has only 2 permutations across all 32 levels (zero mid-level shader recompiles!).

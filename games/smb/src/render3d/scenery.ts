@@ -273,6 +273,7 @@ export function buildStatics(layout:Layout,theme:string,kit?:Kit,snow=false):THR
    if(c.kind==='hill'||c.kind==='cloud')continue;
    const grp=new THREE.Group();
    const z=c.kind==='bush'?-0.76:-1.02;
+   const onGroundRow=c.row1===12;
    if(c.kind==='bush'){
     const count=isSnowBiome?1:(w>=4?3:w>=2.5?2:1);
     const tints=theme==='dusk'?[0xffe0b2,0xf0cca0,0xe6be94]:isSnowBiome?(theme==='night'?[0xb6d0f4]:[0xffffff]):[0xffffff,0xeef6e0,0xdcecd0];
@@ -282,24 +283,33 @@ export function buildStatics(layout:Layout,theme:string,kit?:Kit,snow=false):THR
      const bh=isSnowBiome?(1.15+(seed%9)*0.025):hVar*(0.94+(seed%13)*0.012);
      const bw=isSnowBiome?(bh*1.58):bh*(1.22+(seed%7)*0.032);
      const bx=(count===1?0:(i/(count-1)-0.5)*(w*0.52)+(i===1?0.06:-0.04));
+     const wx=x+bx;
+     if(onGroundRow&&!layout.floor.hasGround(wx,0.32))continue;
      const flip=((seed+i)&1)===1;
      const file=isSnowBiome?'prop_snow_bush_fence.png':'prop_w1_bush.png';
      const prop=makeDioramaPropMesh(file,bw,bh,isSnowBiome?0.014:0.028,1.8+(seed%5)*0.12,false,flip,tints[(seed+i)%tints.length]);
      prop.position.set(bx,-0.02,(i%2)*0.16);
-     const sh=makeContactShadow(bw*0.90,0.70,isSnowBiome?0.62:0.82);
-     sh.position.set(bx+0.14,0.085,(i%2)*0.14);
-     grp.add(prop,sh);
+     grp.add(prop);
+     if(!onGroundRow||layout.floor.hasGround(wx+0.14,bw*0.45)){
+      const sh=makeContactShadow(bw*0.90,0.70,isSnowBiome?0.62:0.82);
+      sh.position.set(bx+0.14,0.085,(i%2)*0.14);
+      grp.add(sh);
+     }
     }
    }else{
+    if(onGroundRow&&!layout.floor.hasGround(x,0.35))continue;
     const th=Math.max(2.6,h*1.12);
     const tw=th*(isSnowBiome?0.84:0.78);
     const flip=(Math.abs(Math.round(x))&1)===1;
     const file=isSnowBiome?'prop_snow_pine.png':'prop_w1_tree.png';
     const tint=theme==='dusk'?0xf5cfa0:theme==='night'?0xbad2f2:0xffffff;
     const prop=makeDioramaPropMesh(file,tw,th,isSnowBiome?0.026:0.042,1.6,false,flip,tint);
-    const sh=makeContactShadow(tw*0.95,1.05,isSnowBiome?0.64:0.84);
-    sh.position.set(0.18,0.085,0);
-    grp.add(prop,sh);
+    grp.add(prop);
+    if(!onGroundRow||layout.floor.hasGround(x+0.18,tw*0.46)){
+     const sh=makeContactShadow(tw*0.95,1.05,isSnowBiome?0.64:0.84);
+     sh.position.set(0.18,0.085,0);
+     grp.add(sh);
+    }
    }
    grp.position.set(x,yBase-0.04,z);
    root.add(grp);

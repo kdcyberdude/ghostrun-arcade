@@ -4,7 +4,7 @@
 // all Blender-sculpted Toybox GLB materials with zero texture duplication.
 import * as THREE from 'three';
 
-const TEX_BASE = import.meta.env.BASE_URL + 'assets3d/toybox/tex/';
+const TEX_BASE = (import.meta.env?.BASE_URL ?? '/') + 'assets3d/toybox/tex/';
 
 export type PbrSetName =
  | 'terracotta_clay'

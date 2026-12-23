@@ -9,6 +9,7 @@
 //  - Photo 8 (Volcanic Castle): cool charcoal-slate Gothic cathedral hall, blazing white-hot molten lava river, basalt banks & clerestory shafts
 import * as THREE from 'three';
 import type {Kit} from './kit.js';
+import type {FloorSupport} from './layout.js';
 import {applyCloudShader,applyVelvetMicroShader,applyWindSway,toyHillGeometry} from './scenery.js';
 import {toyUniforms,isOceanBridgeLevel,isHighAltitudeLevel} from './toy-uniforms.js';
 import {getToyExtraTex,getToyPbrSet} from './toy-materials.js';
@@ -577,7 +578,7 @@ function underwaterToybox(kit:Kit|undefined,x0:number,x1:number):THREE.Group{
  return g;
 }
 
-export function buildBackdrop(theme:string,areaWidthPx:number,wallMaterial?:THREE.MeshStandardMaterial,areaId='',levelId='',snow=false,kit?:Kit):THREE.Group{
+export function buildBackdrop(theme:string,areaWidthPx:number,wallMaterial?:THREE.MeshStandardMaterial,areaId='',levelId='',snow=false,kit?:Kit,floor?:FloorSupport):THREE.Group{
  void wallMaterial;
  const g=new THREE.Group(),x0=-40,x1=areaWidthPx/16+60;
 
@@ -598,25 +599,25 @@ export function buildBackdrop(theme:string,areaWidthPx:number,wallMaterial?:THRE
   const isSnow=snow||theme==='snow'||theme==='snowTwilight';
   const high=isHighAltitudeLevel(levelId,areaId);
   if(theme==='ground'&&!isSnow){
-   g.add(buildW1DioramaBackdrop(x0,x1,high));
+   g.add(buildW1DioramaBackdrop(x0,x1,high,floor));
    return g;
   }
   if(theme==='dusk'){
-   g.add(buildDuskDioramaBackdrop(x0,x1,high));
+   g.add(buildDuskDioramaBackdrop(x0,x1,high,floor));
    return g;
   }
   if(theme==='night'){
-   g.add(buildNightDioramaBackdrop(x0,x1,high));
+   g.add(buildNightDioramaBackdrop(x0,x1,high,floor));
    return g;
   }
   if(theme==='snow'||theme==='snowTwilight'||isSnow){
-   g.add(buildSnowDioramaBackdrop(x0,x1,high,theme==='snowTwilight'));
+   g.add(buildSnowDioramaBackdrop(x0,x1,high,theme==='snowTwilight',floor));
    return g;
   }
  }
 
  if(theme==='underground'){
-  g.add(buildUgDioramaBackdrop(x0,x1,g));
+  g.add(buildUgDioramaBackdrop(x0,x1,g,floor));
   return g;
  }
 
@@ -626,7 +627,7 @@ export function buildBackdrop(theme:string,areaWidthPx:number,wallMaterial?:THRE
  }
 
  if(theme==='water'){
-  g.add(buildW2DioramaBackdrop(x0,x1));
+  g.add(buildW2DioramaBackdrop(x0,x1,floor));
   return g;
  }
 
