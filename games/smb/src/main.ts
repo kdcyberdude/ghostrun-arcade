@@ -163,7 +163,7 @@ document.querySelector('#start')!.addEventListener('click',()=>start());
  };
  const levelsDialog=document.querySelector<HTMLDialogElement>('#levels-dialog');
  const launchLevel=(id:string)=>{if(document.body.classList.contains('loading'))return;if(levelsDialog?.open)levelsDialog.close();if(!sim.onTitle){sim.reset();soundEvents();draw();}sim.startLevel=id;start();};
- const thumbUrl=(id:string)=>`${import.meta.env.BASE_URL}assets3d/thumbs/${id}.jpg`;
+ const thumbUrl=(id:string)=>`${import.meta.env.BASE_URL}assets3d/thumbs/${id}.jpg?v=2`;
  const strip=document.querySelector<HTMLDivElement>('#level-strip');
  const grid=document.querySelector<HTMLDivElement>('#level-grid')!;
  let cardIdx=0;
