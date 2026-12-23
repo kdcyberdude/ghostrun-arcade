@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import * as THREE from 'three';
 import {NativeSpriteShuffle} from '../src/native-sprite-shuffle.js';
 import {Props} from '../src/render3d/props.js';
@@ -60,4 +61,14 @@ test('firebar picture phase follows native counter without synthetic radius puls
  const props=new Props(emptyKit),s={area:{firebars:[{}]},random:{frame:0},frame:1,firebarCenters:()=>[{x:100,y:120}],vines:[],flagFireworks:[]} as unknown as Simulation;
  props.sync(Object.assign({spriteShuffle:new NativeSpriteShuffle(),spriteObjectSlot:()=>undefined},s));const fire=props.group.children[0];assert.equal(fire.rotation.z,0);assert.equal(fire.scale.x,1);
  s.frame=100;s.random.frame=12;props.sync(Object.assign({spriteShuffle:new NativeSpriteShuffle(),spriteObjectSlot:()=>undefined},s));assert.equal(fire.rotation.z,3*Math.PI/2);assert.equal(fire.scale.x,1);
+});
+
+test('all instanced grass/snow overhang shadow shaders apply instanceMatrix',()=>{
+ const src=fs.readFileSync(new URL('../src/render3d/diorama-poc.ts',import.meta.url),'utf8');
+ const blocks=src.split("m.name === 'M_DioramaGrassShadow'").slice(1);
+ assert.ok(blocks.length>=2,'expected grass and snow overhang shadow shaders');
+ for(const block of blocks){
+  const chunk=block.slice(0,500);
+  assert.match(chunk,/#ifdef USE_INSTANCING[\s\S]*instanceMatrix/);
+ }
 });

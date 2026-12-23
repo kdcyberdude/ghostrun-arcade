@@ -618,11 +618,20 @@ function getDioramaGrassTopParts(dusk = false): Part[] | undefined {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    vertexShader: 'varying float vY;void main(){vY=position.y;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+    vertexShader: `
+     varying float vY;
+     void main(){
+      vY = position.y;
+      vec4 wp = vec4(position, 1.0);
+      #ifdef USE_INSTANCING
+      wp = instanceMatrix * wp;
+      #endif
+      gl_Position = projectionMatrix * modelViewMatrix * wp;
+     }`,
     fragmentShader: `
      varying float vY;
      void main(){
-      float a = smoothstep(0.11, 0.34, vY) * 0.72;
+      float a = smoothstep(0.11, 0.34, vY) * 0.48;
       gl_FragColor = vec4(0.06, 0.02, 0.008, a);
      }`,
    });
@@ -735,11 +744,20 @@ function getDioramaSnowTopParts(mode: 'night' | 'snow'): Part[] | undefined {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    vertexShader: 'varying float vY;void main(){vY=position.y;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+    vertexShader: `
+     varying float vY;
+     void main(){
+      vY = position.y;
+      vec4 wp = vec4(position, 1.0);
+      #ifdef USE_INSTANCING
+      wp = instanceMatrix * wp;
+      #endif
+      gl_Position = projectionMatrix * modelViewMatrix * wp;
+     }`,
     fragmentShader: `
      varying float vY;
      void main(){
-      float a = smoothstep(0.11, 0.34, vY) * 0.62;
+      float a = smoothstep(0.11, 0.34, vY) * 0.44;
       gl_FragColor = vec4(0.04, 0.08, 0.16, a);
      }`,
    });
