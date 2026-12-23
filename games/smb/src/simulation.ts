@@ -2773,6 +2773,9 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   this.graphicsScratch.enemy(45,{bowser:2}); // BowserGfxHandler runs front then rear before a later slot can initialize.
   this.flameTimerCounter=m.fireCounter;this.slotFrameTimers[slot]=m.timer;if(this.placedCastle){delete m.rearX;delete m.rearY;}
   e.x=m.x-(m.direction&1?16:0);e.y=m.y+32;e.nativeDir=m.direction&1?1:-1;e.vx=m.direction&1?1:-1;e.vy=m.move.speed+m.move.force/256;
+  const bcam=Math.floor(this.camera+this.lakituScroll);
+  const half=(hx:number,hy:number):NativeBox|null=>(nativeMiscOffscreen(hx,hy,bcam)&(hx-bcam>0?0x48:0x44))?null:[(hx-bcam)&255,(hy+2)&255,(hx-bcam+16)&255,(hy+21)&255];
+  (e as Enemy&{prevBowserBoxes?:(NativeBox|null)[]}).prevBowserBoxes=[half(m.x,m.y),half(m.x+(m.direction&1?-16:16),m.y+8)];
   // Keep the existing public motor pose fields synchronized; live motion comes from the native bytes above.
   e.bowser={originX:e.originX,anchor:m.x,speed:m.speed,side:m.direction&1?1:-1,legs:0,rightLimit:m.range,frames:e.age,airborne:m.timer===0,pauseIndex:0,nextHop:e.age+m.timer,nextFlame:e.age+m.fireTimer};
   // BowserControl clears the shared request at its own slot, then may queue
@@ -3365,11 +3368,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    const priorY=e.y,priorX=e.x,priorFraction=e.pod?.fraction??e.fall?.fraction??e.redFlight?.fraction??e.horizontalFlight?.fraction??(e.kind==='bullet'&&e.enemySlot!==undefined?this.slotVertical[e.enemySlot]?.fraction??0:0); // the native touch test reads the enemy before its own move
    if(e.active&&!e.dead&&!e.slotFreed){
     const bcam=Math.floor(this.camera+this.lakituScroll);
-    if(e.kind==='bowser'){
-     const bx=Math.floor(priorX),by=Math.floor(priorY)-32,rx=bx+((e.nativeBowser?.direction??2)&1?-16:16),ry=by+8;
-     const half=(hx:number,hy:number):NativeBox|null=>(nativeMiscOffscreen(hx,hy,bcam)&(hx-bcam>0?0x48:0x44))?null:[(hx-bcam)&255,(hy+2)&255,(hx-bcam+16)&255,(hy+21)&255];
-     (e as Enemy&{prevFireballBox?:NativeBox|null;prevBowserBoxes?:(NativeBox|null)[]}).prevBowserBoxes=[half(bx,by),half(rx,ry)];
-    }else{
+    if(e.kind!=='bowser'){
      (e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox=e.kind==='hammerBro'?(nativeHammerBroBox(Math.floor(priorX),Math.floor(priorY)-24,bcam)??null):(nativeNormalEnemyBox(Math.floor(priorX),Math.floor(priorY)-24,bcam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind))??null);
     }
    }
