@@ -41,6 +41,7 @@ export class ToyVfx{
  private wasOnGround=true;
  private lastCoins=0;
  private lastDeadIds=new WeakSet<object>();
+ private lastFireballVy=new WeakMap<object,number>();
  private lastChunkCount=0;
  private flashTimer=0;
  private flashPos=new THREE.Vector3();
@@ -72,8 +73,9 @@ export class ToyVfx{
   this.ambient=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,0),ambMat,MAX_AMBIENT);
 
   for(const im of [this.shadows,this.puffs,this.sparks,this.ambient]){
-   im.frustumCulled=false;im.count=0;im.setColorAt(0,this.c.setRGB(1,1,1));
+   im.frustumCulled=false;im.matrixAutoUpdate=false;im.updateMatrix();im.count=0;im.visible=false;im.setColorAt(0,this.c.setRGB(1,1,1));
   }
+  // Keep actionLight always visible (intensity=0 when idle) so coin pickups / fireballs / Starman NEVER trigger a mid-jump GLSL shader recompile!
   this.group.add(this.shadows,this.puffs,this.sparks,this.ambient,this.actionLight);
  }
 
@@ -174,17 +176,40 @@ export class ToyVfx{
    }
    this.lastChunkCount=chunks.length;
 
-   // 7. Fireball ember trails + dynamic light tracking
+   // 7. Fireball ember trails + bounce sparks + dynamic light tracking
    let fbPos:THREE.Vector3|undefined;
    for(const item of s.pictureItems){
     if(item.kind==='fireball'){
-     const fx=(item.x+4)/16,fy=(232-item.y)/16-0.5;
-     if(!fbPos)fbPos=new THREE.Vector3(fx,fy,0.7);
-     if((s.frame&1)===0)this.spawnSpark(fx,fy,(Math.random()-0.5)*0.025,0.015+Math.random()*0.025,0.045,14,3.8,1.6,0.25,-0.001);
+     const fx=(item.x+4)/16,fy=(236-item.y)/16;
+     if(!fbPos)fbPos=new THREE.Vector3(fx,fy,0.75);
+     const dir=item.vx>=0?1:-1;
+     // Rich trailing fiery embers streaming behind the plasma fireball
+     const hot=Math.random()<0.45;
+     this.spawnSpark(
+      fx-dir*0.18+(Math.random()-0.5)*0.12,
+      fy+(Math.random()-0.5)*0.12,
+      -dir*(0.025+Math.random()*0.035),
+      0.012+Math.random()*0.032,
+      hot?0.052:0.038,
+      12+Math.random()*8,
+      hot?3.8:3.2,
+      hot?2.4:1.15,
+      hot?0.45:0.12,
+      0.0006
+     );
+     // Crisp spark burst when the fireball bounces off the floor!
+     const prevVy=this.lastFireballVy.get(item);
+     if(prevVy!==undefined&&prevVy>0.5&&item.vy<-0.5){
+      for(let k=0;k<6;k++){
+       const a=0.25+Math.random()*(Math.PI-0.5),sp=0.04+Math.random()*0.05;
+       this.spawnSpark(fx,fy-0.18,Math.cos(a)*sp,Math.sin(a)*sp+0.02,0.05+Math.random()*0.03,14+Math.random()*6,4.0,2.5,0.45,-0.003);
+      }
+     }
+     this.lastFireballVy.set(item,item.vy);
     }
    }
    if(fbPos){
-    this.actionLight.position.copy(fbPos);this.actionLight.color.setHex(0xff7820);this.actionLight.intensity=6.5;
+    this.actionLight.position.copy(fbPos);this.actionLight.color.setHex(0xff7418);this.actionLight.intensity=8.0;
    }else if(s.starDrawPalette!==undefined&&vis){
     this.actionLight.position.set(px,pFeet+0.9,0.9);
     this.actionLight.color.setHSL((s.frame*0.04)%1,0.85,0.62);this.actionLight.intensity=7.0;
@@ -217,7 +242,7 @@ export class ToyVfx{
    this.puffs.setMatrixAt(np,this.m.makeScale(sc,sc,sc).setPosition(d.x,d.y,d.z));
    this.puffs.setColorAt(np++,this.c.setRGB(d.r,d.g,d.b));
   }
-  this.puffs.count=np;if(np>0){this.puffs.instanceMatrix.needsUpdate=true;if(this.puffs.instanceColor)this.puffs.instanceColor.needsUpdate=true;}
+  this.puffs.count=np;this.puffs.visible=np>0;if(np>0){this.puffs.instanceMatrix.clearUpdateRanges();this.puffs.instanceMatrix.addUpdateRange(0,np*16);this.puffs.instanceMatrix.needsUpdate=true;if(this.puffs.instanceColor){this.puffs.instanceColor.clearUpdateRanges();this.puffs.instanceColor.addUpdateRange(0,np*3);this.puffs.instanceColor.needsUpdate=true;}}
 
   let ns=0;
   for(const sp of this.sparkList){
@@ -226,7 +251,7 @@ export class ToyVfx{
    this.sparks.setMatrixAt(ns,this.m.makeScale(sc,sc,sc).setPosition(sp.x,sp.y,sp.z));
    this.sparks.setColorAt(ns++,this.c.setRGB(sp.r*f,sp.g*f,sp.b*f));
   }
-  this.sparks.count=ns;if(ns>0){this.sparks.instanceMatrix.needsUpdate=true;if(this.sparks.instanceColor)this.sparks.instanceColor.needsUpdate=true;}
+  this.sparks.count=ns;this.sparks.visible=ns>0;if(ns>0){this.sparks.instanceMatrix.clearUpdateRanges();this.sparks.instanceMatrix.addUpdateRange(0,ns*16);this.sparks.instanceMatrix.needsUpdate=true;if(this.sparks.instanceColor){this.sparks.instanceColor.clearUpdateRanges();this.sparks.instanceColor.addUpdateRange(0,ns*3);this.sparks.instanceColor.needsUpdate=true;}}
 
   // --- B. Projected drop-shadow blobs under Mario & active enemies ---
   let shN=0;
@@ -246,7 +271,7 @@ export class ToyVfx{
    if(ex<camPx/16-2||ex>camPx/16+18)continue;
    addShadow(ex,e.y,ef,e.kind==='bowser'?1.65:0.76);
   }
-  this.shadows.count=shN;if(shN>0)this.shadows.instanceMatrix.needsUpdate=true;
+  this.shadows.count=shN;this.shadows.visible=shN>0;if(shN>0){this.shadows.instanceMatrix.clearUpdateRanges();this.shadows.instanceMatrix.addUpdateRange(0,shN*16);this.shadows.instanceMatrix.needsUpdate=true;}
 
   // --- C. Camera-wrapping ambient biome particles (snowflakes, fireflies, sunlit pollen, cave dust) ---
   let na=0;
@@ -293,13 +318,13 @@ export class ToyVfx{
     this.ambient.setColorAt(na++,this.c);
    }
   }
-  this.ambient.count=na;if(na>0){this.ambient.instanceMatrix.needsUpdate=true;if(this.ambient.instanceColor)this.ambient.instanceColor.needsUpdate=true;}
+  this.ambient.count=na;this.ambient.visible=na>0;if(na>0){this.ambient.instanceMatrix.clearUpdateRanges();this.ambient.instanceMatrix.addUpdateRange(0,na*16);this.ambient.instanceMatrix.needsUpdate=true;if(this.ambient.instanceColor){this.ambient.instanceColor.clearUpdateRanges();this.ambient.instanceColor.addUpdateRange(0,na*3);this.ambient.instanceColor.needsUpdate=true;}}
  }
  /** Ensure all VFX InstancedMeshes compile behind the intro screen instead of on first jump/coin. */
  prewarm(){
   const hidden=this.m.makeScale(0,0,0).setPosition(0,-100,0);
   for(const im of [this.shadows,this.puffs,this.sparks,this.ambient]){
-   if(im.count===0){im.setMatrixAt(0,hidden);im.count=1;im.instanceMatrix.needsUpdate=true;}
+   if(im.count===0){im.setMatrixAt(0,hidden);im.count=1;im.visible=true;im.instanceMatrix.needsUpdate=true;}
   }
  }
 }

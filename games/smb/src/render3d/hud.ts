@@ -16,18 +16,81 @@ function floateyShown(s:Simulation,popup:Popup){
  const offset=(q:Popup)=>q.victim?.enemySlot===undefined?undefined:s.spriteShuffle.offsets[floateyOwnSlot(q.victim)?q.victim.enemySlot+1:8+s.blockControl],mine=offset(popup);
  return mine===undefined||!s.popups.some(q=>q!==popup&&q.hiddenFrame!==s.frame&&q.victim?.enemySlot!==undefined&&q.victim.enemySlot>popup.victim!.enemySlot!&&offset(q)===mine);
 }
+const HUD_STRIP_H=40; // Top HUD bar + drop-shadow sits strictly within rows 0..38 (1/6 of screen height).
+const POPUP_W=48,POPUP_H=20,POPUP_OX=16,POPUP_OY=6; // Tiny local quad around each floating score popup (avoids 20 MB full-screen HUD uploads mid-jump!).
 export class Hud{
- private canvas=document.createElement('canvas');private ctx:CanvasRenderingContext2D;private texture:THREE.CanvasTexture;private material:THREE.MeshBasicMaterial;
- readonly scene=new THREE.Scene();readonly camera=new THREE.OrthographicCamera(-1,1,1,-1,0,1);private last='';
+ private stripCanvas=document.createElement('canvas');private stripCtx:CanvasRenderingContext2D;private stripTex:THREE.CanvasTexture;private stripMat:THREE.MeshBasicMaterial;private stripMesh:THREE.Mesh;
+ private fullCanvas?:HTMLCanvasElement;private fullCtx?:CanvasRenderingContext2D;private fullTex?:THREE.CanvasTexture;private fullMat?:THREE.MeshBasicMaterial;private fullMesh?:THREE.Mesh;
+ private popupTextures=new Map<string,THREE.CanvasTexture>();
+ private popupGeo=new THREE.PlaneGeometry(2*POPUP_W/NES_W,2*POPUP_H/NES_H);
+ private popupPool:THREE.Mesh[]=[];
+ private ctx:CanvasRenderingContext2D;
+ readonly scene=new THREE.Scene();readonly camera=new THREE.OrthographicCamera(-1,1,1,-1,0,1);private last='';private lastBar='';
  /** Score popups drawn this frame (index into Simulation.popups), read by the placement check. */
  popups:{index:number;value:number|string;x:number;y:number}[]=[];
  constructor(private scale:number){
-  this.ctx=this.canvas.getContext('2d')!;this.texture=this.makeTexture();
-  this.material=new THREE.MeshBasicMaterial({map:this.texture,transparent:true,depthTest:false,toneMapped:false});this.scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),this.material));
+  this.stripCtx=this.stripCanvas.getContext('2d')!;
+  this.ctx=this.stripCtx;
+  this.stripTex=this.makeStripTexture();
+  this.stripMat=new THREE.MeshBasicMaterial({map:this.stripTex,transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
+  const stripH=2*(HUD_STRIP_H/NES_H);
+  const stripGeo=new THREE.PlaneGeometry(2,stripH);
+  stripGeo.translate(0,1-stripH/2,0);
+  this.stripMesh=new THREE.Mesh(stripGeo,this.stripMat);
+  this.stripMesh.matrixAutoUpdate=false;this.stripMesh.updateMatrix();
+  this.scene.add(this.stripMesh);
  }
- private makeTexture(){this.canvas.width=NES_W*this.scale;this.canvas.height=NES_H*this.scale;const t=new THREE.CanvasTexture(this.canvas);t.colorSpace=THREE.SRGBColorSpace;t.minFilter=THREE.LinearFilter;t.generateMipmaps=false;return t;}
- /** New text resolution (texture storage is immutable in WebGL2, so the texture is recreated). */
- resize(scale:number){this.scale=scale;this.texture.dispose();this.texture=this.makeTexture();this.material.map=this.texture;this.last='';}
+ private makeStripTexture(){
+  this.stripCanvas.width=Math.round(NES_W*this.scale);
+  this.stripCanvas.height=Math.round(HUD_STRIP_H*this.scale);
+  const t=new THREE.CanvasTexture(this.stripCanvas);t.colorSpace=THREE.SRGBColorSpace;t.minFilter=THREE.LinearFilter;t.generateMipmaps=false;return t;
+ }
+ private ensureFull(){
+  if(this.fullCanvas)return;
+  this.fullCanvas=document.createElement('canvas');
+  this.fullCtx=this.fullCanvas.getContext('2d')!;
+  this.fullTex=this.makeFullTexture();
+  this.fullMat=new THREE.MeshBasicMaterial({map:this.fullTex,transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
+  this.fullMesh=new THREE.Mesh(new THREE.PlaneGeometry(2,2),this.fullMat);
+  this.fullMesh.matrixAutoUpdate=false;this.fullMesh.updateMatrix();
+  this.fullMesh.visible=false;
+  this.scene.add(this.fullMesh);
+ }
+ private makeFullTexture(){
+  this.fullCanvas!.width=Math.round(NES_W*this.scale);
+  this.fullCanvas!.height=Math.round(NES_H*this.scale);
+  const t=new THREE.CanvasTexture(this.fullCanvas!);t.colorSpace=THREE.SRGBColorSpace;t.minFilter=THREE.LinearFilter;t.generateMipmaps=false;return t;
+ }
+ /** New text resolution (texture storage is immutable in WebGL2, so textures are recreated). */
+ resize(scale:number){
+  this.scale=scale;
+  this.stripTex.dispose();this.stripTex=this.makeStripTexture();this.stripMat.map=this.stripTex;
+  if(this.fullTex&&this.fullMat){this.fullTex.dispose();this.fullTex=this.makeFullTexture();this.fullMat.map=this.fullTex;}
+  for(const t of this.popupTextures.values())t.dispose();
+  this.popupTextures.clear();
+  for(const m of this.popupPool)m.visible=false;
+  this.last='';this.lastBar='';
+ }
+ private getPopupTexture(raw:string):THREE.CanvasTexture{
+  let tex=this.popupTextures.get(raw);
+  if(tex)return tex;
+  const c=document.createElement('canvas');
+  c.width=Math.max(1,Math.round(POPUP_W*this.scale));
+  c.height=Math.max(1,Math.round(POPUP_H*this.scale));
+  const ctx=c.getContext('2d')!;
+  const prevCtx=this.ctx;
+  this.ctx=ctx;
+  ctx.setTransform(this.scale,0,0,this.scale,0,0);
+  this.drawPopup(raw,POPUP_OX,POPUP_OY);
+  this.ctx=prevCtx;
+  tex=new THREE.CanvasTexture(c);
+  tex.colorSpace=THREE.SRGBColorSpace;
+  tex.minFilter=THREE.LinearFilter;
+  tex.generateMipmaps=false;
+  this.popupTextures.set(raw,tex);
+  return tex;
+ }
+ private hidePopups(){for(let i=0;i<this.popupPool.length;i++)this.popupPool[i].visible=false;}
  async load(){/* Vector system typography renders natively at every 3D resolution without waiting on a pixel-font download. */}
  private roundedRect(x:number,y:number,w:number,h:number,r:number){
   const c=this.ctx,rr=Math.min(r,w/2,h/2);
@@ -210,12 +273,67 @@ export class Hud{
   if(rescue)lines.push(rescue);
   // Level text that scrolls with the world (WELCOME TO WARP ZONE! and the world numbers over the warp pipes), as the 2D picture draws it.
   const world=screen?screen.world:!['title','intro','gameover'].includes(s.phase)&&!s.pipeLoading&&!s.pipeClearing,cam=Math.floor(s.camera);
-  if(world)for(const o of [...s.area.overlays??[],...(s.warpZoneActive?s.area.warpZone?.overlays??[]:[])])if(o.x-cam>-200&&o.x-cam<256)lines.push(`O|${o.text}|${o.x-cam}|${o.y}`);
+  if(world){
+   const ov1=s.area.overlays,ov2=s.warpZoneActive?s.area.warpZone?.overlays:undefined;
+   if(ov1)for(let i=0;i<ov1.length;i++){const o=ov1[i];if(o.x-cam>-200&&o.x-cam<256)lines.push(`O|${o.text}|${o.x-cam}|${o.y}`);}
+   if(ov2)for(let i=0;i<ov2.length;i++){const o=ov2[i];if(o.x-cam>-200&&o.x-cam<256)lines.push(`O|${o.text}|${o.x-cam}|${o.y}`);}
+  }
   if(world&&s.phase==='flag'&&exit?.kind==='flag'&&s.flagBonus>0){const score=nativeFlagSprites(s.specialSlot5,{y:s.flagNumber.y,score:s.flagBonus},cam)[3];if(score)lines.push(`P|${s.flagBonus}|${score.x}|${score.y}`);}
   if(world&&s.spritePictureOwner==='engine')for(const item of s.items)if(item.kind==='coin'&&(item.nativeCoin?.state??0)>=2)lines.push(`P|200|${Math.floor(item.x-cam)&255}|${(Math.floor(item.y)&255)+1}`);
-  this.popups=[];if((hudOn||s.phase==='flag')&&s.spritePictureOwner==='engine')s.popups.forEach((pu,index)=>{if(!floateyShown(s,pu))return;const x=Math.round(pu.x),y=Math.round(pu.y);lines.push(`P|${pu.value}|${x}|${y}`);this.popups.push({index,value:pu.value,x,y});});
+  this.popups.length=0;if((hudOn||s.phase==='flag')&&s.spritePictureOwner==='engine')s.popups.forEach((pu,index)=>{if(!floateyShown(s,pu))return;const x=Math.round(pu.x),y=Math.round(pu.y);lines.push(`P|${pu.value}|${x}|${y}`);this.popups.push({index,value:pu.value,x,y});});
   const key=lines.join('~');if(key===this.last)return key!=='';this.last=key;
-  const c=this.ctx;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,this.canvas.width,this.canvas.height);c.setTransform(this.scale,0,0,this.scale,0,0);
+  if(!key){this.stripMesh.visible=false;if(this.fullMesh)this.fullMesh.visible=false;this.hidePopups();return false;}
+  // Fast zero-upload gameplay path: top HUD strip + cached tiny sprite quads for floating score popups ('H|' and 'P|' only).
+  let barLine='',onlyBarAndPopups=true;
+  for(let i=0;i<lines.length;i++){
+   const c0=lines[i].charCodeAt(0);
+   if(c0===72)barLine=lines[i]; // 'H'
+   else if(c0!==80){onlyBarAndPopups=false;break;} // not 'P'
+  }
+  if(onlyBarAndPopups){
+   if(barLine){
+    if(barLine!==this.lastBar){
+     this.lastBar=barLine;
+     this.ctx=this.stripCtx;
+     this.stripCtx.setTransform(1,0,0,1,0,0);this.stripCtx.clearRect(0,0,this.stripCanvas.width,this.stripCanvas.height);this.stripCtx.setTransform(this.scale,0,0,this.scale,0,0);
+     const [,a0,a1,a2,a3,a4]=barLine.split('|');
+     this.drawHudBar(a0,a1,a2,a3,a4??'');
+     this.stripTex.needsUpdate=true;
+    }
+    this.stripMesh.visible=true;
+   }else{
+    this.stripMesh.visible=false;
+   }
+   let pi=0;
+   for(let i=0;i<lines.length;i++){
+    if(lines[i].charCodeAt(0)!==80)continue;
+    const [,val,xs,ys]=lines[i].split('|');
+    const x=Number(xs),y=Number(ys);
+    let mesh=this.popupPool[pi];
+    if(!mesh){
+     const mat=new THREE.MeshBasicMaterial({transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
+     mesh=new THREE.Mesh(this.popupGeo,mat);
+     mesh.renderOrder=1;
+     this.scene.add(mesh);
+     this.popupPool.push(mesh);
+    }
+    const mat=mesh.material as THREE.MeshBasicMaterial;
+    const tex=this.getPopupTexture(val);
+    if(mat.map!==tex){mat.map=tex;mat.needsUpdate=true;}
+    // Center the POPUP_W x POPUP_H quad so (POPUP_OX, POPUP_OY) inside the texture lands at exact NES pixel (x, y).
+    const cx=x-POPUP_OX+POPUP_W/2,cy=y-POPUP_OY+POPUP_H/2;
+    mesh.position.set(cx/NES_W*2-1,1-cy/NES_H*2,0);
+    mesh.visible=true;
+    pi++;
+   }
+   for(let i=pi;i<this.popupPool.length;i++)this.popupPool[i].visible=false;
+   if(this.fullMesh)this.fullMesh.visible=false;
+   return true;
+  }
+  this.hidePopups();
+  this.ensureFull();
+  this.ctx=this.fullCtx!;
+  const c=this.fullCtx!;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,this.fullCanvas!.width,this.fullCanvas!.height);c.setTransform(this.scale,0,0,this.scale,0,0);
   const castleRows:{text:string;y:number}[]=[];
   for(const l of lines){const [t,...a]=l.split('|');
    if(t==='H')this.drawHudBar(a[0],a[1],a[2],a[3],a[4]??'');
@@ -235,6 +353,9 @@ export class Hud{
    }
   }
   if(castleRows.length)this.drawCastleDialogue(castleRows);
-  this.texture.needsUpdate=true;return key!=='';
+  this.fullTex!.needsUpdate=true;
+  this.stripMesh.visible=false;
+  this.fullMesh!.visible=true;
+  return true;
  }
 }

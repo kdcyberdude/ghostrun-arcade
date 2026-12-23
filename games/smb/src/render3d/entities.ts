@@ -6,13 +6,13 @@ import {framePiranha} from './piranha-frame.js';
 import {dressHammerBro} from './hammer-bro.js';
 import {enemyPicture,enemyRenderPicture,nativeHammerBroCell,nativeShellPhase,nativeEnemyCyclePhase,nativeBlooperPicture,nativeLakituCell,enemyPictureTimersStopped} from '../enemy-picture.js';
 import {Simulation,POWERUPS} from '../simulation.js';
-import {nativeFireballPhase} from '../native-fireball-picture.js';
 import {playerVisible,playerCell} from '../player-cell.js';
 import {itemShown,fireFlashVariant,starVariant} from '../view-rules.js';
 import type {Enemy,EnemyKind,Item} from '../types.js';
 import {Kit} from './kit.js';
 import {ActorPool,Actor,turnToward,yawFor} from './actors.js';
 import {coinGeometry,GOLD} from './proc.js';
+import {createFireballRig,updateFireballRig,type FireballRig} from './fireball-fx.js';
 import nesPalette from '../../assets/nes-rgb-palette.json';
 import graphics from '../../assets/graphics/graphics-manifest.json';
 import {nativeBrickChunkSprites} from '../native-block-picture.js';
@@ -41,7 +41,7 @@ const DIMS:Record<EnemyKind,[number,number]>={goomba:[1,1],koopa:[1,1.5],redKoop
 const COLORS:Record<EnemyKind,number>={goomba:0x8a4a1a,koopa:0x2fae3a,redKoopa:0xd23a2a,paratroopa:0x2fae3a,beetle:0x222233,spiny:0xd23a2a,piranha:0x2fae3a,blooper:0xf0f0f0,cheep:0xd23a2a,bullet:0x333333,lakitu:0xeeeeee,hammerBro:0x2fae3a,podoboo:0xff6a00,bowser:0x3a8a2a};
 /** Model per enemy kind (absent = procedural stand-in). */
 export const ENEMY_MODEL:Partial<Record<EnemyKind,string>>={goomba:'goomba',koopa:'koopa',redKoopa:'koopa',paratroopa:'koopa',beetle:'beetle',spiny:'spiny',piranha:'piranha',blooper:'blooper',cheep:'cheep',bullet:'bullet',lakitu:'lakitu',hammerBro:'hammer_bro',podoboo:'podoboo',bowser:'bowser'};
-const ITEM_MODEL:Partial<Record<Item['kind'],string>>={mushroom:'mushroom',flower:'fire_flower',star:'star','1up':'one_up',fireball:'fireball',hammer:'hammer',flame:'bowser_flame'};
+const ITEM_MODEL:Partial<Record<Item['kind'],string>>={mushroom:'mushroom',flower:'fire_flower',star:'star','1up':'one_up',hammer:'hammer',flame:'bowser_flame'};
 export const ACTOR_MODELS=['mario','toad','princess',...new Set(Object.values(ENEMY_MODEL)),'koopa_shell','beetle_shell',...Object.values(ITEM_MODEL)] as string[];
 export const SMALL_SCALE=0.6,SMALL_CHIBI=0.5;const DEATH_FREEZE=15;  // death-rules.json freezeFrames
 export const PALETTE={mario:['#d8241c','#2a4fc8'],luigi:['#2fae3a','#1d2f7a'],fire:['#f4f0e6','#d8241c']};
@@ -87,7 +87,7 @@ export class Entities{
  readonly group=new THREE.Group();private debug=new THREE.Group();private cache=new Map<string,THREE.Mesh[]>();private used=new Map<string,number>();
  private hitboxes:THREE.LineSegments[]=[];private hbUsed=0;private pools=new Map<string,ActorPool>();
  private mario?:Actor;private marioClip=[new THREE.Plane(UP_NORMAL.clone(),1000)];private marioYaw=yawFor(1);private walkPhase=0;private lastX=NaN;private lastFrame=-1;private lastVariant='';
- private enemyYaw=new WeakMap<Enemy,{frame:number;yaw:number}>();private coins:THREE.Mesh[]=[];private coinsUsed=0;readonly standIns=new Set<string>();
+ private enemyYaw=new WeakMap<Enemy,{frame:number;yaw:number}>();private coins:THREE.Mesh[]=[];private coinsUsed=0;private fireballs:FireballRig[]=[];private fireballsUsed=0;readonly standIns=new Set<string>();
  constructor(private kit:Kit,private debugBoxes:boolean){
   this.group.add(this.debug);
   const inst=kit.instance('mario');if(inst){this.mario=new Actor(inst.root,inst.clips);for(const mats of this.mario.materials.values())for(const m of mats){m.clippingPlanes=this.marioClip;m.clipShadows=true;}this.group.add(this.mario.root);}
@@ -106,7 +106,7 @@ export class Entities{
  }
  sync(s:Simulation,_camPx:number){
   for(const list of this.cache.values())for(const m of list)m.visible=false;this.used.clear();this.hbUsed=0;for(const l of this.hitboxes)l.visible=false;
-  for(const p of this.pools.values())p.begin();for(const c of this.coins)c.visible=false;this.coinsUsed=0;
+  for(const p of this.pools.values())p.begin();for(const c of this.coins)c.visible=false;this.coinsUsed=0;for(const f of this.fireballs)f.root.visible=false;this.fireballsUsed=0;
   if(s.frame<this.lastFrame){this.walkPhase=0;this.lastX=NaN;this.marioYaw=yawFor(s.player.facing);this.enemyYaw=new WeakMap();}
   const advanced=s.frame!==this.lastFrame;
   this.player(s,advanced);
@@ -258,13 +258,20 @@ export class Entities{
   if(i.kind==='coin'){  // block coin: the same minted gold coin as the tile coins, spinning fast while it pops
    let m=this.coins[this.coinsUsed++];if(!m){m=new THREE.Mesh(coinGeometry(),GOLD);m.castShadow=true;this.group.add(m);this.coins.push(m);}
    this.mark(m);m.visible=true;m.position.set((pictureX+4)/16,(232-pictureY)/16,0);m.rotation.y=(i.nativeCoin?(s.random.frame>>1)&3:Math.floor(i.age/4)%4)*Math.PI/2;return;}
+  if(i.kind==='fireball'){
+   let fb=this.fireballs[this.fireballsUsed++];
+   if(!fb){fb=createFireballRig();this.group.add(fb.root);this.fireballs.push(fb);}
+   this.mark(fb.root);fb.root.visible=true;
+   // Exact center of the 8x8 NES fireball sprite: top-left (i.x, i.y) -> center ((i.x+4)/16, (236-i.y)/16).
+   updateFireballRig(fb,(i.x+4)/16,(236-i.y)/16,i.vx,i.vy,i.age,s.frame);
+   return;
+  }
   const name=ITEM_MODEL[i.kind],a=name?this.pool(name).take(i):undefined;
   if(!a){const m=this.take('item'+i.kind,()=>new THREE.Mesh(new THREE.SphereGeometry(0.4,20,14),std(i.kind==='mushroom'?0xe03030:0xffffff)));m.position.set(cx,cy,0);return;}
   this.mark(a.root);a.root.position.set(cx,(240-pictureY-16)/16,0);
   if(i.kind==='hammer')a.root.position.y=cy;
   if(i.kind==='flame')a.root.position.set((pictureX+12)/16,(236-pictureY)/16,0);
-  if(i.kind==='fireball')a.root.position.set((i.x+4)/16,(232-i.y)/16-0.5,0);
   if(i.kind==='star')a.root.position.set(cx,(239-pictureY)/16-0.5,0);  // the 2D Star is 16 px wide, drawn one line below a native power-up's y
-  a.pose(i.kind==='star'||i.kind==='fireball'||i.kind==='hammer'?'spin':i.kind==='flower'?'sway':'idle',i.kind==='hammer'?(i.nativeHammer?(nativeHammerPicturePhase(i.nativeHammer,s.random.frame,s.frame,s.nativeTimersStopped)):Math.floor(i.age/4)%4)/4*a.duration('spin'):i.kind==='fireball'?nativeFireballPhase(s.random.frame)/4*a.duration('spin'):i.age/60,s.frame);
+  a.pose(i.kind==='star'||i.kind==='hammer'?'spin':i.kind==='flower'?'sway':'idle',i.kind==='hammer'?(i.nativeHammer?(nativeHammerPicturePhase(i.nativeHammer,s.random.frame,s.frame,s.nativeTimersStopped)):Math.floor(i.age/4)%4)/4*a.duration('spin'):i.age/60,s.frame);
  }
 }

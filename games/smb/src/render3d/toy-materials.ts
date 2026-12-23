@@ -182,6 +182,15 @@ export function bindToyboxPbrMaterial(mat: THREE.Material): void {
    }
    m.needsUpdate = true;
   }
+ } else if (m.name === 'M_Used') {
+  // Warm bronze-clay spent block (tb_used.glb uses baked vertex AO without UVs, so keep UV maps null).
+  m.color.setHex(0xd4965a);
+  m.roughness = 0.62;
+  m.metalness = 0.12;
+  m.envMapIntensity = 0.85;
+  m.emissive.setHex(0x3a220e);
+  m.emissiveIntensity = 0.22;
+  m.needsUpdate = true;
  } else if (m.name === 'M_PipeIce') {
   // Frosted translucent ice-blue glass/metal flanged pipe (Photo 6!)
   const snow = sets.get('snow_sparkle');

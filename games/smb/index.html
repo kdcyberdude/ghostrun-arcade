@@ -69,7 +69,7 @@
 
   <section id="lobby" aria-labelledby="hero-title">
     <div class="hero-backdrop" aria-hidden="true">
-      <img src="assets3d/lobby-hero.jpg" alt="" width="1600" height="900" fetchpriority="high">
+      <img src="assets3d/lobby-hero.jpg?v=2" alt="" width="1920" height="1080" fetchpriority="high">
       <div class="hero-sparkles">
         <span></span><span></span><span></span><span></span><span></span><span></span>
       </div>
@@ -96,14 +96,13 @@
           <div id="launch-resolution" class="quality-wrap" hidden>
             <button id="quality-toggle" type="button" class="dock-pill" aria-expanded="false" aria-controls="quality-popover">
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.3"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>
-              <span id="quality-label">Quality: Auto</span>
+              <span id="quality-label">Quality: 2K · High</span>
               <span class="caret" aria-hidden="true">▾</span>
             </button>
             <div id="quality-popover" class="quality-popover" hidden>
               <label>
                 <span>Resolution</span>
                 <select id="launch-res" aria-label="3D rendering resolution">
-                  <option value="auto">Auto · fits your screen and device</option>
                   <option value="4K">4K · 2304 × 2160</option>
                   <option value="2K">2K · 1536 × 1440</option>
                   <option value="1K">1K · 1024 × 960</option>
@@ -113,7 +112,6 @@
               <label>
                 <span>Graphics</span>
                 <select id="launch-quality" aria-label="3D graphics quality">
-                  <option value="auto">Auto · adjusts to your device</option>
                   <option value="ultra">Ultra · for strong graphics chips</option>
                   <option value="high">High · shadows and glow</option>
                   <option value="low">Low · fastest</option>
@@ -130,6 +128,7 @@
 
         <div class="hero-footnote">
           <button id="quick-controls" type="button" class="quick-keys">← → Move · Space Jump · Shift Run</button>
+          <span id="lobby-gamepad" class="gamepad-pill" hidden><span class="gamepad-dot" aria-hidden="true"></span><span id="lobby-gamepad-text">Controller ready · Press Start</span></span>
           <span class="footnote-sep" aria-hidden="true">·</span>
           <span class="launch-note">No download · Early preview</span>
         </div>
@@ -246,6 +245,23 @@
       <div id="bindings"></div>
       <p id="binding-message" role="status">Your controls are saved on this browser.</p>
       <button id="reset-controls" type="button" class="text-button">Reset controls to defaults</button>
+      <div class="controller-section">
+        <div class="section-heading">
+          <span>CONTROLLER</span>
+          <span id="gamepad-status" class="gamepad-status" data-connected="false">
+            <span class="gamepad-dot" aria-hidden="true"></span>
+            <span id="gamepad-name">Press any button to connect</span>
+          </span>
+        </div>
+        <div class="controller-layout-row">
+          <label for="gamepad-layout">Button layout</label>
+          <select id="gamepad-layout" aria-label="Controller button layout">
+            <option value="standard">Standard (A Jump · X/B Run)</option>
+            <option value="nintendo">Nintendo (East Jump · South Run)</option>
+          </select>
+        </div>
+        <div id="gamepad-bindings" class="gamepad-bindings"></div>
+      </div>
       <div class="shortcut-note">Always available: <kbd>Esc</kbd> Menu <kbd>P</kbd> Pause <kbd>M</kbd> Sound <kbd>F</kbd> Fullscreen</div>
     </section>
     <section id="display-panel" role="tabpanel" aria-labelledby="display-tab" hidden>
@@ -259,7 +275,7 @@
       <div class="setting-row">
         <div>
           <h3>Players</h3>
-          <p>Two players take turns on one keyboard.<br>Applies when you start a new game.</p>
+          <p>Two players take turns on keyboard or controllers.<br>Applies when you start a new game.</p>
         </div>
         <select id="players" aria-label="Number of players">
           <option value="1">1 player</option>

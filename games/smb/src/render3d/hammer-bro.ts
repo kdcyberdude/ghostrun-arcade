@@ -50,32 +50,33 @@ function materials(){
  const dark=new THREE.MeshStandardMaterial({name:'M_Nostril',color:0x3a2208,roughness:0.7});
  return {shell,belly,rim,skin,helmet,eye,pupil,dark};
 }
-const sphere=new THREE.SphereGeometry(1,40,28),dome=new THREE.SphereGeometry(1,40,16,0,Math.PI*2,0,Math.PI/2);
+const sphere=new THREE.SphereGeometry(1,18,12),microSphere=new THREE.SphereGeometry(1,10,8),dome=new THREE.SphereGeometry(1,20,10,0,Math.PI*2,0,Math.PI/2);
+const shellRimGeo=new THREE.TorusGeometry(1,0.13,10,28),brimGeo=new THREE.TorusGeometry(1,0.11,10,28);
 /** Replace the authored body of a freshly created Hammer Bro actor (rest pose) with the rebuilt one. Idempotent. */
 export function dressHammerBro(a:Actor){
  if(a.root.userData.hammerBroDressed)return;a.root.userData.hammerBroDressed=true;
  const m=materials(),model=a.model;model.updateMatrixWorld(true);
  const parts:[THREE.Mesh,string][]=[];
  const ell=(c:THREE.Vector3,r:[number,number,number],mat:THREE.Material,bone:string,geo=sphere,rotZ=0)=>{const o=new THREE.Mesh(geo,mat);o.position.copy(c);o.scale.set(r[0],r[2],r[1]);o.rotation.z=rotZ;parts.push([o,bone]);return o;};
- const limb=(p0:THREE.Vector3,p1:THREE.Vector3,r0:number,mat:THREE.Material,bone:string)=>{const d=p1.clone().sub(p0),o=new THREE.Mesh(new THREE.CapsuleGeometry(r0,d.length(),8,16),mat);
+ const limb=(p0:THREE.Vector3,p1:THREE.Vector3,r0:number,mat:THREE.Material,bone:string)=>{const d=p1.clone().sub(p0),o=new THREE.Mesh(new THREE.CapsuleGeometry(r0,d.length(),6,12),mat);
   o.position.copy(p0).add(p1).multiplyScalar(0.5);o.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize());parts.push([o,bone]);return o;};
  const tilt=8*Math.PI/180;
  // Torso: shell on the back (tilted like the authored one), belly plate in front, a cream rim where shell meets body.
  ell(B(-0.15,0,0.83),[0.36,0.39,0.41],m.shell,'Hips',sphere,tilt);
  ell(B(0.05,0,0.80),[0.26,0.30,0.36],m.belly,'Hips');
  // The rim rings the shell's open front (a vertical band between the green shell and the body), tilted with the shell.
- const rim=new THREE.Mesh(new THREE.TorusGeometry(1,0.13,14,56),m.rim);rim.position.copy(B(-0.09,0,0.835));rim.rotation.set(0,Math.PI/2,tilt,'ZYX');rim.scale.set(0.39,0.41,0.3);parts.push([rim,'Hips']);
+ const rim=new THREE.Mesh(shellRimGeo,m.rim);rim.position.copy(B(-0.09,0,0.835));rim.rotation.set(0,Math.PI/2,tilt,'ZYX');rim.scale.set(0.39,0.41,0.3);parts.push([rim,'Hips']);
  // Head: round skull, broad snout with nostrils, big eyes peeking under a domed helmet with a thick rim.
  ell(B(0.19,0,1.22),[0.22,0.2,0.2],m.skin,'Head');
- ell(B(0.36,0,1.15),[0.155,0.135,0.10],m.skin,'Head');
- for(const sg of [1,-1]){ell(B(0.50,sg*0.04,1.18),[0.012,0.016,0.012],m.dark,'Head');
-  ell(B(0.36,sg*0.072,1.255),[0.05,0.052,0.085],m.eye,'Head');ell(B(0.398,sg*0.066,1.25),[0.02,0.028,0.048],m.pupil,'Head');
-  ell(B(0.413,sg*0.058,1.272),[0.006,0.008,0.012],m.eye,'Head');}
+ ell(B(0.36,0,1.15),[0.155,0.135,0.10],m.skin,'Head',microSphere);
+ for(const sg of [1,-1]){ell(B(0.50,sg*0.04,1.18),[0.012,0.016,0.012],m.dark,'Head',microSphere);
+  ell(B(0.36,sg*0.072,1.255),[0.05,0.052,0.085],m.eye,'Head',microSphere);ell(B(0.398,sg*0.066,1.25),[0.02,0.028,0.048],m.pupil,'Head',microSphere);
+  ell(B(0.413,sg*0.058,1.272),[0.006,0.008,0.012],m.eye,'Head',microSphere);}
  ell(B(0.16,0,1.31),[0.27,0.25,0.22],m.helmet,'Head',dome);
- const brim=new THREE.Mesh(new THREE.TorusGeometry(1,0.11,12,48),m.helmet);brim.position.copy(B(0.16,0,1.315));brim.rotation.x=Math.PI/2;brim.scale.set(0.27,0.25,0.3);parts.push([brim,'Head']);
+ const brim=new THREE.Mesh(brimGeo,m.helmet);brim.position.copy(B(0.16,0,1.315));brim.rotation.x=Math.PI/2;brim.scale.set(0.27,0.25,0.3);parts.push([brim,'Head']);
  // Limbs: thick arms ending in fists, sturdy thighs above the authored shoes.
  for(const [sg,s] of [[1,'L'],[-1,'R']] as const){
-  limb(B(0.08,sg*0.29,0.97),B(0.22,sg*0.345,0.80),0.072,m.skin,'Arm'+s);ell(B(0.25,sg*0.35,0.76),[0.085,0.075,0.08],m.skin,'Arm'+s);
+  limb(B(0.08,sg*0.29,0.97),B(0.22,sg*0.345,0.80),0.072,m.skin,'Arm'+s);ell(B(0.25,sg*0.35,0.76),[0.085,0.075,0.08],m.skin,'Arm'+s,microSphere);
   limb(B(0.02,sg*0.17,0.52),B(0.05,sg*0.17,0.20),0.105,m.skin,'Leg'+s);
  }
  model.traverse(o=>{const x=o as THREE.Mesh;if(x.isMesh&&REPLACED.has((x.material as THREE.Material).name))x.visible=false;});
