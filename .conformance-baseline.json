@@ -4,14 +4,14 @@
   "cases_total": 35,
   "cases_passed": 31,
   "frames_compared": 685369,
-  "total_events": 45243,
-  "total_large_events": 45235,
+  "total_events": 33289,
+  "total_large_events": 33258,
   "pixel_hashes_exact": 0,
   "pixel_hashes_checked": 0,
   "ranked_cause_classes": [
     {
       "class": "level_transition",
-      "count": 43264,
+      "count": 32040,
       "cases": 4,
       "sample": {
         "case_id": "ckpt_warp_v2_greedy_equipped",
@@ -24,8 +24,8 @@
     },
     {
       "class": "power_or_damage_state",
-      "count": 1111,
-      "cases": 3,
+      "count": 534,
+      "cases": 2,
       "sample": {
         "case_id": "ckpt_warp_v2_greedy_equipped",
         "frame": 113968,
@@ -37,28 +37,28 @@
     },
     {
       "class": "death_or_life_rule",
-      "count": 742,
+      "count": 506,
       "cases": 1,
       "sample": {
         "case_id": "ckpt_warp_v2_greedy_explorer",
-        "frame": 203752,
-        "level": "7-1",
+        "frame": 243872,
+        "level": "8-2",
         "field": "x",
-        "expected": 886,
+        "expected": 3352,
         "actual": 0
       }
     },
     {
       "class": "player_state_machine",
-      "count": 126,
+      "count": 209,
       "cases": 2,
       "sample": {
         "case_id": "ckpt_warp_v2_greedy_explorer",
-        "frame": 203096,
-        "level": "7-1",
-        "field": "vy",
-        "expected": 4,
-        "actual": -3
+        "frame": 243108,
+        "level": "8-2",
+        "field": "y",
+        "expected": 153,
+        "actual": 147
       }
     }
   ],
@@ -307,15 +307,15 @@
       "sha256": "4b6218d6afa90428185b14dec749b0b385df6797871d63d1424acb0c2c54db12",
       "pass": false,
       "frames": 64512,
-      "events": 13676,
-      "large": 13674,
+      "events": 3666,
+      "large": 3635,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 203096,
+        "f": 243108,
         "cls": "player_state_machine",
-        "field": "vy"
+        "field": "y"
       }
     },
     {
@@ -337,15 +337,15 @@
       "sha256": "42f87f47def01f466f6b2d389f400a14bb1d60386f2ff1929db700975bf99a33",
       "pass": false,
       "frames": 34860,
-      "events": 18209,
-      "large": 18203,
+      "events": 16265,
+      "large": 16265,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 66396,
+        "f": 74380,
         "cls": "player_state_machine",
-        "field": "vy"
+        "field": "y"
       }
     },
     {

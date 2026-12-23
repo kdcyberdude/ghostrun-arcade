@@ -1781,7 +1781,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   // BulletBillHandler does PlayerEnemyDiff (A = low byte, C = e.x >= p.x), then ADC #$28 (no CLC), CMP #$50, BCC Erase:
   // wraps 8-bit so a cannon 215..255 px right of Mario also erases (e.g. 5-1 cannon at 2720, Mario at 2485 -> d=235 -> (235+1+40)&255 = 20 < 80).
   const tooClose=((d+(d>=0?1:0)+0x28)&255)<0x50;
-  if(Math.floor(this.camera)-Math.floor(e.x)>=8||e.x-this.camera>BULLETS.cannonScreenRight||tooClose){this.eraseBulletObject(e);return;}
+  if(Math.floor(this.camera)-Math.floor(e.x)>=8||Math.floor(e.x)-Math.floor(this.camera)>BULLETS.cannonScreenRight||tooClose){this.eraseBulletObject(e);return;}
   this.soundQueues[1]=0x08; // the launch queues Sfx_Blast (1d3cb409 5-1 RAM 43516: state 0 -> 1, $FE $08)
   e.cannonFrameTimer=10;if(e.enemySlot!==undefined)this.slotFrameTimers[e.enemySlot]=10;e.vx=(d<0?1:-1)*Math.abs(e.vx);e.x+=Math.sign(e.vx)*BULLETS.speed;
 
@@ -3634,7 +3634,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    // The side reach compares integer X like the native boxes (a97e9fe8 6-1 RAM 46269: small Mario at 500 box 115..125, the Spiny egg at 511 box 126..136, no injury).
    if(!chkInj&&(stompWindow===false||stompWindow===undefined&&!overlap(p.x+3,p.y-this.height+2,10,this.height-3,boxX+2,e.y-eh,ew-4,eh))){if(e.unwingedBounce)delete e.unwingedBounce;delete e.kickOverlap;if((p.vy<=0||e.kind==='spiny')&&!this.bouncing&&!e.shell&&(e.nativeFlight?Math.abs(Math.floor(priorX)-Math.floor(p.x))<=10:Math.abs(Math.floor(e.x)-Math.floor(p.x))<11||this.koopaSideReach(e.kind,priorX))&&this.nativeTouch(e,priorY,false))hurtBeforeMove();continue;} // above the stomp box a rising or standing Mario is still hurt
    if(e.kickOverlap)continue;
-   if(p.star){e.dead=1;e.vy=-4;this.floateyScore(100);if(e.kind==='goomba')this.enemyPopup(100,e);this.emit('sfx_kick');continue;}
+   if(p.star){if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else{e.x=priorX;e.y=priorY;this.stunShellVictim(e);}const award=e.kind==='hammerBro'?1000:e.kind==='goomba'?100:200;this.floateyScore(award,5,e.enemySlot);this.enemyPopup(award,e);this.emit('sfx_kick');continue;}
    const stompable=!['piranha','spiny','podoboo','bowser','blooper'].includes(e.kind);
    if(stompable&&(normalContact?normalStomp:(Math.floor(p.vy)>0||this.stompedThisStep)&&(oldBottom<=e.y+1||stompWindow===true||this.risingParatroopaStomp(e,p))||chkInj)){
     if(this.landJump==='held'||(chkInj&&(p.grounded||p.vy<0)&&!this.stompedThisStep)){p.vy=this.stompBounceVy(p.vy,e.kind);if(p.grounded)this.groundStomp=true;} // SBnce only stores the speed byte; a rising Mario keeps his jump gravity.
