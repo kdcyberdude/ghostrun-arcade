@@ -2833,6 +2833,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   return used>=5;
  }
  private holdsNativeSlot(e:Enemy){
+  if(e.slotFreed)return false;
   // Source-owned plants/Bros retain Enemy_Flag until their handler actually erases it.
   if(e.kind==='piranha'&&e.nativePipe||e.kind==='hammerBro'&&e.nativeId===5)return e.active&&!e.slotFreed&&e.dead<100;
   if(e.kind==='bullet'&&e.nativeShot&&!e.frenzy)return e.active&&e.dead<100; // the cannon pass erases its shots, after the enemy loader's turn (5-2 original row 1338)
@@ -3928,7 +3929,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
      if(nativeMiscOffscreen(fx,fy,cam)&(dx>0?0x48:0x44))continue;
      smallWraps.push({slot:fl.nativeFlame.slot,box:nativeFireballBox(fx,fy,cam)});
     }
-    const targets=this.enemies.filter(e=>e.active&&!e.dead&&e.kind!=='podoboo'&&e.kind!=='bullet').sort((a,b)=>(b.enemySlot??-1)-(a.enemySlot??-1));
+    const targets=this.enemies.filter(e=>e.active&&!e.dead&&e.kind!=='podoboo'&&(e.kind!=='bullet'||Boolean(e.frenzy))).sort((a,b)=>(b.enemySlot??-1)-(a.enemySlot??-1));
     for(const sw of smallWraps.sort((a,b)=>b.slot-a.slot)){
      if(nativeBoxesOverlap(sw.box,fbox)){i.exploding=7;i.vx=0;i.vy=0;this.soundQueues[0]=0x02;this.emit('sfx_bump');return;}
     }
@@ -3952,7 +3953,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
       ?nativeHammerBroBox(Math.floor(e.x),Math.floor(e.y)-24,cam)
       :nativeNormalEnemyBox(Math.floor(e.x),Math.floor(e.y)-24,cam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind));
      if(ebox&&nativeBoxesOverlap(ebox,fbox)){
-      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='beetle'){this.soundQueues[0]=0x02;this.emit('sfx_bump');break;}if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else{this.stunShellVictim(e);}const award=e.kind==='hammerBro'?1000:e.kind==='goomba'?100:200;this.floateyScore(award,5,e.enemySlot);this.enemyPopup(award,e);this.emit('sfx_kick');break;
+      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='beetle'||e.kind==='bullet'){this.soundQueues[0]=0x02;this.emit('sfx_bump');break;}if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else{this.stunShellVictim(e);}const award=e.kind==='hammerBro'?1000:e.kind==='goomba'?100:200;this.floateyScore(award,5,e.enemySlot);this.enemyPopup(award,e);this.emit('sfx_kick');break;
      }
     }
  }

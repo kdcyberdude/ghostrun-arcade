@@ -4,32 +4,32 @@
   "cases_total": 35,
   "cases_passed": 31,
   "frames_compared": 685369,
-  "total_events": 33289,
-  "total_large_events": 33258,
+  "total_events": 27856,
+  "total_large_events": 27746,
   "pixel_hashes_exact": 0,
   "pixel_hashes_checked": 0,
   "ranked_cause_classes": [
     {
       "class": "level_transition",
-      "count": 32040,
+      "count": 26433,
       "cases": 4,
       "sample": {
         "case_id": "ckpt_warp_v2_greedy_equipped",
-        "frame": 115036,
-        "level": "7-4",
+        "frame": 120328,
+        "level": "8-1",
         "field": "x",
-        "expected": 3682,
-        "actual": 0
+        "expected": 3453,
+        "actual": 43
       }
     },
     {
       "class": "power_or_damage_state",
-      "count": 534,
-      "cases": 2,
+      "count": 709,
+      "cases": 3,
       "sample": {
         "case_id": "ckpt_warp_v2_greedy_equipped",
-        "frame": 113968,
-        "level": "7-3",
+        "frame": 119552,
+        "level": "7-4",
         "field": "power",
         "expected": 2,
         "actual": 0
@@ -50,7 +50,7 @@
     },
     {
       "class": "player_state_machine",
-      "count": 209,
+      "count": 208,
       "cases": 2,
       "sample": {
         "case_id": "ckpt_warp_v2_greedy_explorer",
@@ -290,13 +290,13 @@
       "sha256": "8af81a7036c858b180be8c30f6582615384d5797352fb73d28795f30e120204f",
       "pass": false,
       "frames": 35171,
-      "events": 6679,
-      "large": 6679,
+      "events": 5283,
+      "large": 5283,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 113968,
+        "f": 119552,
         "cls": "power_or_damage_state",
         "field": "power"
       }
@@ -337,13 +337,13 @@
       "sha256": "42f87f47def01f466f6b2d389f400a14bb1d60386f2ff1929db700975bf99a33",
       "pass": false,
       "frames": 34860,
-      "events": 16265,
-      "large": 16265,
+      "events": 13624,
+      "large": 13545,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 74380,
+        "f": 84696,
         "cls": "player_state_machine",
         "field": "y"
       }
@@ -497,13 +497,13 @@
       "sha256": "28c80879453d6474b893c2c2f9c6c17f75788110867c461cbd3f9dedb27f7d32",
       "pass": false,
       "frames": 35171,
-      "events": 6679,
-      "large": 6679,
+      "events": 5283,
+      "large": 5283,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
       "first_div": {
-        "f": 113968,
+        "f": 119552,
         "cls": "power_or_damage_state",
         "field": "power"
       }
