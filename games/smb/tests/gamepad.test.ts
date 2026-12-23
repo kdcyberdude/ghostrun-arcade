@@ -135,6 +135,24 @@ test('GamepadController emits rising edges, suppresses buttons until release, an
  assert.deepEqual(f4.players[0],['start']);
 });
 
+test('macOS / HID non-standard axes[9] hat-switch D-pad maps cleanly without false positives at idle',()=>{
+ const hidPad=(hat:number,pressed:Record<number,boolean|number>={}):GamepadLike=>({
+  id:'USB Gamepad (Vendor: 2563 Product: 0575)',
+  index:0,
+  connected:true,
+  mapping:'',
+  buttons:makeButtons(12,pressed),
+  axes:[0,0,0,0,0,0,0,0,0,hat],
+ });
+ assert.deepEqual(readGamepadButtons(hidPad(3.285714)),[]);
+ assert.deepEqual(readGamepadButtons(hidPad(0)),[]);
+ assert.deepEqual(readGamepadButtons(hidPad(-1)),['up']);
+ assert.deepEqual(readGamepadButtons(hidPad(-3/7,{0:true})),['right','a']);
+ assert.deepEqual(readGamepadButtons(hidPad(1/7)),['down']);
+ assert.deepEqual(readGamepadButtons(hidPad(5/7,{2:true})),['left','b']);
+ assert.deepEqual(readGamepadButtons(hidPad(-5/7)),['right','up']);
+});
+
 test('formatGamepadName strips verbose browser vendor/standard suffixes',()=>{
  assert.equal(formatGamepadName('Microsoft X-Box 360 pad (STANDARD GAMEPAD Vendor: 045e Product: 028e)'),'Microsoft X-Box 360 pad');
  assert.equal(formatGamepadName('Xbox 360 Controller (XInput STANDARD GAMEPAD)'),'Xbox 360 Controller');

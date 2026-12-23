@@ -11,7 +11,7 @@ export class GameShell{
   let saved:string|null=null,savedLayout:string|null=null;
   try{saved=localStorage.getItem(CONTROL_STORAGE);savedLayout=localStorage.getItem(GAMEPAD_LAYOUT_STORAGE);}catch{/* Controls still work when browser storage is unavailable. */}
   this.maps=readBindings(saved);this._gamepadLayout=readGamepadLayout(savedLayout);
-  this.renderBindings();this.renderGamepadBindings();
+  this.renderBindings();this.renderGamepadBindings();this.setGamepads([]);
   const layoutSelect=document.querySelector<HTMLSelectElement>('#gamepad-layout');
   if(layoutSelect){
    layoutSelect.value=this._gamepadLayout;
@@ -55,7 +55,8 @@ export class GameShell{
   const connected=pads.length>0;
   if(statusEl)statusEl.dataset.connected=String(connected);
   if(nameEl){
-   if(!connected)nameEl.textContent='Press any button to connect';
+   const insecure=typeof window!=='undefined'&&window.isSecureContext===false;
+   if(!connected)nameEl.textContent=insecure?'Needs HTTPS or localhost (browser blocks HTTP LAN gamepads)':'Press any button to connect';
    else if(pads.length===1)nameEl.textContent=formatGamepadName(pads[0].id);
    else nameEl.textContent=`${pads.length} controllers connected`;
   }

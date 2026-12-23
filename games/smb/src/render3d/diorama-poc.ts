@@ -2151,6 +2151,7 @@ export function buildW1DioramaBackdrop(x0: number, x1: number, high: boolean): T
  });
  const pan = new THREE.Mesh(panGeo, panMat);
  pan.position.set((x0 + x1) * 0.5, high ? 4.8 : 7.05, -22.0);
+ pan.renderOrder = 50; // Draw opaque distant panorama AFTER foreground tiles so Early-Z/TBDR HSR skips occluded background pixels!
  g.add(pan);
 
  if (!high) {
@@ -2248,6 +2249,7 @@ export function buildW2DioramaBackdrop(x0: number, x1: number): THREE.Group {
  });
  const pan = new THREE.Mesh(panGeo, panMat);
  pan.position.set((x0 + x1) * 0.5, 6.55, -20.0);
+ pan.renderOrder = 50; // Draw opaque distant panorama AFTER foreground tiles so Early-Z/TBDR HSR skips occluded background pixels!
  g.add(pan);
 
  // Lush cohesive multi-species miniature coral gardens seated cleanly ON TOP of the 3D limestone ledge (Photo 2!)
@@ -2320,7 +2322,7 @@ export function buildW2DioramaBackdrop(x0: number, x1: number): THREE.Group {
     gl_FragColor = vec4(col, alpha);
    }`,
  });
- const b = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 14, 10), bMat, n);
+ const b = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), bMat, n);
  const m = new THREE.Matrix4();
  for (let i = 0; i < n; i++) {
   const sc = 0.06 + r() * r() * 0.14;
@@ -2348,7 +2350,7 @@ function makePanoramaPlane(
  const panGeo = new THREE.PlaneGeometry(totalW, panH, 1, 1);
  const glowGlsl = extraGlow
   ? `
-    float pulse = 0.5 + 0.5 * sin(uToyTime * ${extraGlow.speed.toFixed(2)} + vW.x * 0.25);
+    float pulse = 0.5 + 0.5 * sin(uToyTime * ${extraGlow.speed.toFixed(2)} + contX * 0.25);
     float mask = ${extraGlow.bottomBias ? 'smoothstep(0.42, 0.04, vUv.y)' : 'smoothstep(0.45, 0.92, vUv.y)'};
     col += vec3(${extraGlow.color[0].toFixed(3)}, ${extraGlow.color[1].toFixed(3)}, ${extraGlow.color[2].toFixed(3)}) * pulse * mask;
    `
@@ -2356,20 +2358,22 @@ function makePanoramaPlane(
  const panMat = new THREE.ShaderMaterial({
   uniforms: {
    uMap: { value: tex ?? null },
-   uRepX: { value: totalW / panTileW },
+   uPanTileW: { value: panTileW },
    uToyTime: toyUniforms.uToyTime,
    uPanBlur: toyUniforms.uPanBlur,
+   uLoopScrollTiles: toyUniforms.uLoopScrollTiles,
   },
   depthWrite: true,
   vertexShader: 'varying vec2 vUv;varying vec3 vW;void main(){vUv=uv;vW=(modelMatrix*vec4(position,1.0)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
   fragmentShader: `
    uniform sampler2D uMap;
-   uniform float uRepX,uToyTime,uPanBlur;
+   uniform float uPanTileW,uToyTime,uPanBlur,uLoopScrollTiles;
    varying vec2 vUv;
    varying vec3 vW;
    ${INV_ACES_GLSL}
    void main(){
-    vec2 uv=vec2(vUv.x*uRepX,vUv.y);
+    float contX=vW.x+uLoopScrollTiles;
+    vec2 uv=vec2(contX/uPanTileW,vUv.y);
     vec3 s=texture2D(uMap,uv,uPanBlur).rgb;
     vec3 col=invACES(s);
     ${glowGlsl}
@@ -2378,6 +2382,7 @@ function makePanoramaPlane(
  });
  const pan = new THREE.Mesh(panGeo, panMat);
  pan.position.set((x0 + x1) * 0.5, yPos, zPos);
+ pan.renderOrder = 50; // Draw opaque distant panorama AFTER foreground tiles so Early-Z/TBDR HSR skips occluded background pixels!
  return pan;
 }
 
@@ -2389,27 +2394,41 @@ function makeAmbientParticles(
  mode: 'snow' | 'ember' | 'mote',
  seed: number,
 ): THREE.InstancedMesh {
+ void x0;
+ void x1;
  const r = rand(seed);
  const col = mode === 'ember' ? [1.0, 0.52, 0.14] : mode === 'mote' ? [1.0, 0.90, 0.62] : [0.95, 0.98, 1.0];
  const speedY = mode === 'ember' ? 1.15 : mode === 'mote' ? 0.22 : -0.85;
+ // Wrap particles cleanly in a 48-tile sliding window around continuous camera X (uCamX + uLoopScrollTiles)
+ // so density is uniform and every ember/mote/snowflake stays 100% continuous across castle maze loop-backs!
+ const wrapSpan = 48.0;
+ const n = Math.min(count, Math.max(48, Math.round(wrapSpan * (mode === 'ember' ? 1.5 : 1.25))));
  const mat = new THREE.ShaderMaterial({
-  uniforms: { uToyTime: toyUniforms.uToyTime },
+  uniforms: {
+   uToyTime: toyUniforms.uToyTime,
+   uCamX: toyUniforms.uCamX,
+   uLoopScrollTiles: toyUniforms.uLoopScrollTiles,
+  },
   transparent: true,
   depthWrite: false,
   blending: mode === 'snow' ? THREE.NormalBlending : THREE.AdditiveBlending,
   vertexShader: `
-   uniform float uToyTime;
+   uniform float uToyTime,uCamX,uLoopScrollTiles;
    varying float vAlpha;
    void main(){
     vec3 p = position;
     vec4 wp0 = vec4(p, 1.0);
     #ifdef USE_INSTANCING
-    float sd = instanceMatrix[3].x * 1.7 + instanceMatrix[3].z * 3.1;
+    float seedX = instanceMatrix[3].x;
+    float sd = seedX * 1.7 + instanceMatrix[3].z * 3.1;
     float cycle = mod(uToyTime * ${(Math.abs(speedY)).toFixed(2)} * (0.65 + 0.5 * fract(sin(sd) * 43758.5)) + sd * 3.7, 13.0);
     float dy = ${speedY >= 0 ? 'cycle' : '(13.0 - cycle)'};
     p.y += (dy - 6.5) / max(0.02, instanceMatrix[1].y);
     p.x += sin(uToyTime * 1.6 + sd) * 0.35 / max(0.02, instanceMatrix[0].x);
     wp0 = instanceMatrix * vec4(p, 1.0);
+    float camCont = uCamX + uLoopScrollTiles;
+    float wrapX = seedX + floor((camCont - seedX + ${(wrapSpan * 0.5).toFixed(1)}) / ${wrapSpan.toFixed(1)}) * ${wrapSpan.toFixed(1)};
+    wp0.x += (wrapX - uLoopScrollTiles) - seedX;
     vAlpha = smoothstep(0.0, 1.8, dy) * smoothstep(13.0, 10.5, dy) * (0.55 + 0.45 * sin(uToyTime * 3.2 + sd * 5.0));
     #else
     vAlpha = 0.8;
@@ -2422,13 +2441,13 @@ function makeAmbientParticles(
     gl_FragColor = vec4(${col[0].toFixed(2)}, ${col[1].toFixed(2)}, ${col[2].toFixed(2)}, vAlpha * ${mode === 'ember' ? '0.92' : mode === 'mote' ? '0.52' : '0.78'});
    }`,
  });
- const mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), mat, count);
+ const mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), mat, n);
+ mesh.frustumCulled = false;
  const m = new THREE.Matrix4();
- for (let i = 0; i < count; i++) {
+ for (let i = 0; i < n; i++) {
   const sc = mode === 'ember' ? 0.035 + r() * 0.055 : mode === 'mote' ? 0.028 + r() * 0.042 : 0.04 + r() * 0.055;
-  mesh.setMatrixAt(i, m.makeScale(sc, sc, sc).setPosition(x0 + r() * (x1 - x0), 7.5, -1.0 - r() * 9.5));
+  mesh.setMatrixAt(i, m.makeScale(sc, sc, sc).setPosition(r() * wrapSpan, 7.5, -1.0 - r() * 9.5));
  }
- mesh.computeBoundingSphere();
  return mesh;
 }
 
@@ -2467,7 +2486,8 @@ export function buildCastleDioramaBackdrop(x0: number, x1: number, root: THREE.G
  g.add(makePanoramaPlane('castle_bg_panorama.jpg', x0, x1, 24.0, 6.9, -20.0, { color: [0.22, 0.08, 0.02], speed: 2.2, bottomBias: true }));
  g.add(makeAmbientParticles(x0, x1, Math.min(220, Math.round((x1 - x0) * 1.4)), 'ember', 804));
  const lights: { x: number; y: number; z: number; color: number; power: number }[] = [];
- for (let x = x0 + 6; x < x1 - 4; x += 9.5) {
+ // Space castle torch lights at exact 8.0-tile intervals (64 / 8 = 8 exact periods) so native 64-tile maze loops keep torch positions identical!
+ for (let x = Math.floor(x0 / 8) * 8; x < x1 - 4; x += 8.0) {
   lights.push({ x, y: 6.2, z: -1.4, color: 0xff9a40, power: 7.5 });
  }
  root.userData.lights = lights;

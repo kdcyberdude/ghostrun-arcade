@@ -41,6 +41,7 @@ export class ToyVfx{
  private wasOnGround=true;
  private lastCoins=0;
  private lastDeadIds=new WeakSet<object>();
+ private lastFireballVy=new WeakMap<object,number>();
  private lastChunkCount=0;
  private flashTimer=0;
  private flashPos=new THREE.Vector3();
@@ -175,17 +176,40 @@ export class ToyVfx{
    }
    this.lastChunkCount=chunks.length;
 
-   // 7. Fireball ember trails + dynamic light tracking
+   // 7. Fireball ember trails + bounce sparks + dynamic light tracking
    let fbPos:THREE.Vector3|undefined;
    for(const item of s.pictureItems){
     if(item.kind==='fireball'){
-     const fx=(item.x+4)/16,fy=(232-item.y)/16-0.5;
-     if(!fbPos)fbPos=new THREE.Vector3(fx,fy,0.7);
-     if((s.frame&1)===0)this.spawnSpark(fx,fy,(Math.random()-0.5)*0.025,0.015+Math.random()*0.025,0.045,14,3.8,1.6,0.25,-0.001);
+     const fx=(item.x+4)/16,fy=(236-item.y)/16;
+     if(!fbPos)fbPos=new THREE.Vector3(fx,fy,0.75);
+     const dir=item.vx>=0?1:-1;
+     // Rich trailing fiery embers streaming behind the plasma fireball
+     const hot=Math.random()<0.45;
+     this.spawnSpark(
+      fx-dir*0.18+(Math.random()-0.5)*0.12,
+      fy+(Math.random()-0.5)*0.12,
+      -dir*(0.025+Math.random()*0.035),
+      0.012+Math.random()*0.032,
+      hot?0.052:0.038,
+      12+Math.random()*8,
+      hot?3.8:3.2,
+      hot?2.4:1.15,
+      hot?0.45:0.12,
+      0.0006
+     );
+     // Crisp spark burst when the fireball bounces off the floor!
+     const prevVy=this.lastFireballVy.get(item);
+     if(prevVy!==undefined&&prevVy>0.5&&item.vy<-0.5){
+      for(let k=0;k<6;k++){
+       const a=0.25+Math.random()*(Math.PI-0.5),sp=0.04+Math.random()*0.05;
+       this.spawnSpark(fx,fy-0.18,Math.cos(a)*sp,Math.sin(a)*sp+0.02,0.05+Math.random()*0.03,14+Math.random()*6,4.0,2.5,0.45,-0.003);
+      }
+     }
+     this.lastFireballVy.set(item,item.vy);
     }
    }
    if(fbPos){
-    this.actionLight.position.copy(fbPos);this.actionLight.color.setHex(0xff7820);this.actionLight.intensity=6.5;
+    this.actionLight.position.copy(fbPos);this.actionLight.color.setHex(0xff7418);this.actionLight.intensity=8.0;
    }else if(s.starDrawPalette!==undefined&&vis){
     this.actionLight.position.set(px,pFeet+0.9,0.9);
     this.actionLight.color.setHSL((s.frame*0.04)%1,0.85,0.62);this.actionLight.intensity=7.0;

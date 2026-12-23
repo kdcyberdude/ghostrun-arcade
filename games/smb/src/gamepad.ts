@@ -117,13 +117,22 @@ export function readGamepadButtons(pad:GamepadLike|null|undefined,layout:Gamepad
  const out:Button[]=[];
  const add=(button:Button)=>{if(!out.includes(button))out.push(button);};
 
- // Directions: D-pad (buttons 12-15 on standard/16+ button pads, or axes 6-7 on raw Linux xpad) + Left Stick (axes 0-1).
+ // Directions: D-pad (buttons 12-15 on standard/16+ button pads, HID hat switch on axes[9] on macOS/generic pads,
+ // or axes 6-7 on raw Linux xpad) + Left Stick (axes 0-1).
  let dUp=false,dDown=false,dLeft=false,dRight=false;
  if(pad.mapping==='standard'||pad.buttons.length>=16){
   dUp=buttonDown(pad,12);
   dDown=buttonDown(pad,13);
   dLeft=buttonDown(pad,14);
   dRight=buttonDown(pad,15);
+ }else if(pad.axes.length>=10&&Math.abs(pad.axes[9]??9)<=1.05&&Math.abs(pad.axes[9]??0)>0.05){
+  // Chromium macOS/HID 8-way hat switch encodes -1..+1 in steps of 2/7; idle is ~3.2857 (or 0.0 if unused).
+  const hat=pad.axes[9]!;
+  const near=(v:number)=>Math.abs(hat-v)<=0.11;
+  if(near(-1)||near(-5/7)||near(1))dUp=true;
+  if(near(-5/7)||near(-3/7)||near(-1/7))dRight=true;
+  if(near(-1/7)||near(1/7)||near(3/7))dDown=true;
+  if(near(3/7)||near(5/7)||near(1))dLeft=true;
  }else if(pad.axes.length>=8){
   const dx=pad.axes[6]??0,dy=pad.axes[7]??0;
   dLeft=dx<=-DPAD_AXIS_THRESHOLD;

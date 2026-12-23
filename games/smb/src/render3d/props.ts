@@ -23,13 +23,21 @@ fireBody.onBeforeCompile=sh=>{sh.uniforms.uTime=FIRE_TIME;
 fireBody.customProgramCacheKey=()=>'firebar-body';
 const fireCore=new THREE.MeshBasicMaterial({color:new THREE.Color().setRGB(1.8,1.4,0.6,THREE.LinearSRGBColorSpace)});
 let fireGlow:THREE.SpriteMaterial|undefined;
-function fireballGroup(){
+let sharedFireBodyGeo:THREE.BufferGeometry|undefined;
+let sharedFireCoreGeo:THREE.BufferGeometry|undefined;
+export function fireballGroup(){
  if(!fireGlow){const size=64,data=new Uint8Array(size*size*4);  // radial falloff, built without a DOM canvas
   for(let y=0;y<size;y++)for(let x=0;x<size;x++){const d=Math.hypot(x+0.5-size/2,y+0.5-size/2)/(size/2),a=d>=1?0:d<0.35?1-d/0.35*0.55:0.45*(1-(d-0.35)/0.65),i=(y*size+x)*4;data[i]=data[i+1]=data[i+2]=255;data[i+3]=Math.round(a*255);}
   const map=new THREE.DataTexture(data,size,size);map.needsUpdate=true;
   fireGlow=new THREE.SpriteMaterial({map,color:0xff6a1a,blending:THREE.AdditiveBlending,transparent:true,depthWrite:false,opacity:0.35});}
+ sharedFireBodyGeo??=new THREE.IcosahedronGeometry(0.21,2);
+ sharedFireCoreGeo??=new THREE.SphereGeometry(0.09,10,8);
  const group=new THREE.Group(),glow=new THREE.Sprite(fireGlow);glow.scale.set(0.85,0.85,1);
- group.add(new THREE.Mesh(new THREE.IcosahedronGeometry(0.21,4),fireBody),new THREE.Mesh(new THREE.SphereGeometry(0.09,16,12),fireCore),glow);return group;
+ const body=new THREE.Mesh(sharedFireBodyGeo,fireBody),core=new THREE.Mesh(sharedFireCoreGeo,fireCore);
+ body.castShadow=body.receiveShadow=core.castShadow=core.receiveShadow=false;
+ group.add(body,core,glow);
+ group.userData.noShadow=true;
+ return group;
 }
 /** Castle flag: a waving cloth banner on a small pole bearing the classic castle star emblem. The cloth waves in the vertex
  * shader from the simulation frame, so its geometry (and the bounding box the placement check measures) stays the flat 0.9 x 0.62 sheet. */
@@ -139,6 +147,7 @@ function airBubble(){
 #include <opaque_fragment>`);};
  m.customProgramCacheKey=()=>'air-bubble';return m;
 }
+export function airBubbleMaterial(){return airBubble();}
 const std=(color:number,rough=0.5,metal=0,extra:Partial<THREE.MeshStandardMaterialParameters>={})=>new THREE.MeshStandardMaterial({color,roughness:rough,metalness:metal,...extra});
 type Maker=()=>THREE.Object3D;
 export class Props{
@@ -146,7 +155,7 @@ export class Props{
  private draw={offset:255,background:false};
  readonly group=new THREE.Group();private pools=new Map<string,THREE.Object3D[]>();private used=new Map<string,number>();
  private take(key:string,make:Maker){let l=this.pools.get(key);if(!l)this.pools.set(key,l=[]);const i=this.used.get(key)??0;this.used.set(key,i+1);
-  let o=l[i];if(!o){o=make();o.traverse(c=>{const m=c as THREE.Mesh;if(m.isMesh){m.castShadow=true;m.receiveShadow=true;}});this.group.add(o);l.push(o);}o.userData.nativeSprite={...this.draw};o.visible=true;return o;}
+  let o=l[i];if(!o){o=make();if(!o.userData.noShadow)o.traverse(c=>{const m=c as THREE.Mesh;if(m.isMesh){m.castShadow=true;m.receiveShadow=true;}});this.group.add(o);l.push(o);}o.userData.nativeSprite={...this.draw};o.visible=true;return o;}
  private mats={lift:std(0xd8642a,0.4,0.6),liftEdge:std(0x8a3a18,0.4,0.7),cloud:std(0xffffff,0.95,0,{emissive:0x9ab4d8,emissiveIntensity:0.15}),
   spring:std(0xd02a2a,0.3,0.7),springCap:std(0xe8e8f0,0.3,0.8),vine:std(0x2fa040,0.7),leaf:std(0x5ad04a,0.7),
   toad:std(0xf0f0f0,0.6),toadSpot:std(0xd82a2a,0.6)};
@@ -176,7 +185,8 @@ export class Props{
      for(let x=-w/2+0.25;x<w/2;x+=0.5){const r=new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.06,0.05,12),this.mats.liftEdge);r.rotation.x=Math.PI/2;r.position.set(x,0,0.51);g.add(r);}return g;});o.position.set(cx,cy,0);}
    }
   }
-  for(const bar of s.area.firebars??[])for(const [part,{x,y}] of s.firebarCenters(bar).entries()){this.draw={offset:(s.spriteShuffle.offsets[(s.spriteObjectSlot(bar)??0)+1]+4*part)&255,background:false};const o=this.take('fire',()=>fireballGroup());o.position.set(x/16,(240-y-(bar.visualOffsetY??0))/16,0.1);o.scale.setScalar(1);o.rotation.set(part*1.3,part*0.7,nativeFireballPhase(s.random.frame)*Math.PI/2);}
+  const camMinX=s.camera-64,camMaxX=s.camera+320;
+  for(const bar of s.area.firebars??[])for(const [part,{x,y}] of s.firebarCenters(bar).entries()){if(x<camMinX||x>camMaxX)continue;this.draw={offset:(s.spriteShuffle.offsets[(s.spriteObjectSlot(bar)??0)+1]+4*part)&255,background:false};const o=this.take('fire',()=>fireballGroup());o.position.set(x/16,(240-y-(bar.visualOffsetY??0))/16,0.1);o.scale.setScalar(1);o.rotation.set(part*1.3,part*0.7,nativeFireballPhase(s.random.frame)*Math.PI/2);}
   FIRE_TIME.value=s.frame*0.35;
   for(const sp of s.area.springs??[]){this.draw={offset:s.spriteShuffle.offsets[(s.spriteObjectSlot(sp)??0)+1],background:false};const c=s.springCompression(sp),h=(24-c*8)/16,o=this.take('spring',()=>{const g=new THREE.Group();
     const coil=new THREE.Mesh(new THREE.TorusGeometry(0.34,0.06,8,24),this.mats.spring);for(let i=0;i<4;i++){const k=coil.clone();k.rotation.x=Math.PI/2;k.position.y=0.2+i*0.3;k.name='coil';g.add(k);}

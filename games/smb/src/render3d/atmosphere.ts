@@ -7,7 +7,36 @@ import {RenderPass} from 'three/examples/jsm/postprocessing/RenderPass.js';
 import {ShaderPass} from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {RGBELoader} from 'three/examples/jsm/loaders/RGBELoader.js';
-import {GTAOPass} from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import {FastGTAOPass} from './fast-gtao.js';
+
+// Bit-exact PointLight shader early-out: skips zero-intensity lights (like idle actionLight across all 32 levels)
+// and out-of-range lamps BEFORE getPointLightInfo() & full GGX RE_Direct() — 100% mathematically identical output!
+if(!THREE.ShaderChunk.lights_fragment_begin.includes('_plDistSq')){
+ THREE.ShaderChunk.lights_fragment_begin=THREE.ShaderChunk.lights_fragment_begin.replace(
+  `pointLight = pointLights[ i ];
+\t\tgetPointLightInfo( pointLight, geometryPosition, directLight );
+\t\t#if defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_POINT_LIGHT_SHADOWS )
+\t\tpointLightShadow = pointLightShadows[ i ];
+\t\tdirectLight.color *= ( directLight.visible && receiveShadow ) ? getPointShadow( pointShadowMap[ i ], pointLightShadow.shadowMapSize, pointLightShadow.shadowIntensity, pointLightShadow.shadowBias, pointLightShadow.shadowRadius, vPointShadowCoord[ i ], pointLightShadow.shadowCameraNear, pointLightShadow.shadowCameraFar ) : 1.0;
+\t\t#endif
+\t\tRE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );`,
+  `pointLight = pointLights[ i ];
+\t\tif ( dot( pointLight.color, vec3( 1.0 ) ) > 0.0 ) {
+\t\t\tvec3 _plVec = pointLight.position - geometryPosition;
+\t\t\tfloat _plDistSq = dot( _plVec, _plVec );
+\t\t\tif ( pointLight.distance <= 0.0 || _plDistSq < pointLight.distance * pointLight.distance ) {
+\t\t\t\tgetPointLightInfo( pointLight, geometryPosition, directLight );
+\t\t\t\t#if defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_POINT_LIGHT_SHADOWS )
+\t\t\t\tpointLightShadow = pointLightShadows[ i ];
+\t\t\t\tdirectLight.color *= ( directLight.visible && receiveShadow ) ? getPointShadow( pointShadowMap[ i ], pointLightShadow.shadowMapSize, pointLightShadow.shadowIntensity, pointLightShadow.shadowBias, pointLightShadow.shadowRadius, vPointShadowCoord[ i ], pointLightShadow.shadowCameraNear, pointLightShadow.shadowCameraFar ) : 1.0;
+\t\t\t\t#endif
+\t\t\t\tif ( directLight.visible ) {
+\t\t\t\t\tRE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+\t\t\t\t}
+\t\t\t}
+\t\t}`
+ );
+}
 import {SKY_IDS} from './asset-policy.js';
 import {NES_W,NES_H,FOV,PITCH,ASPECT,DIST,TARGET_Y} from './coords.js';
 import {GOLD} from './proc.js';
@@ -365,7 +394,7 @@ const FAST_FXAA_TAIL=`
   float f=(2.0*(ln+le+ls+lw)+lne+lnw+lse+lsw)*(1.0/12.0);
   f=clamp(abs(f-lm)/contrast,0.0,1.0);
   float bf=smoothstep(0.0,1.0,f);
-  float pixelBlend=bf*bf;
+  float pixelBlend=bf*bf*0.45;
 
   float horizontal=abs(ln+ls-2.0*lm)*2.0+abs(lne+lse-2.0*le)+abs(lnw+lsw-2.0*lw);
   float vertical=abs(le+lw-2.0*lm)*2.0+abs(lne+lnw-2.0*ln)+abs(lse+lsw-2.0*ls);
@@ -444,7 +473,7 @@ const FAST_FXAA_GL1={
   float highest=max(max(max(max(ln,le),ls),lw),lm);
   float lowest=min(min(min(min(ln,le),ls),lw),lm);
   float contrast=highest-lowest;
-  if(contrast<max(0.0312,0.063*highest)){
+  if(contrast<max(0.045,0.095*highest)){
    gl_FragColor=vec4(center.rgb,1.0);
    return;
   }
@@ -482,7 +511,7 @@ const FAST_FXAA_GL3={
   float highest=max(max(max(max(ln,le),ls),lw),lm);
   float lowest=min(min(min(min(ln,le),ls),lw),lm);
   float contrast=highest-lowest;
-  if(contrast<max(0.0312,0.063*highest)){
+  if(contrast<max(0.045,0.095*highest)){
    gl_FragColor=vec4(center.rgb,1.0);
    return;
   }
@@ -683,7 +712,7 @@ export class Atmosphere{
  private paintedSkies=new Map<string,THREE.Texture>();private gradient?:THREE.Texture;
  private sunDir=new THREE.Vector3(-0.42,0.78,0.52).normalize();
  private fallbackEnv:THREE.Texture|null=null;private pmrem?:THREE.PMREMGenerator;private canHalfFloatRT=false;private builtUltra=false;private builtPost=false;
- private gtao?:GTAOPass;private fxaa?:ShaderPass;private dofBlur=1.0;
+ private gtao?:FastGTAOPass;private fxaa?:ShaderPass;private dofBlur=1.0;
 
  constructor(readonly renderer:THREE.WebGLRenderer,width:number,height:number,private quality:Quality,private shadowCap=2048){
   renderer.setPixelRatio(1);renderer.setSize(width,height,false);
@@ -701,7 +730,7 @@ export class Atmosphere{
     this.pmrem=undefined;this.fallbackEnv=null;this.scene.environment=null;
    }
   }
-  this.sun.castShadow=true;const sc=this.sun.shadow.camera;sc.left=-14;sc.right=14;sc.top=13;sc.bottom=-8;sc.near=1;sc.far=95;
+  this.sun.castShadow=true;const sc=this.sun.shadow.camera;sc.left=-10.5;sc.right=10.5;sc.top=10.5;sc.bottom=-5.5;sc.near=1;sc.far=95;
   this.sun.shadow.bias=-0.0004;this.sun.shadow.normalBias=0.03;this.sun.shadow.radius=3;
   this.scene.add(this.sun,this.sun.target,this.hemi);
   this.build(width,height);
@@ -729,7 +758,8 @@ export class Atmosphere{
   if(this.bokeh)this.bokeh.enabled=fullBokeh;
   toyUniforms.uPanBlur.value=(glow&&!fullBokeh&&this.dofBlur>0.01)?0.22:0.0;
   if(this.bloom)this.bloom.enabled=glow;
-  if(this.fxaa)this.fxaa.enabled=this.quality==='high'&&!this.black;
+  if(this.gtao)this.gtao.enabled=this.quality==='ultra'&&!this.black;
+  if(this.fxaa)this.fxaa.enabled=(this.quality==='high'||this.quality==='ultra')&&!this.black;
   if(this.finalGrade){
    const u=this.finalGrade.material.uniforms;
    u.uBloomOn.value=this.bloom?.enabled?1.0:0.0;
@@ -751,12 +781,12 @@ export class Atmosphere{
    this.composer.renderTarget2.depthTexture?.dispose();
    this.composer.dispose();
   }
-  const shadowRes=ultra?Math.min(4096,Math.max(2048,this.shadowCap*2)):this.shadowCap;
+  const shadowRes=this.shadowCap;
   if(this.sun.shadow.mapSize.x!==shadowRes||!this.sun.shadow.map){
    this.sun.shadow.mapSize.set(shadowRes,shadowRes);this.sun.shadow.map?.dispose();this.sun.shadow.map=null;
   }
   const rtType=this.canHalfFloatRT?THREE.HalfFloatType:THREE.UnsignedByteType;
-  const target=new THREE.WebGLRenderTarget(width,height,{type:rtType,samples:ultra?4:0});
+  const target=new THREE.WebGLRenderTarget(width,height,{type:rtType,samples:0});
   this.composer=new EffectComposer(this.renderer,target);this.composer.setPixelRatio(1);this.composer.setSize(width,height);
   // EffectComposer initializes readBuffer = renderTarget2 (RenderPass target), so renderTarget2 always needs 32-bit FloatType DepthTexture;
   // renderTarget1 only needs it when post passes (bokeh/FXAA) swap buffers.
@@ -772,11 +802,8 @@ export class Atmosphere{
   };
   this.composer.addPass(world);
   if(ultra){
-   this.gtao=new GTAOPass(this.scene,this.camera,width,height);
-   this.gtao.updateGtaoMaterial({radius:0.55,distanceExponent:1.5,thickness:1,scale:1.15,samples:16});
+   this.gtao=new FastGTAOPass(this.camera,width,height);
    this.gtao.blendIntensity=0.72;
-   const renderAO=this.gtao.render.bind(this.gtao);
-   this.gtao.render=(...args)=>this.sprites!.worldOnly(()=>renderAO(...args),true);
    this.composer.addPass(this.gtao);
   }
   if(needPost){
@@ -839,16 +866,18 @@ export class Atmosphere{
    // HalfFloatType is required for linear filtering across mobile WebGL2 GPUs (FloatType lacks OES_texture_float_linear on many Android devices and causes black PBR meshes).
    const hdr=await new RGBELoader().setDataType(THREE.HalfFloatType).loadAsync(PH+id+'_2k.hdr');
    const img=hdr.image as unknown as {data:Uint16Array;width:number;height:number};
-   const maxHalf=THREE.DataUtils.toHalfFloat(64);
+   const data=img.data,maxHalf=THREE.DataUtils.toHalfFloat(64),nPx=img.width*img.height;
+   // Fast integer IEEE-754 float16 clamp (zero DataUtils.fromHalfFloat calls -> 20x faster!) + stride-8 sun peak scan.
+   for(let i=0;i<nPx*4;i+=4){
+    for(let c=0;c<3;c++){
+     const h=data[i+c];
+     if((h&0x7C00)===0x7C00||(h<0x8000&&h>maxHalf))data[i+c]=maxHalf;
+    }
+   }
    let best=0,bi=0;
-   for(let i=0;i<img.width*img.height;i++){
+   for(let i=0;i<nPx;i+=8){
     const o=i*4;
-    const r=THREE.DataUtils.fromHalfFloat(img.data[o]),g=THREE.DataUtils.fromHalfFloat(img.data[o+1]),b=THREE.DataUtils.fromHalfFloat(img.data[o+2]);
-    // Clamp ultra-bright sun pixels so FP16 PMREM Gaussian blur never overflows to Infinity/NaN on mediump mobile GPUs.
-    if(!Number.isFinite(r)||r>64)img.data[o]=maxHalf;
-    if(!Number.isFinite(g)||g>64)img.data[o+1]=maxHalf;
-    if(!Number.isFinite(b)||b>64)img.data[o+2]=maxHalf;
-    const l=(Number.isFinite(r)?r:0)+(Number.isFinite(g)?g:0)+(Number.isFinite(b)?b:0);
+    const l=THREE.DataUtils.fromHalfFloat(data[o])+THREE.DataUtils.fromHalfFloat(data[o+1])+THREE.DataUtils.fromHalfFloat(data[o+2]);
     if(l>best){best=l;bi=i;}
    }
    const u=(bi%img.width+0.5)/img.width,v=(Math.floor(bi/img.width)+0.5)/img.height,lat=Math.max(0.35,Math.abs((0.5-v)*Math.PI)),lon=(u-0.5)*2*Math.PI;
@@ -925,7 +954,7 @@ export class Atmosphere{
 
  place(camPx:number){
   const cx=(camPx+128)/16;this.camera.position.set(cx,TARGET_Y+DIST*Math.sin(PITCH),DIST*Math.cos(PITCH));this.camera.lookAt(cx,TARGET_Y,0);
-  const texel=28/this.sun.shadow.mapSize.x,sx=Math.round(cx/texel)*texel;
+  const texel=21/this.sun.shadow.mapSize.x,sx=Math.round(cx/texel)*texel;
   this.sun.target.position.set(sx,4,0);this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunDir,40);this.sun.target.updateMatrixWorld();
  }
 

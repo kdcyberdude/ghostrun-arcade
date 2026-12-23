@@ -237,10 +237,12 @@ export class World{
  private paletteMaterials:{palette:number;materials:THREE.MeshStandardMaterial[];coin:boolean}[]=[];
  private whiteScenery=false;private snowLook=false;private nightLook=false;private visualTheme='ground';private whiteStone=false;private stone:number[]=STEEL;private originalTiles=new Map<string,number>();
  private flag=makeFlag();private spots:LightSpot[]=[];private ropeArea?:object;private ropes:number[]=[];
- /** A few point lights re-aimed every frame at the torches / crystals nearest the camera (only visible in cave and castle areas). */
- private lamps=Array.from({length:6},()=>{const l=new THREE.PointLight(0xffffff,0,14,2);l.visible=false;return l;});
+ /** Four point lights re-aimed every frame at the torches / crystals nearest the camera (fixed count 4 in cave & castle areas so NUM_POINT_LIGHTS never triggers mid-level shader recompiles!). */
+ private lamps=Array.from({length:4},()=>{const l=new THREE.PointLight(0xffffff,0,14,2);l.visible=false;return l;});
  private nearSpots:LightSpot[]=[];private nearDists:number[]=[];
  constructor(private kit:Kit){this.group.add(this.flag,...this.lamps);}
+ /** Toggle the fixed 4-lamp cave/castle lighting rig during upfront shader prewarming. */
+ setPrewarmLights(on:boolean){for(let i=0;i<this.lamps.length;i++){this.lamps[i].visible=on;this.lamps[i].intensity=0;}}
  private fallback(name:string,theme:string):Part[]{
   const deco=procDeco(name,theme);if(deco)return deco;
   if(name==='coin_tile')return procCoin();
@@ -361,7 +363,8 @@ export class World{
   for(let i=0;i<maxLamps;i++){
    const l=this.lamps[i],p=near[i];
    if(!p){l.intensity=0;continue;}
-   const torch=p.color===0xff9a40,f=torch?0.82+0.1*Math.sin(frame*0.31+p.x*3.1)+0.08*Math.sin(frame*0.83+p.x):0.85+0.15*Math.sin(frame*0.05+p.x);
+   const contPx=p.x+toyUniforms.uLoopScrollTiles.value;
+   const torch=p.color===0xff9a40,f=torch?0.82+0.1*Math.sin(frame*0.31+contPx*3.1)+0.08*Math.sin(frame*0.83+contPx):0.85+0.15*Math.sin(frame*0.05+contPx);
    l.position.set(p.x,p.y,p.z);l.color.setHex(p.color);l.intensity=p.power*f;
   }
  }
@@ -499,31 +502,28 @@ export class World{
   }
  }
  /** Camera position for this frame (as Atmosphere.place puts it). */
- private camera=new THREE.Vector3();
+ private camera=new THREE.Vector3();private areaKey='';private areaWidth=0;
  sync(s:Simulation,camPx:number,prewarmAll=false){
   this.camera.set((camPx+128)/16,TARGET_Y+DIST*Math.sin(PITCH),DIST*Math.cos(PITCH));
   if(this.area!==s.area){
-   this.area=s.area;this.originalTiles=new Map(s.area.tiles.map(([x,y,id])=>[`${x},${y}`,id]));
-   this.whiteScenery=whiteGroup(s.area.palette,0);this.whiteStone=whiteGroup(s.area.palette,1);this.stone=nesLinear(nativePalettes[s.area.palette][6]);
-   if(this.statics){this.group.remove(this.statics);disposeGroup(this.statics);}
-   const look=areaLook(s.area),visualTheme=resolveVisualTheme(s.level.id,s.area.id,s.area.theme,look.night,look.snow);
-   this.snowLook=look.snow;this.nightLook=look.night;this.visualTheme=visualTheme;this.fastPools.clear();
-   this.statics=buildStatics(analyseArea(s.area),visualTheme,this.kit,look.snow);
-   const bd=buildBackdrop(visualTheme,s.area.width,undefined,s.area.id,s.level.id,look.snow,this.kit);
-   this.statics.add(bd);batchStaticDioramaGroup(this.statics);this.group.add(this.statics);
-   this.spots=(bd.userData.lights as LightSpot[]|undefined)??[];
-   // Compute the exact max lamps ever within 14 tiles of any camera X in this area ONCE so NUM_POINT_LIGHTS is minimal AND never changes mid-walk (0 shader recompile stutter!).
-   let maxAreaLamps=0;
-   if(this.spots.length){
-    const xs=this.spots.map(p=>p.x).sort((a,b)=>a-b);
-    let left=0;
-    for(let right=0;right<xs.length;right++){
-     while(xs[right]-xs[left]>=28)left++;
-     if(right-left+1>maxAreaLamps)maxAreaLamps=right-left+1;
-    }
-    maxAreaLamps=Math.min(this.lamps.length,maxAreaLamps);
+   this.area=s.area;
+   const nextKey=`${s.level.id}/${s.area.id}/${s.area.theme}/${s.area.palette}`;
+   const sameAreaLoop=nextKey===this.areaKey&&s.area.width===this.areaWidth&&toyUniforms.uLoopScrollTiles.value>0;
+   if(!sameAreaLoop){
+    this.areaKey=nextKey;this.areaWidth=s.area.width;
+    this.originalTiles=new Map(s.area.tiles.map(([x,y,id])=>[`${x},${y}`,id]));
+    this.whiteScenery=whiteGroup(s.area.palette,0);this.whiteStone=whiteGroup(s.area.palette,1);this.stone=nesLinear(nativePalettes[s.area.palette][6]);
+    if(this.statics){this.group.remove(this.statics);disposeGroup(this.statics);}
+    const look=areaLook(s.area),visualTheme=resolveVisualTheme(s.level.id,s.area.id,s.area.theme,look.night,look.snow);
+    this.snowLook=look.snow;this.nightLook=look.night;this.visualTheme=visualTheme;this.fastPools.clear();
+    this.statics=buildStatics(analyseArea(s.area),visualTheme,this.kit,look.snow);
+    const bd=buildBackdrop(visualTheme,s.area.width,undefined,s.area.id,s.level.id,look.snow,this.kit);
+    this.statics.add(bd);batchStaticDioramaGroup(this.statics);this.group.add(this.statics);
+    this.spots=(bd.userData.lights as LightSpot[]|undefined)??[];
+    // Use a single fixed lamp count (4) for ALL castle & underground areas (0 for outdoor/water) so NUM_POINT_LIGHTS has only 2 permutations across all 32 levels (zero mid-level shader recompiles!).
+    const useLamps=s.area.theme==='castle'||s.area.theme==='underground';
+    for(let i=0;i<this.lamps.length;i++){this.lamps[i].visible=useLamps;if(!useLamps)this.lamps[i].intensity=0;}
    }
-   for(let i=0;i<this.lamps.length;i++){this.lamps[i].visible=i<maxAreaLamps;if(i>=maxAreaLamps)this.lamps[i].intensity=0;}
   }
   const theme=s.area.theme;for(const p of this.pools.values())p.begin();this.trunkRuns.clear();
   const c0=Math.floor(camPx/16)-2,c1=c0+21,minPx=(c0-1)*16,maxPx=(c1+1)*16;

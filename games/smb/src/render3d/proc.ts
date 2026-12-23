@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type {Part} from './kit.js';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {toyUniforms} from './toy-uniforms.js';
 const std=(color:number,rough=0.6,metal=0)=>new THREE.MeshStandardMaterial({color,roughness:rough,metalness:metal});
 const box=(w=1,h=1,d=1,r=0.06)=>new RoundedBoxGeometry(w,h,d,4,r);
 const I=()=>new THREE.Matrix4();
@@ -52,12 +53,14 @@ float lavaFbm(vec2 p){float v=0.0,a=0.5;mat2 r=mat2(0.8,0.6,-0.6,0.8);for(int i=
 const lava=new THREE.MeshStandardMaterial({color:0xffffff,emissive:0xffffff,roughness:0.9,metalness:0});
 lava.onBeforeCompile=sh=>{
  sh.uniforms.uLavaT=lavaTime;
- sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nuniform float uLavaT;varying vec3 vLavaW;varying vec3 vLavaN;').replace('#include <begin_vertex>',`#include <begin_vertex>
+ sh.uniforms.uLoopScrollTiles=toyUniforms.uLoopScrollTiles;
+ sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nuniform float uLavaT,uLoopScrollTiles;varying vec3 vLavaW;varying vec3 vLavaN;').replace('#include <begin_vertex>',`#include <begin_vertex>
  vec4 lw=vec4(transformed,1.0);
  #ifdef USE_INSTANCING
  lw=instanceMatrix*lw;
  #endif
  lw=modelMatrix*lw;
+ lw.x+=uLoopScrollTiles;
  // The surface (the 0.2 top of a liquid_top tile) heaves with slow crossing swells; the mean height stays where it is.
  if(position.y>0.15&&position.y<0.3){float d=0.03*sin(lw.x*2.1+lw.z*1.3+uLavaT*0.9)+0.02*sin(lw.x*3.7-lw.z*2.3-uLavaT*1.4);transformed.y+=d;lw.y+=d;}
  vLavaW=lw.xyz;vLavaN=normal;`);

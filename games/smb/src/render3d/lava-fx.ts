@@ -3,6 +3,7 @@
 // Every particle is a pure function of (splash, frames since it), so the effect is deterministic from the simulation frame.
 import * as THREE from 'three';
 import type {Simulation} from '../simulation.js';
+import {toyUniforms} from './toy-uniforms.js';
 /** Surface tile of a lava pool (liquid_top); its 3D surface is 0.2 above the tile centre (proc.ts), i.e. 4.8 px below the tile's top. */
 const LAVA_TOP=134;
 interface Splash{x:number;y:number;frame:number;size:number;seed:number}
@@ -16,9 +17,10 @@ function puffTexture(){
 const BLOBS=96,EMBERS=128,PUFFS=24,LIFE=150;
 export class LavaFx{
  readonly group=new THREE.Group();
- /** Pool glow lights; fixed count per area computed once on area load so NUM_POINT_LIGHTS stays minimal with zero mid-walk shader recompiles. */
- private lights=Array.from({length:3},()=>new THREE.PointLight(0xff5a18,0,7.5,1.6));
- private area?:object;private hasLava=false;private activeLights=0;private splashes:Splash[]=[];private bottoms=new Map<object,number>();private last=-1;
+ /** Pool glow lights; fixed count (2) in castle/underground areas so NUM_POINT_LIGHTS is constant across all indoor rooms (zero mid-level shader recompiles!). */
+ private lights=Array.from({length:2},()=>new THREE.PointLight(0xff5a18,0,7.5,1.6));
+ private area?:object;private areaKey='';private hasLava=false;private activeLights=0;private splashes:Splash[]=[];private bottoms=new Map<object,number>();private last=-1;
+ setPrewarmLights(on:boolean){for(let i=0;i<this.lights.length;i++){this.lights[i].visible=on;this.lights[i].intensity=0;}}
  private blobs:THREE.InstancedMesh;private embers:THREE.InstancedMesh;private puffs:THREE.InstancedMesh;
  private m=new THREE.Matrix4();private c=new THREE.Color();private player={};
  private splashPos=new THREE.Vector3();
@@ -48,31 +50,17 @@ export class LavaFx{
  sync(s:Simulation,camPx:number){
   if(this.area!==s.area){
    this.area=s.area;
-   this.hasLava=s.area.theme==='castle'&&[...s.tiles.values()].includes(LAVA_TOP);
-   let maxRuns=0;
-   if(this.hasLava){
-    // Compute exact max lava pools simultaneously within a 22-tile viewport across the entire area (fixed per area -> 0 mid-walk recompiles!).
-    const xs:number[]=[];
-    const maxCol=Math.ceil(s.area.width/16)+2;
-    for(let row=2;row<15;row++){
-     let start=-1;
-     for(let col=0;col<=maxCol;col++){
-      const lava=col<maxCol&&s.tiles.get(`${col},${row}`)===LAVA_TOP;
-      if(lava&&start<0)start=col;
-      else if(!lava&&start>=0){xs.push((start+col)/2);start=-1;}
-     }
-    }
-    xs.sort((a,b)=>a-b);
-    let left=0;
-    for(let right=0;right<xs.length;right++){
-     while(xs[right]-xs[left]>24)left++;
-     if(right-left+1>maxRuns)maxRuns=right-left+1;
-    }
-    maxRuns=Math.min(this.lights.length,Math.max(1,maxRuns));
+   const nextKey=`${s.level.id}/${s.area.id}/${s.area.theme}/${s.area.palette}`;
+   const sameAreaLoop=nextKey===this.areaKey&&toyUniforms.uLoopScrollTiles.value>0;
+   if(!sameAreaLoop){
+    this.areaKey=nextKey;
+    this.hasLava=s.area.theme==='castle'&&[...s.tiles.values()].includes(LAVA_TOP);
+    const indoor=s.area.theme==='castle'||s.area.theme==='underground';
+    this.activeLights=this.hasLava?this.lights.length:0;
+    // Keep both lava lights visible (intensity=0 when idle) in all castle & underground rooms so NUM_POINT_LIGHTS is ALWAYS 7 indoors (zero room-to-room shader recompiles!).
+    for(let i=0;i<this.lights.length;i++){this.lights[i].intensity=0;this.lights[i].visible=indoor;}
+    this.splashes=[];this.bottoms.clear();
    }
-   this.activeLights=maxRuns;
-   for(let i=0;i<this.lights.length;i++){this.lights[i].intensity=0;this.lights[i].visible=i<maxRuns;}
-   this.splashes=[];this.bottoms.clear();
   }
   if(s.frame<this.last){this.splashes=[];this.bottoms.clear();}this.last=s.frame;
   if(!this.hasLava){this.blobs.count=this.embers.count=this.puffs.count=0;this.blobs.visible=this.embers.visible=this.puffs.visible=false;return;}
@@ -85,7 +73,8 @@ export class LavaFx{
   for(let i=0;i<this.activeLights;i++){
    const l=this.lights[i],r=runs[i];
    if(!r){l.intensity=0;continue;}
-   const flicker=0.84+0.10*Math.sin(t*0.13+r.x*1.7)+0.06*Math.sin(t*0.41+r.x*0.6);
+   const contX=r.x+toyUniforms.uLoopScrollTiles.value;
+   const flicker=0.84+0.10*Math.sin(t*0.13+contX*1.7)+0.06*Math.sin(t*0.41+contX*0.6);
    l.position.set(r.x,r.y+0.85,1.15);l.distance=6.5+Math.min(r.n,8)*0.95;l.intensity=(3.6+Math.min(r.n,6)*0.85)*flicker;
   }
   // Who can fall in: the player and Bowser (feet at their pixel y, as entities.ts places them).
@@ -123,8 +112,9 @@ export class LavaFx{
   // Continuous ambient glowing embers drifting upward from visible lava pools
   for(const run of runs){
    const count=Math.min(18,Math.max(4,Math.round(run.n*2.2)));
+   const contRunX=run.x+toyUniforms.uLoopScrollTiles.value;
    for(let i=0;i<count&&ne<EMBERS;i++){
-    const seed=Math.round(run.x*13)+i*19;
+    const seed=Math.round(contRunX*13)+i*19;
     const phase=(t*0.012+hash(seed,i,11))%1;
     const ex=run.x+(hash(seed,i,12)-0.5)*run.n+Math.sin(t*0.05+seed)*0.22;
     const ey=run.y+0.15+phase*(2.6+hash(seed,i,13)*2.2);

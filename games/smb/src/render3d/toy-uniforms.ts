@@ -12,6 +12,10 @@ export const toyUniforms = {
   uRimStrength: { value: 0.42 },
   /** Hardware mipmap LOD bias for subtle miniature background softness on panorama planes (replaces full-screen depth bokeh when dofBlur <= 0.25). */
   uPanBlur: { value: 0.55 },
+  /** Cumulative tiles rewound by native castle maze loops (4-4, 7-4, 8-4) so background panoramas, embers, lava, and torch lights stay 100% continuous across loop-backs. */
+  uLoopScrollTiles: { value: 0 },
+  /** Current camera center in world tiles (camPx / 16 + 8), used to wrap ambient particles seamlessly around the camera. */
+  uCamX: { value: 8 },
 };
 
 /** Resolve the rich Toybox visual theme key for any level/area (adds World 8 dusk & 6-3 snow twilight). */
