@@ -9,6 +9,7 @@
  *   node arcade_client.mjs list --game smb [--tier smoke|full|stress]
  *   node arcade_client.mjs mechanics --game smb [--sections] [--section <name>] [--search <keyword>] [--md]
  *   node arcade_client.mjs pacing --game smb --case search_attacker
+ *   node arcade_client.mjs inspect --game smb --case search_attacker --from 242600 --to 242660 [--json]
  *   node arcade_client.mjs fetch --game smb --case smoke_fast --out /tmp/case.json
  *   node arcade_client.mjs verify-trace --game smb --case smoke_fast --trace /tmp/sim.jsonl
  *   node arcade_client.mjs verify-pixels --game smb --case smoke_fast --frame 0 --png /tmp/f0.png [--tol 0]
@@ -215,6 +216,7 @@ async function runTriage(game, tracesDir, tier) {
     const probeFrom = Math.max(0, pb.frame - 16);
     const specSec = suggestMechanicsSection(pb.class, game);
     console.log(`  spec_hint   : node scripts/conformance_client.mjs mechanics --game ${game} --section ${specSec} --md`);
+    console.log(`  inspect_1f  : node scripts/conformance_client.mjs inspect --game ${game} --case ${pb.case_id} --from ${probeFrom} --to ${pb.frame + 16}`);
     console.log(`  fast_probe  : node arcade_client.mjs probe --game ${game} --case ${pb.case_id} --frame ${probeFrom} --plans '[[[0,16]],[[4,16]],[[13,16]]]'`);
     if (prefixBlockers.length > 1) {
       for (const other of prefixBlockers.slice(1, 4)) {
@@ -252,6 +254,7 @@ async function runTriage(game, tracesDir, tier) {
   const probeFrom = Math.max(0, top.earliest.frame - 16);
   const specSec = suggestMechanicsSection(top.class, game);
   console.log(`  spec_hint   : node scripts/conformance_client.mjs mechanics --game ${game} --section ${specSec} --md`);
+  console.log(`  inspect_1f  : node scripts/conformance_client.mjs inspect --game ${game} --case ${top.earliest.case_id} --from ${probeFrom} --to ${top.earliest.frame + 16}`);
   console.log(`  fast_probe  : node arcade_client.mjs probe --game ${game} --case ${top.earliest.case_id} --frame ${probeFrom} --plans '[[[0,16]],[[4,16]],[[13,16]]]'`);
   if (ranked.length > 1) {
     console.log('OTHER ROOT CAUSES (solve after #1):');
@@ -401,6 +404,30 @@ async function main() {
     }
   } else if (cmd === 'pacing') {
     console.log(JSON.stringify(await getJson(`/pacing/${encodeURIComponent(game)}/${encodeURIComponent(opts.case)}`), null, 2));
+  } else if (cmd === 'inspect') {
+    const f0 = Number(opts.from ?? opts.frame ?? 0);
+    const f1 = Number(opts.to ?? (f0 + 32));
+    const rep = await getJson(`/inspect/${encodeURIComponent(game)}/${encodeURIComponent(opts.case)}?from=${f0}&to=${f1}`);
+    if (opts.json) {
+      console.log(JSON.stringify(rep, null, 2));
+    } else {
+      console.log(`=== 1-FRAME TELEMETRY (${rep.game} / ${rep.case_id} | f=${rep.from_frame}..${rep.to_frame} | ${rep.elapsed_ms}ms) ===`);
+      for (const fr of rep.frames || []) {
+        const p = fr.player || {};
+        const hold = fr.is_pacing_hold ? ' [HOLD]' : '';
+        const btns = (fr.buttons || []).join('+') || '-';
+        const ents = (fr.enemies || []).map((e) => `s${e.slot}:${e.kind}(st=${e.state},x=${e.x},y=${e.y},vx=${e.vx},vy=${e.vy})`).join(' ');
+        const fbs = (fr.fireballs || []).map((b) => `fb${b.slot}(st=${b.state},x=${b.x},y=${b.y},vx=${b.vx},vy=${b.vy})`).join(' ');
+        const prj = (fr.projectiles || []).map((b) => `pr${b.slot}(st=${b.state},x=${b.x},y=${b.y})`).join(' ');
+        const extra = [ents, fbs, prj].filter(Boolean).join(' | ');
+        console.log(
+          `f=${String(fr.f).padStart(6)}${hold} [${btns.padEnd(7)}] ` +
+          `${p.level || ''} x=${p.x ?? '?'}.${p.sub_x ?? 0} y=${p.y ?? '?'} vx=${p.vx ?? '?'} vy=${p.vy ?? '?'} ` +
+          `st=${p.state ?? '?'} air=${p.air ?? '?'} pwr=${p.power ?? '?'} cam=${p.camera_x ?? '?'} fc=${fr.world?.frame_counter ?? '?'}` +
+          (extra ? ` || ${extra}` : '')
+        );
+      }
+    }
   } else if (cmd === 'fetch') {
     const data = await getJson(`/case/${encodeURIComponent(game)}/${encodeURIComponent(opts.case)}`);
     if (opts.out) fs.writeFileSync(opts.out, JSON.stringify(data));

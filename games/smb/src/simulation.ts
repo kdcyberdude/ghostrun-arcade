@@ -862,7 +862,7 @@ export class Simulation {
    if(!this.items.some(i=>i.kind==='fireball'&&(i as Item&{fbSlot?:number}).fbSlot===fbSlot)){
     const fy=Math.floor(fbPy)-32;
     this.fireballCounter=(this.fireballCounter+1)&255;
-    this.lastFire=this.frame;this.items.push({kind:'fireball',x:Math.floor(fbPx)+4,y:fy,vx:p.facing*4,vy:POWERUPS.fireballArc.launchSpeed,age:0,life:240,fbSlot,fbMove:{y:fy,speed:4,force:this.fbSlotForce[fbSlot],fraction:this.fbSlotFrac[fbSlot]}} as Item);this.emit('sfx_fireball');
+    this.lastFire=this.frame;this.items.push({kind:'fireball',x:Math.floor(fbPx)+4,y:fy,vx:p.facing*4,vy:POWERUPS.fireballArc.launchSpeed,age:0,life:240,fbSlot,fbMove:{y:fy,speed:4,force:this.fbSlotForce[fbSlot],fraction:this.fbSlotFrac[fbSlot],timer:0}} as Item);this.emit('sfx_fireball');
    }
   }
   }
@@ -3635,7 +3635,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    // The side reach compares integer X like the native boxes (a97e9fe8 6-1 RAM 46269: small Mario at 500 box 115..125, the Spiny egg at 511 box 126..136, no injury).
    if(!chkInj&&(stompWindow===false||stompWindow===undefined&&!overlap(p.x+3,p.y-this.height+2,10,this.height-3,boxX+2,e.y-eh,ew-4,eh))){if(e.unwingedBounce)delete e.unwingedBounce;delete e.kickOverlap;if((p.vy<=0||e.kind==='spiny')&&!this.bouncing&&!e.shell&&(e.nativeFlight?Math.abs(Math.floor(priorX)-Math.floor(p.x))<=10:Math.abs(Math.floor(e.x)-Math.floor(p.x))<11||this.koopaSideReach(e.kind,priorX))&&this.nativeTouch(e,priorY,false))hurtBeforeMove();continue;} // above the stomp box a rising or standing Mario is still hurt
    if(e.kickOverlap)continue;
-   if(p.star){if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else{e.x=priorX;e.y=priorY;this.stunShellVictim(e);}const award=e.kind==='hammerBro'?1000:e.kind==='goomba'?100:200;this.floateyScore(award,5,e.enemySlot);this.enemyPopup(award,e);this.emit('sfx_kick');continue;}
+   if(p.star){if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else{e.x=priorX;e.y=priorY;this.stunShellVictim(e);}const award=e.kind==='goomba'?100:200;this.floateyScore(award,5,e.enemySlot);this.enemyPopup(award,e);this.emit('sfx_kick');continue;}
    const stompable=!['piranha','spiny','podoboo','bowser','blooper'].includes(e.kind);
    if(stompable&&(normalContact?normalStomp:(Math.floor(p.vy)>0||this.stompedThisStep)&&(oldBottom<=e.y+1||stompWindow===true||this.risingParatroopaStomp(e,p))||chkInj)){
     if(this.landJump==='held'||(chkInj&&(p.grounded||p.vy<0)&&!this.stompedThisStep)){p.vy=this.stompBounceVy(p.vy,e.kind);if(p.grounded)this.groundStomp=true;} // SBnce only stores the speed byte; a rising Mario keeps his jump gravity.
@@ -3824,8 +3824,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    if(i.kind==='coin'||i.kind==='debris'||i.kind==='hammer'){i.vy+=i.kind==='coin'?0.3125:i.gravity??0.2;i.y+=i.vy;}
    else if(i.kind==='flame'){}
    else{
-    const size=i.kind==='fireball'?8:16;
-    if(i.kind==='fireball'){this.moveFireball(i);continue;}
+    const size=16;
     if(i.kind==='star'){i.y+=i.vy;i.vy=Math.min(POWERUPS.starArc.cap,i.vy+POWERUPS.starArc.gravity);}else{i.vy=i.kind==='mushroom'||i.kind==='1up'?Math.min(POWERUPS.itemFall.cap,i.vy+POWERUPS.itemFall.gravity):Math.min(4,i.vy+0.25);i.y+=i.vy;}
     const floor=this.collisionAt(i.x+size/2,i.y+size);
     if(i.vy>=0&&floor){i.y=floor.y-size;i.vy=i.kind==='star'?-3:0;}
@@ -3879,7 +3878,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   return null;
  }
  private moveFireball(i:Item){
-  const arc=POWERUPS.fireballArc,fb=i as Item&{fbSlot?:number;fbMove?:{y:number;speed:number;force:number;fraction:number};drawY?:number},m=fb.fbMove;
+  const arc=POWERUPS.fireballArc,fb=i as Item&{fbSlot?:number;fbMove?:NativeMoveState;drawY?:number},m=fb.fbMove;
   const fbCam=Math.floor(this.camera+this.lakituScroll);
   let hitY:number;
   if(m){
