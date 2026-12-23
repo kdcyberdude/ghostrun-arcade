@@ -388,7 +388,7 @@ export class Simulation {
   const area=structuredClone(source);if(/^[1-8]-[1-4]$/.test(this.level.id))for(const pipe of area.pipes??[])pipe.nativeSourceX??=pipe.x;this.mazeSource=source;
   this.sideCollisionTimer=0;this.platformScroll=0;this.screenTimer=0;this.playerBackgroundPriority=this.playerDrawBackgroundPriority=false;
   this.platformMotion.reset({levelId:this.level.id,areaId:id});this.platformFrame=0;
-  const size=this.player?.size??0;this.area=area;this.tiles=new Map(area.tiles.map(([x,y,id])=>[`${x},${y}`,id]));this.freeTiles=(area.freeTiles??[]).map(t=>({...t}));
+  const size=this.powerChange?this.powerChange.to:this.player?.size??0;this.area=area;this.tiles=new Map(area.tiles.map(([x,y,id])=>[`${x},${y}`,id]));this.freeTiles=(area.freeTiles??[]).map(t=>({...t}));
   // Firebars share the five native enemy slots and inherit each slot's vertical speed byte as their initial angle.
   this.firebarSlots=area.firebars?.length?new FirebarSlots(area.firebars,undefined,nativeFirebarProfiles(this.level,id)):undefined;
   this.rebindFirebarSlots();
@@ -1140,7 +1140,7 @@ export class Simulation {
  private airGravity(b:Set<Button>){const p=this.player;return this.bouncing?this.bounceGravity:(this.landJump==='held'||b.has('a')&&this.landJump!=='released')&&p.vy<0?(this.runJump?0.15625:this.mediumJump?0.1171875:PHYSICS.heldGravity):(this.runJump?0.5625:this.mediumJump?0.375:PHYSICS.gravity);}
  // Native big Mario (evidence/power-findings-20261111.md, 1-1 probes): the head probe is 28 px above the feet standing and 14 crouched (bump at feet - ceiling 24..26 / 13, none at 28 / 16). A used block gives speed 1 plus the fraction, a question block 0 plus the fraction;
  // a brick that breaks gives -2 plus the fraction (the fraction of the speed after this row's gravity, 0x9f/0x433 rows) and its cell stays solid for the next row: Mario bumps it again with speed 1 plus the fraction and can hit its side (speed cleared, rL35 row 42).
- private finishBrickBreak(){const b=this.brokenBrick;if(!b)return;if(b.rows++>=1){this.tiles.delete(b.key);this.brokenBrick=undefined;}}
+ private finishBrickBreak(){const b=this.brokenBrick;if(!b)return;if(this.blockGraphics.some(g=>g.key===b.key&&g.replace))return;if(b.rows++>=1){this.tiles.delete(b.key);this.brokenBrick=undefined;}}
  private nativeHeadProbe(h:number){return h>=28?h:h+2;}
  // Every bump keeps the fraction of the speed after this row's gravity, small Mario too: hidden blocks (8-4 area-2, 16 branches), hit blocks and ceilings
  // (free play 1-2 area-2 x189 used-block bump: rows 98-105 need 0.4375 = frac(-2.125 + 0.5625), the speed that hit gives 0.875; route 1-1 rows 128-148 exact for 18 rows).
@@ -1180,7 +1180,7 @@ export class Simulation {
     // Native BlockBounceTimer ($0784, 16 after a block hit, counted down every frame): while it runs a brick, ?-block or hidden block bumps like a
     // solid cell (speed 1 plus the fraction, no hit, no sound; PlayerBGCollision NYSpd; 7-1 v2 row 440: timer 7, speed 1 + 80/256).
     // The bouncing cell itself holds the solid $23 in the block buffer, so hitting it again sounds the bump (f951c00f RAM 3278: BlockBounceTimer 6, $FF $02).
-    if(nativeHead&&this.blockBounceTimer>0&&isHitBlock(tile.id)&&tile.id!==196){if('col' in tile&&this.enemyBumpCells.get(`${tile.col},${tile.row}`)===0x23)this.soundQueues[0]=0x02;this.bumpHead(dy,1,gravity);this.footDepthAfterBump(nativeHead);break;}
+    if(nativeHead&&this.blockBounceTimer>0&&isHitBlock(tile.id)&&tile.id!==196){if('col' in tile&&this.enemyBumpCells.get(`${tile.col},${tile.row}`)===0x23&&(Math.floor(edge)&15)<8)continue;if('col' in tile&&this.enemyBumpCells.get(`${tile.col},${tile.row}`)===0x23)this.soundQueues[0]=0x02;this.bumpHead(dy,1,gravity);this.footDepthAfterBump(nativeHead);break;}
     if(nativeHead)this.bumpHead(dy,isHitBlock(tile.id)&&tile.id!==196&&(p.size===0||!(tile.id>=81&&tile.id<=83))?0:1,gravity);else{if(!water)p.y=tile.y+tile.height+h;p.vy=0.5;this.headTileHit=true;this.runJump=false;this.mediumJump=false;}
     if(water){if(tile.id!==0x26&&tile.id>=[0x10,0x61,0x88,0xc4][tile.id>>6])this.emit('sfx_bump');}
     else if('col' in tile){const wasBroken=this.brokenBrick;this.hitBlock(tile.col!,tile.row!,tile.id);if(nativeHead&&this.brokenBrick&&this.brokenBrick!==wasBroken)this.bumpHead(dy,-2,gravity);}else if('piece' in tile&&tile.piece.interactive&&(tile.id===192||tile.id===196))this.hitBlock(tile.piece.x/16,tile.piece.y/16,tile.id,tile.piece);else this.emit('sfx_bump');
@@ -2196,7 +2196,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  /** Block bumps keep bouncing and write their metatile back during a death too (e2a3c165 rows 1408..1409, 24614c5e rows 3336..3341). */
  private advanceNativeBlockPictures(){
   let busy=this.paletteClock.pendingBuffer1||this.blockUpdateBusy;
-  for(const slot of [1,0]){const b=this.blockGraphics.find(b=>b.slot===slot);if(!b)continue;b.pictureY=undefined;if(b.replace&&!busy){this.queueBlockMetatile(b.key,b.metatile||null);this.blockBackgroundQueue.set(b.key,b.metatile||null);this.enemyBumpCells.delete(b.key);b.replace=false;busy=this.graphicsBuffer1=true;}}
+  for(const slot of [1,0]){const b=this.blockGraphics.find(b=>b.slot===slot);if(!b)continue;b.pictureY=undefined;if(b.replace&&!busy){this.queueBlockMetatile(b.key,b.metatile||null);this.blockBackgroundQueue.set(b.key,b.metatile||null);this.enemyBumpCells.delete(b.key);if(b.metatile===0||this.brokenBrick?.key===b.key){this.tiles.delete(b.key);if(this.brokenBrick?.key===b.key)this.brokenBrick=undefined;}b.replace=false;busy=this.graphicsBuffer1=true;}}
   const bouncing=this.nativeBlocks.slice(0,2).map(n=>(n.state&15)===1);
   this.advanceNativeBlocks();
   for(const b of this.blockGraphics)if(bouncing[b.slot]){const n=this.nativeBlocks[b.slot];b.pictureY=n.y;if(!n.state)b.replace=true;}
@@ -3245,6 +3245,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  /** An inactive enemy that the remake activates on the next frame, i.e. one the native loader makes on this frame (after this frame's scroll). */
  private nativeLoadsThisFrame(e:Enemy){
   if(this.placedStream)return false;
+  if(e.nativeGroup||e.nativeId!==undefined)return false;
   if(e.nativeColumn!==undefined&&e.nativeColumn<Math.floor(this.camera)+255)return false;
   return !e.active&&!e.slotLost&&e.kind!=='piranha'&&(e.spawnCamera!==undefined&&!this.nativeLoadRule(e)?this.spawnCameraReached(e):e.x<this.camera+304)&&e.x>this.camera-32&&!this.parserClock.blocked&&(e.spawnFrame===undefined||this.areaFrame+1>=e.spawnFrame);
  }
@@ -3369,7 +3370,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    if(e.active&&!e.dead&&!e.slotFreed){
     const bcam=Math.floor(this.camera+this.lakituScroll);
     if(e.kind!=='bowser'){
-     (e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox=e.kind==='hammerBro'?(nativeHammerBroBox(Math.floor(priorX),Math.floor(priorY)-24,bcam)??null):(nativeNormalEnemyBox(Math.floor(priorX),Math.floor(priorY)-24,bcam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind))??null);
+     (e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox=e.kind==='hammerBro'?(nativeHammerBroBox(Math.floor(priorX),Math.floor(priorY)-24,bcam)??null):(nativeNormalEnemyBox(Math.floor(priorX),Math.floor(priorY)-24,bcam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny','podoboo'].includes(e.kind))??null);
     }
    }
    let revivedShell=false,stompY=priorY,stompFall=e.fall?{...e.fall}:undefined,stompPod=e.pod?{...e.pod}:undefined;const stompFalling=e.podobooFalling,stompRed=e.redFlight?{...e.redFlight}:undefined;
@@ -3928,7 +3929,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
      if(nativeMiscOffscreen(fx,fy,cam)&(dx>0?0x48:0x44))continue;
      smallWraps.push({slot:fl.nativeFlame.slot,box:nativeFireballBox(fx,fy,cam)});
     }
-    const targets=this.enemies.filter(e=>e.active&&!e.dead&&e.kind!=='podoboo'&&(e.kind!=='bullet'||Boolean(e.frenzy))).sort((a,b)=>(b.enemySlot??-1)-(a.enemySlot??-1));
+    const targets=this.enemies.filter(e=>e.active&&!e.dead&&(e.kind!=='bullet'||Boolean(e.frenzy))).sort((a,b)=>(b.enemySlot??-1)-(a.enemySlot??-1));
     for(const sw of smallWraps.sort((a,b)=>b.slot-a.slot)){
      if(nativeBoxesOverlap(sw.box,fbox)){i.exploding=7;i.vx=0;i.vy=0;this.soundQueues[0]=0x02;this.emit('sfx_bump');return;}
     }
@@ -3950,9 +3951,9 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
      const cached=(e as Enemy&{prevFireballBox?:NativeBox|null}).prevFireballBox;
      const ebox:NativeBox|undefined=cached!==undefined?(cached??undefined):e.kind==='hammerBro'
       ?nativeHammerBroBox(Math.floor(e.x),Math.floor(e.y)-24,cam)
-      :nativeNormalEnemyBox(Math.floor(e.x),Math.floor(e.y)-24,cam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny'].includes(e.kind));
+      :nativeNormalEnemyBox(Math.floor(e.x),Math.floor(e.y)-24,cam,this.nativeAreaOffset,['goomba','piranha','blooper','cheep','bullet','spiny','podoboo'].includes(e.kind));
      if(ebox&&nativeBoxesOverlap(ebox,fbox)){
-      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='beetle'||e.kind==='bullet'){this.soundQueues[0]=0x02;this.emit('sfx_bump');break;}if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else{this.stunShellVictim(e);}const award=e.kind==='hammerBro'?1000:e.kind==='goomba'?100:200;this.floateyScore(award,5,e.enemySlot);this.enemyPopup(award,e);this.emit('sfx_kick');break;
+      i.exploding=7;i.vx=0;i.vy=0;if(e.kind==='beetle'||e.kind==='bullet'||e.kind==='podoboo'){this.soundQueues[0]=0x02;this.emit('sfx_bump');break;}if(e.kind==='piranha'){e.dead=1;e.vy=-3;e.vx=0;e.walkerState=0x22;e.y+=22;if(e.pir){e.pir.y+=22;e.pir.flag=-3;}}else{this.stunShellVictim(e);}const award=e.kind==='hammerBro'?1000:e.kind==='goomba'?100:200;this.floateyScore(award,5,e.enemySlot);this.enemyPopup(award,e);this.emit('sfx_kick');break;
      }
     }
  }

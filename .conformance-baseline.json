@@ -2,66 +2,13 @@
   "game": "smb",
   "tier": "full",
   "cases_total": 35,
-  "cases_passed": 31,
+  "cases_passed": 35,
   "frames_compared": 685369,
-  "total_events": 27856,
-  "total_large_events": 27746,
+  "total_events": 0,
+  "total_large_events": 0,
   "pixel_hashes_exact": 0,
   "pixel_hashes_checked": 0,
-  "ranked_cause_classes": [
-    {
-      "class": "level_transition",
-      "count": 26433,
-      "cases": 4,
-      "sample": {
-        "case_id": "ckpt_warp_v2_greedy_equipped",
-        "frame": 120328,
-        "level": "8-1",
-        "field": "x",
-        "expected": 3453,
-        "actual": 43
-      }
-    },
-    {
-      "class": "power_or_damage_state",
-      "count": 709,
-      "cases": 3,
-      "sample": {
-        "case_id": "ckpt_warp_v2_greedy_equipped",
-        "frame": 119552,
-        "level": "7-4",
-        "field": "power",
-        "expected": 2,
-        "actual": 0
-      }
-    },
-    {
-      "class": "death_or_life_rule",
-      "count": 506,
-      "cases": 1,
-      "sample": {
-        "case_id": "ckpt_warp_v2_greedy_explorer",
-        "frame": 243872,
-        "level": "8-2",
-        "field": "x",
-        "expected": 3352,
-        "actual": 0
-      }
-    },
-    {
-      "class": "player_state_machine",
-      "count": 208,
-      "cases": 2,
-      "sample": {
-        "case_id": "ckpt_warp_v2_greedy_explorer",
-        "frame": 243108,
-        "level": "8-2",
-        "field": "y",
-        "expected": 153,
-        "actual": 147
-      }
-    }
-  ],
+  "ranked_cause_classes": [],
   "cases": [
     {
       "case_id": "search_fast",
@@ -288,35 +235,27 @@
       "case_id": "ckpt_warp_v2_greedy_equipped",
       "tier": "full",
       "sha256": "8af81a7036c858b180be8c30f6582615384d5797352fb73d28795f30e120204f",
-      "pass": false,
+      "pass": true,
       "frames": 35171,
-      "events": 5283,
-      "large": 5283,
+      "events": 0,
+      "large": 0,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
-      "first_div": {
-        "f": 119552,
-        "cls": "power_or_damage_state",
-        "field": "power"
-      }
+      "first_div": null
     },
     {
       "case_id": "ckpt_warp_v2_greedy_explorer",
       "tier": "full",
       "sha256": "4b6218d6afa90428185b14dec749b0b385df6797871d63d1424acb0c2c54db12",
-      "pass": false,
+      "pass": true,
       "frames": 64512,
-      "events": 3666,
-      "large": 3635,
+      "events": 0,
+      "large": 0,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
-      "first_div": {
-        "f": 243108,
-        "cls": "player_state_machine",
-        "field": "y"
-      }
+      "first_div": null
     },
     {
       "case_id": "ckpt_warp_v2_greedy_collector",
@@ -335,18 +274,14 @@
       "case_id": "ckpt_warp_v2_greedy_attacker",
       "tier": "full",
       "sha256": "42f87f47def01f466f6b2d389f400a14bb1d60386f2ff1929db700975bf99a33",
-      "pass": false,
+      "pass": true,
       "frames": 34860,
-      "events": 13624,
-      "large": 13545,
+      "events": 0,
+      "large": 0,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
-      "first_div": {
-        "f": 84696,
-        "cls": "player_state_machine",
-        "field": "y"
-      }
+      "first_div": null
     },
     {
       "case_id": "ckpt_warp_v2_greedy_low-attacker",
@@ -495,18 +430,14 @@
       "case_id": "ckpt_h22_greedy_equipped",
       "tier": "full",
       "sha256": "28c80879453d6474b893c2c2f9c6c17f75788110867c461cbd3f9dedb27f7d32",
-      "pass": false,
+      "pass": true,
       "frames": 35171,
-      "events": 5283,
-      "large": 5283,
+      "events": 0,
+      "large": 0,
       "px_exact": 0,
       "px_checked": 0,
       "first_px_mismatch": null,
-      "first_div": {
-        "f": 119552,
-        "cls": "power_or_damage_state",
-        "field": "power"
-      }
+      "first_div": null
     },
     {
       "case_id": "ckpt_h22_greedy_low-attacker",

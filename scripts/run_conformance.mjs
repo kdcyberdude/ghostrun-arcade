@@ -1123,7 +1123,7 @@ async function main() {
         const includePrefix = selectedIds.has(prefixId);
         if (includePrefix) absorbedPrefixes.add(prefixId);
         // When rendering pixels across many branches, shard branches into chunks so multiple CPU cores render in parallel while still caching the prefix per shard.
-        const shardCount = (computePixels && branches.length > 32 && maxJobs > 1) ? Math.min(8, maxJobs) : 1;
+        const shardCount = (computePixels && branches.length > 32 && maxJobs > 1) ? Math.min(maxJobs, branches.length) : 1;
         if (shardCount === 1) {
           tasks.push({
             type: 'prefix_group',
