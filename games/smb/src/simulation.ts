@@ -1962,7 +1962,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   return taken;
  }
  private updateFishFrenzy(){
-  if(this.recordedRoute)return;
+  if(this.recordedRoute||this.placedStream)return;
   const fish=this.specialSlot5.frenzyBuffer===20;
   if(fish)this.freeNativeSlot(); // an enemy takes its native slot on the frame it activates (not when the timer next reads the slots): a later fish then sees the real free slot
   const skipped=this.passFishLoader();if(!fish)return;
@@ -2262,7 +2262,12 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(this.specialSlot5.id===46){const powerup=this.items.find(i=>['mushroom','flower','star','1up'].includes(i.kind));if(powerup){this.specialSlot5.state=powerup.nativePowerState??this.specialSlot5.state;this.specialSlot5.x=Math.floor(powerup.x);this.specialSlot5.y=Math.floor(powerup.y)-8;}else{this.specialSlot5.erase();this.nativeFrenzyTimer=this.spinyTimer=0;this.slot5ErasedFrenzyFrame=this.frame;}} // EraseEnemyObject($D8AF) with X=5 writes 0 to EnemyFrameTimer+5 ($078A+5 = $078F = FrenzyEnemyTimer), running in slot 5 after slots 0..4!
  }
  private specialAreaCommands():AreaControl[]{
-  const decoded=nativeAreaControls.areas.find(a=>a.level===this.level.id&&a.area===this.area.id)?.commands??this.waterStreamCommands;
+  const areaEntry=nativeAreaControls.areas.find(a=>a.level===this.level.id&&a.area===this.area.id);
+  let decoded=areaEntry?.commands??this.waterStreamCommands;
+  if(!areaEntry&&!decoded.length){
+   const control=(nativeAreaControls.bindings as Record<string,{stream:string;origin:number}>)[`${this.level.id}/${this.area.id}`];
+   if(control)decoded=(nativeAreaControls.streams as Record<string,{objects:{column:number;command:number}[]}>)[control.stream].objects.filter(o=>o.command>=8&&o.command<=10).map(o=>({x:(o.column-control.origin)*16,id:[20,23,24][o.command-8]})).filter(c=>c.x>=0);
+  }
   // An unvisited outside area still carries the native flagpole ball metatile, the source command column.
   const flag=this.area.tiles.find(([,,id])=>id===36)?.[0];
   return flag===undefined||decoded.some(c=>c.id===48)?decoded:[...decoded,{x:flag*16,id:48}];
@@ -3114,6 +3119,20 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(init.id===12){const e=this.enemies.find(e=>e.nativeOffset===init.offset&&!e.active)!;Object.assign(e,{active:true,slotFreed:false,enemySlot:slot,slotBorn:this.frame,graphicsVisible:false,x:init.x!+this.placedOrigin+this.slotSub[slot]/256,y:282,age:0,pod:nativePodobooState(this.slotYFraction[slot])});Object.assign(this.slotVertical[slot],{speed:0,force:0});this.slotYSpeed[slot]=0;return 1;}
   if(init.id===45){const e=this.enemies.find(e=>e.nativeOffset===init.offset&&!e.active)!;Object.assign(e,{active:true,slotFreed:false,enemySlot:slot,slotBorn:this.frame,graphicsVisible:false,x:init.x!+this.placedOrigin,y:init.y!+32,age:0});const m=e.nativeBowser=nativeBowserState(init.x!+this.placedOrigin,init.y!,this.slotYFraction[slot]);m.move.speed=(this.slotYSpeed[slot]<<24)>>24;m.move.force=this.slotVertical[slot].force;m.fireCounter=this.flameTimerCounter;m.rearSlot=this.freeNativeSlot();m.rearX=m.x;m.rearY=m.y;return 1;}
   if(init.id===53){this.castlePictures.initializeNative(slot,init.x!+this.placedOrigin,184);return 1;}
+  if(init.id===20){
+   this.specialSlot5.frenzyBuffer=20;
+   if(this.nativeFrenzyTimer!==0||this.slot5ErasedFrenzyFrame===this.frame)return 0;
+   const F=FLYING_FISH.frenzy,bytes=this.random.bytes,wait=bytes[slot+1]&3;
+   this.nativeFrenzyTimer=F.waits[wait];
+   if(slot>=5){this.specialSlot5.id=20;return 0;}
+   this.slotVertical[slot].speed=0;this.slotVertical[slot].force=0;this.slotYSpeed[slot]=0;
+   if(slot>=3+Number(this.secondaryHardMode))return 0;
+   const speedByte=Math.floor(this.player.vx*16)&255,table=speedByte===0?0:speedByte<F.walkSpeedLimit?1:2,entry=table*4+(bytes[slot]&3),place=table===0&&wait?bytes[slot+2]&15:entry;
+   const offset=F.offsets[place],speed=F.speeds[entry]*(table===0&&offset>0?-1:1);
+   const enemy=this.makeEnemy({kind:'cheep',motion:'flying',x:Math.floor(this.player.x)+offset+this.slotSub[slot]/256,y:FLYING_FISH.launch.feetY,direction:Math.sign(speed),evidence:'Native leaping Cheep Cheep: random-register launch, 187-frame arc.'});
+   enemy.nativeFlight=true;enemy.age=1;enemy.graphicsVisible=false;enemy.enemySlot=slot;enemy.slotBorn=this.frame;enemy.vx=speed;enemy.vy=FLYING_FISH.launch.vy;enemy.pod={...flyingCheepLaunch(),fraction:this.slotVertical[slot].fraction};enemy.active=true;this.enemies.push(enemy);this.slotVertical[slot].speed=-5;this.slotYSpeed[slot]=251;
+   return 1;
+  }
   if(init.id===21){
    this.specialSlot5.frenzyBuffer=21;this.flameFrenzy=true;
    if(this.nativeFrenzyTimer!==0){if(init.flag&&slot<5)this.items.push({kind:'flame',x:init.x!+this.placedOrigin+this.slotSub[slot]/256,y:init.y!,vx:this.secondaryHardMode?-1.375:-1.25,vy:0,age:0,life:Infinity,nativeFlame:{slot,target:this.slotYFraction[slot],force:(this.slotVertical[slot].force<<24)>>24,born:this.frame}});return init.flag;}
@@ -3868,7 +3887,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
    i.x+=i.vx;
    hitY=m.y;fb.drawY=hitY;i.y=m.y;i.vy=m.speed+m.force/256;
    const off=nativeMiscOffscreen(Math.floor(i.x),hitY,fbCam);
-   const hit=hitY>=24&&hitY<232?this.collisionAt(i.x+4,hitY+8):hitY>=232&&hitY<240?this.fireballRow13Hit(i.x+4):null;
+   const hit=hitY>=24&&hitY<232?this.enemyCollisionAt(i.x+4,hitY+8):hitY>=232&&hitY<240?this.fireballRow13Hit(i.x+4):null;
    if(!hit){
     if(fb.fbSlot!==undefined)this.fbSlotBounce[fb.fbSlot]=0;
    }else if(m.speed<0||(fb.fbSlot!==undefined&&this.fbSlotBounce[fb.fbSlot]!==0)){
