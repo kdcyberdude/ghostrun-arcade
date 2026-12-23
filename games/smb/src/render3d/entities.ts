@@ -86,7 +86,7 @@ function findSidePipeMouthX(s:Simulation,px:number,py:number):number|undefined{
 export class Entities{
  readonly group=new THREE.Group();private debug=new THREE.Group();private cache=new Map<string,THREE.Mesh[]>();private used=new Map<string,number>();
  private hitboxes:THREE.LineSegments[]=[];private hbUsed=0;private pools=new Map<string,ActorPool>();
- private mario?:Actor;private marioClip=[new THREE.Plane(UP_NORMAL.clone(),1000)];private marioYaw=yawFor(1);private walkPhase=0;private lastX=NaN;private lastFrame=-1;private lastVariant='';
+ private mario?:Actor;private marioClip=[new THREE.Plane(UP_NORMAL.clone(),1000)];private marioYaw=yawFor(1);private walkPhase=0;private climbPhase=0;private lastX=NaN;private lastY=NaN;private lastFrame=-1;private lastVariant='';
  private enemyYaw=new WeakMap<Enemy,{frame:number;yaw:number}>();private coins:THREE.Mesh[]=[];private coinsUsed=0;private fireballs:FireballRig[]=[];private fireballsUsed=0;readonly standIns=new Set<string>();
  constructor(private kit:Kit,private debugBoxes:boolean){
   this.group.add(this.debug);
@@ -107,7 +107,7 @@ export class Entities{
  sync(s:Simulation,_camPx:number){
   for(const list of this.cache.values())for(const m of list)m.visible=false;this.used.clear();this.hbUsed=0;for(const l of this.hitboxes)l.visible=false;
   for(const p of this.pools.values())p.begin();for(const c of this.coins)c.visible=false;this.coinsUsed=0;for(const f of this.fireballs)f.root.visible=false;this.fireballsUsed=0;
-  if(s.frame<this.lastFrame){this.walkPhase=0;this.lastX=NaN;this.marioYaw=yawFor(s.player.facing);this.enemyYaw=new WeakMap();}
+  if(s.frame<this.lastFrame){this.walkPhase=0;this.climbPhase=0;this.lastX=NaN;this.lastY=NaN;this.marioYaw=yawFor(s.player.facing);this.enemyYaw=new WeakMap();}
   const advanced=s.frame!==this.lastFrame;
   this.player(s,advanced);
   for(const e of s.enemies)if(s.enemyPictureShown(e)&&e.active&&e.graphicsVisible!==false&&enemyPicture(e).dead<90)this.enemy(e,s);
@@ -146,12 +146,26 @@ export class Entities{
   const scale=SMALL_SCALE+(1-SMALL_SCALE)*size;a.root.scale.setScalar(scale);a.morph('Chibi',(1-size)*SMALL_CHIBI);a.root.position.set(x,feet,0);
   // Pose (same decision tree as the 2D sprite cell).
   const speed=Math.abs(p.vx),cell=appearance.cell;
-  if(advanced){const dx=Number.isNaN(this.lastX)?0:Math.abs(p.x-this.lastX);this.walkPhase+=dx<8?dx:0;}this.lastX=p.x;
+  if(advanced){
+   const dx=Number.isNaN(this.lastX)?0:Math.abs(p.x-this.lastX);this.walkPhase+=dx<8?dx:0;
+   const dy=Number.isNaN(this.lastY)?0:Math.abs(p.y-this.lastY);this.climbPhase+=dy<8?dy:0;
+  }
+  this.lastX=p.x;this.lastY=p.y;
   // Strides measured on the authored clips (check_gait.py): walk 1.05 tiles per cycle, run 2.10 tiles per cycle -> no foot sliding.
   const cyclePx=(clip:string)=>(clip==='run'?33.6:16.8)*scale;
   let clip='idle',t=s.frame/60,loop=true;
+  const isVineClimb=[8,9,20,21].includes(cell)&&s.phase!=='flag';
   if(cell===22){clip='death';t=0;loop=false;}
-  else if([8,9,20,21].includes(cell)){clip=s.phase==='flag'?'slide':'climb';t=(cell===9||cell===21?0.5:0)*a.duration(clip);}
+  else if([8,9,20,21].includes(cell)){
+   clip=s.phase==='flag'?'slide':'climb';
+   if(isVineClimb){
+    // Smooth continuous hand-over-hand vine climbing driven by actual vertical climb travel (zero 2-frame snapping!).
+    const climbCyclePx=20*scale;
+    t=((this.climbPhase/climbCyclePx)%1)*a.duration(clip);
+   }else{
+    t=(cell===9||cell===21?0.5:0)*a.duration(clip);
+   }
+  }
   else if(cell===10)clip='duck';
   else if([5,6,7,17,18,19].includes(cell))clip='swim';
   else if(cell===4||cell===16)clip=p.vy>0?'fall':'jump';
@@ -165,8 +179,17 @@ export class Entities{
   a.pose(clip,t,s.frame,loop);
   if(clip==='swim')a.root.position.y+=2/16;  // the swim pose's trailing legs reach below the feet, where the 2D swim cells leave blank rows (2-2 / 7-2 swims: 3D feet 1-5 px low)
   if(clip==='swim'){const kick=(appearance.swimKick===undefined?0.75:0.25)*a.duration('swim');for(const bone of ['ThighL','ShinL','FootL','ThighR','ShinR','FootR'])a.poseRotation(bone,'swim',kick);}
+  if(isVineClimb){
+   // Lively hand-over-hand climb sway + snug grip in front of the braided vine stalk (pure visual polish, zero gameplay change).
+   const phaseAng=this.climbPhase*0.32;
+   a.root.position.z=0.12;
+   a.root.position.y+=Math.abs(Math.sin(phaseAng))*0.035;
+   a.root.rotation.z=Math.sin(phaseAng)*0.085;
+  }else{
+   a.root.rotation.z=0;
+  }
   const facing=appearance.facing;
-  const target=p.dead?0:clip==='climb'||clip==='slide'?yawFor(facing)*0.4+(facing<0?Math.PI*0.6:0):yawFor(facing);
+  const target=p.dead?0:isVineClimb?(facing>0?0.62*Math.PI/2:Math.PI-0.62*Math.PI/2):clip==='slide'?yawFor(facing)*0.4+(facing<0?Math.PI*0.6:0):yawFor(facing);
   if(p.dead)this.marioYaw=target;else if(advanced)this.marioYaw=turnToward(this.marioYaw,target);a.root.rotation.y=this.marioYaw;
   // Palette: Mario / Luigi / Fire, star flashing like the original's four palettes.
   let palette:string=(change?.kind==='fire'?fireFlashVariant(POWERUPS.transformFreezeNativeFrames.fireValue-change.remaining):undefined)??(p.size===2?'fire':s.currentPlayer?'luigi':'mario');

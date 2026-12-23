@@ -148,6 +148,189 @@ function airBubble(){
  m.customProgramCacheKey=()=>'air-bubble';return m;
 }
 export function airBubbleMaterial(){return airBubble();}
+/** Sculpted Pixar botanical climbing beanstalk: double-braided helical stem, cupped heart-shaped 3D veined leaves, curling tendrils & unfurling sprout crown. */
+let cachedVineAssets:{stemGeo:THREE.BufferGeometry;stemMat:THREE.MeshStandardMaterial;leafGeo:THREE.BufferGeometry;leafMat:THREE.MeshStandardMaterial;tendrilGeo:THREE.BufferGeometry;tendrilMat:THREE.MeshStandardMaterial;budGeo:THREE.BufferGeometry}|null=null;
+function getVineAssets(){
+ if(cachedVineAssets)return cachedVineAssets;
+ // 1. Sturdy, organically weaving double-braided fairy-tale beanstalk stem spanning unit height y=0..1.
+ const makeStrand=(phase:number,rad:number,tubeR:number,waveAmp:number)=>{
+  const pts:THREE.Vector3[]=[];
+  const steps=40;
+  for(let i=0;i<=steps;i++){
+   const t=i/steps;
+   const ang=t*Math.PI*7+phase;
+   const weave=Math.sin(t*Math.PI*2.5)*waveAmp;
+   pts.push(new THREE.Vector3(Math.cos(ang)*rad+weave,t,Math.sin(ang)*rad));
+  }
+  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),56,tubeR,10,false);
+ };
+ const s1=makeStrand(0,0.055,0.088,0.045),s2=makeStrand(Math.PI,0.052,0.060,0.045);
+ // Merge both helical strands into one geometry (non-indexed) for minimal draw calls
+ const mergeNonIdx=(geos:THREE.BufferGeometry[])=>{
+  const pos:number[]=[],nor:number[]=[],uv:number[]=[];
+  for(const g0 of geos){
+   const g=g0.index?g0.toNonIndexed():g0;
+   const p=g.attributes.position,n=g.attributes.normal,u=g.attributes.uv;
+   for(let i=0;i<p.count;i++){pos.push(p.getX(i),p.getY(i),p.getZ(i));nor.push(n.getX(i),n.getY(i),n.getZ(i));uv.push(u.getX(i),u.getY(i));}
+   g.dispose();
+  }
+  const out=new THREE.BufferGeometry();
+  out.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  out.setAttribute('normal',new THREE.Float32BufferAttribute(nor,3));
+  out.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+  return out;
+ };
+ const stemGeo=mergeNonIdx([s1,s2]);
+ const stemMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:0.62,metalness:0.0,emissive:0x0c2406,emissiveIntensity:0.18});
+ stemMat.onBeforeCompile=sh=>{
+  sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 vVnW;\nvarying vec3 vVnN;').replace('#include <begin_vertex>','#include <begin_vertex>\nvVnW=(modelMatrix*vec4(transformed,1.0)).xyz;\nvVnN=normalize(normal);');
+  sh.fragmentShader=sh.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 vVnW;\nvarying vec3 vVnN;').replace('#include <color_fragment>',`#include <color_fragment>
+   float rib=0.5+0.5*sin(vVnW.y*16.0+atan(vVnN.z,vVnN.x)*4.0);
+   float side=smoothstep(-0.7,0.8,-vVnN.x);
+   vec3 stalkCol=mix(vec3(0.03,0.16,0.02),vec3(0.15,0.40,0.04),rib*0.52+side*0.48);
+   diffuseColor.rgb=stalkCol;`);
+ };
+ stemMat.customProgramCacheKey=()=>'vine-stalk-v3';
+
+ // 2. Smooth parametric 3D botanical heart/teardrop beanstalk leaf (zero faceted extrusion triangles, organic arched spine & soft V-cupped lobes!).
+ const segU=14,segV=10;
+ const lPos:number[]=[],lUv:number[]=[],lIdx:number[]=[];
+ const leafHalfWidth=(u:number)=>{
+  // Classic lush heart/beanstalk silhouette: swells rapidly near petiole, tapers gracefully to a pointed tip
+  if(u<=0.001)return 0.012;
+  return 0.34*Math.pow(Math.sin(Math.pow(u,0.68)*Math.PI),0.88);
+ };
+ for(let iu=0;iu<=segU;iu++){
+  const u=iu/segU;
+  const x=u*0.72;
+  const hw=leafHalfWidth(u);
+  const arch=Math.sin(u*Math.PI)*0.11-u*u*0.14;
+  for(let iv=0;iv<=segV;iv++){
+   const v=(iv/segV)*2-1; // -1..+1 across leaf width
+   const z=v*hw;
+   const cup=Math.pow(Math.abs(v),1.25)*hw*0.36*(1-u*0.42);
+   const bulge=Math.cos(v*Math.PI*0.5)*0.028*Math.sin(u*Math.PI);
+   lPos.push(x,arch+cup+bulge,z);
+   lUv.push(u,(v+1)*0.5);
+  }
+ }
+ const strideV=segV+1;
+ for(let iu=0;iu<segU;iu++){
+  for(let iv=0;iv<segV;iv++){
+   const a=iu*strideV+iv,b=a+1,c=a+strideV,d=c+1;
+   lIdx.push(a,c,b,b,c,d);
+  }
+ }
+ const leafGeo=new THREE.BufferGeometry();
+ leafGeo.setAttribute('position',new THREE.Float32BufferAttribute(lPos,3));
+ leafGeo.setAttribute('uv',new THREE.Float32BufferAttribute(lUv,2));
+ leafGeo.setIndex(lIdx);
+ leafGeo.computeVertexNormals();
+ const leafMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:0.46,metalness:0.0,side:THREE.DoubleSide,emissive:0x0c2405,emissiveIntensity:0.18});
+ leafMat.onBeforeCompile=sh=>{
+  sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying vec2 vLfUv;\nvarying vec3 vLfN;').replace('#include <begin_vertex>','#include <begin_vertex>\nvLfUv=uv;\nvLfN=normalize(normal);');
+  sh.fragmentShader=sh.fragmentShader.replace('#include <common>','#include <common>\nvarying vec2 vLfUv;\nvarying vec3 vLfN;').replace('#include <color_fragment>',`#include <color_fragment>
+   float t=vLfUv.x;
+   float lat=abs(vLfUv.y-0.5)*2.0;
+   float midrib=exp(-lat*16.0)*(1.0-t*0.60);
+   float veinWave=abs(fract(t*5.5-lat*1.8)-0.5);
+   float veins=exp(-veinWave*18.0)*smoothstep(0.06,0.28,t)*(1.0-t)*smoothstep(0.92,0.25,lat)*0.55;
+   // Rich linear-space Pixar emerald foliage (matches W1 trees & grass cap, zero pastel washout!)
+   vec3 deepG=vec3(0.022,0.145,0.018);
+   vec3 brightG=vec3(0.145,0.385,0.032);
+   vec3 col=mix(deepG,brightG,smoothstep(0.0,0.88,t)*0.65+(1.0-lat)*0.22+smoothstep(-0.3,0.8,vLfN.y)*0.18);
+   col=mix(col,vec3(0.32,0.58,0.07),clamp(midrib*0.68+veins*0.42,0.0,0.82));
+   diffuseColor.rgb=col;`).replace('#include <dithering_fragment>',`{
+   float fres=pow(max(1e-4,1.0-clamp(abs(dot(normalize(normal),normalize(vViewPosition))),0.0,1.0)),2.4);
+   gl_FragColor.rgb+=vec3(0.18,0.42,0.04)*fres*0.24;
+  }
+  #include <dithering_fragment>`);
+ };
+ leafMat.customProgramCacheKey=()=>'vine-leaf-v3';
+
+ // 3. Expressive curling spiral beanstalk tendril!
+ const tPts:THREE.Vector3[]=[];
+ for(let i=0;i<=28;i++){
+  const u=i/28,a=u*Math.PI*4.0,r=0.075*(1-u*0.58);
+  tPts.push(new THREE.Vector3(u*0.36+Math.cos(a)*r,Math.sin(a)*r*0.95-u*0.03,Math.sin(a)*r));
+ }
+ const tendrilGeo=new THREE.TubeGeometry(new THREE.CatmullRomCurve3(tPts),24,0.024,6,false);
+ const tendrilMat=new THREE.MeshStandardMaterial({color:0x2b7e1e,roughness:0.50,emissive:0x0c2405,emissiveIntensity:0.18});
+ const budGeo=new THREE.SphereGeometry(0.15,14,10);budGeo.scale(0.9,1.3,0.9);
+ cachedVineAssets={stemGeo,stemMat,leafGeo,leafMat,tendrilGeo,tendrilMat,budGeo};
+ return cachedVineAssets;
+}
+interface VineRigData{stem:THREE.Mesh;crown:THREE.Group;leaves:{mesh:THREE.Mesh;y:number;side:number;yaw:number;tiltX:number;rollZ:number;scale:number;phase:number}[];tendrils:{mesh:THREE.Mesh;y:number;side:number;yaw:number;phase:number}[]}
+function makeVineRig():THREE.Group{
+ const {stemGeo,stemMat,leafGeo,leafMat,tendrilGeo,tendrilMat,budGeo}=getVineAssets();
+ const g=new THREE.Group();
+ const stem=new THREE.Mesh(stemGeo,stemMat);
+ g.add(stem);
+ // Lush sprouting beanstalk crown perched right at the growing tip
+ const crown=new THREE.Group();
+ const bud=new THREE.Mesh(budGeo,tendrilMat);bud.position.y=0.06;crown.add(bud);
+ for(const sgn of [-1,1]){
+  const sp=new THREE.Mesh(leafGeo,leafMat);
+  sp.scale.setScalar(0.66);
+  sp.rotation.set(0.85,sgn>0?0.22:Math.PI-0.22,sgn*0.62);
+  sp.position.set(sgn*0.04,0.02,0.04);
+  crown.add(sp);
+ }
+ g.add(crown);
+ // Pre-allocate 32 broad camera-tilted botanical leaves + 14 spiral tendrils up to 16 tiles tall!
+ const leaves:VineRigData['leaves']=[];
+ const tendrils:VineRigData['tendrils']=[];
+ for(let i=0;i<32;i++){
+  const side=i%2===0?1:-1;
+  const y=0.34+i*0.50;
+  const mesh=new THREE.Mesh(leafGeo,leafMat);
+  const scale=0.88+(i*37%11)*0.036;
+  const yaw=(side>0?0.12:Math.PI-0.12)+((i%3)-1)*0.18;
+  // Tilt leaf face ~52 deg toward the camera so the broad veined heart blade looks lush & readable!
+  const tiltX=0.82+(i%4)*0.09;
+  const rollZ=side*(0.28+((i%3)*0.10));
+  mesh.position.set(side*0.07,y,0.03+((i%3)-1)*0.04);
+  mesh.visible=false;
+  g.add(mesh);
+  leaves.push({mesh,y,side,yaw,tiltX,rollZ,scale,phase:i*1.17});
+ }
+ for(let i=0;i<14;i++){
+  const side=i%2===0?-1:1;
+  const y=0.68+i*1.05;
+  const mesh=new THREE.Mesh(tendrilGeo,tendrilMat);
+  const yaw=side>0?0.25:Math.PI-0.25;
+  mesh.position.set(side*0.07,y,0.05);
+  mesh.visible=false;
+  g.add(mesh);
+  tendrils.push({mesh,y,side,yaw,phase:i*1.73});
+ }
+ g.userData.vineRig={stem,crown,leaves,tendrils} satisfies VineRigData;
+ return g;
+}
+function syncVineRig(g:THREE.Object3D,h:number,frame:number){
+ const rig=g.userData.vineRig as VineRigData|undefined;if(!rig)return;
+ const t=frame*0.055;
+ rig.stem.scale.set(1,Math.max(0.05,h),1);
+ rig.crown.position.y=h;
+ rig.crown.rotation.z=Math.sin(t*1.2)*0.08;
+ rig.crown.scale.setScalar(Math.min(1,Math.max(0.3,h*1.4)));
+ for(const lf of rig.leaves){
+  const grow=Math.min(1,Math.max(0,(h-lf.y)/0.52));
+  if(grow<=0.02){lf.mesh.visible=false;continue;}
+  lf.mesh.visible=true;
+  const ease=grow*(2-grow);
+  lf.mesh.scale.setScalar(lf.scale*ease);
+  const sway=Math.sin(t+lf.phase)*0.07;
+  lf.mesh.rotation.set(lf.tiltX+sway*0.4,lf.yaw+sway*0.6,lf.rollZ+lf.side*(1-ease)*0.55+sway);
+ }
+ for(const td of rig.tendrils){
+  const grow=Math.min(1,Math.max(0,(h-td.y)/0.45));
+  if(grow<=0.02){td.mesh.visible=false;continue;}
+  td.mesh.visible=true;
+  td.mesh.scale.setScalar(grow);
+  td.mesh.rotation.set(0.15,td.yaw+Math.sin(t*1.1+td.phase)*0.12,Math.sin(t+td.phase)*0.08);
+ }
+}
 const std=(color:number,rough=0.5,metal=0,extra:Partial<THREE.MeshStandardMaterialParameters>={})=>new THREE.MeshStandardMaterial({color,roughness:rough,metalness:metal,...extra});
 type Maker=()=>THREE.Object3D;
 export class Props{
@@ -192,9 +375,8 @@ export class Props{
     const coil=new THREE.Mesh(new THREE.TorusGeometry(0.34,0.06,8,24),this.mats.spring);for(let i=0;i<4;i++){const k=coil.clone();k.rotation.x=Math.PI/2;k.position.y=0.2+i*0.3;k.name='coil';g.add(k);}
     const top=new THREE.Mesh(new THREE.CylinderGeometry(0.46,0.46,0.12,24),this.mats.springCap);top.name='top';top.position.y=1.44;g.add(top);const bot=top.clone();bot.position.y=0.06;g.add(bot);return g;});
    o.position.set((sp.x+8)/16,(239-sp.y)/16,0);o.scale.y=h/1.5;}
-  for(const v of s.vines)if(v.height>0&&!(v.erasedFrame!==undefined&&v.erasedFrame<s.frame)){this.draw={offset:s.spriteShuffle.offsets[(s.specialSlot5.vineSlots[0]??5)+1],background:true};const h=v.height/16,o=this.take('vine',()=>{const g=new THREE.Group();const st=new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.05,1,8),this.mats.vine);st.position.y=0.5;g.add(st);
-    for(let i=0;i<6;i++){const l=new THREE.Mesh(new THREE.SphereGeometry(0.16,10,8),this.mats.leaf);l.scale.set(1.4,0.5,0.8);l.position.set(i%2?0.14:-0.14,(i+0.5)/6,0);g.add(l);}return g;});
-   o.position.set((v.x+4)/16,(240-v.baseY)/16,0);o.scale.set(1,h,1);}
+  for(const v of s.vines)if(v.height>0&&!(v.erasedFrame!==undefined&&v.erasedFrame<s.frame)){this.draw={offset:s.spriteShuffle.offsets[(s.specialSlot5.vineSlots[0]??5)+1],background:true};const h=v.height/16,o=this.take('vine',makeVineRig);
+   o.position.set((v.x+4)/16,(240-v.baseY)/16,-0.06);o.scale.set(1,1,1);syncVineRig(o,h,s.frame);}
   const flag=s.castleFlag;if(flag){this.draw={offset:s.spriteShuffle.offsets[(s.nativeCastleFlag?.slot??5)+1],background:true};const o=this.take('castleFlag',castleFlagGroup);o.position.set((flag.x+8)/16,(232-flag.y)/16,-0.4);FLAG_TIME.value=s.frame*0.16;}
   for(const fw of s.flagFireworks){const native=s.nativeFireworks.find(f=>f.index===fw.index);this.draw={offset:s.spriteShuffle.offsets[(native?.slot??0)+1],background:false};const o=this.take('spark',fireworkGroup);o.position.set((fw.x+8)/16,(232-fw.y)/16,0.5);
    syncFirework(o,((fw.phase??0)*8+8-(native?.timer??8))/24,fw.index);}

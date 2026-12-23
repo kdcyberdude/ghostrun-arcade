@@ -251,6 +251,7 @@ export class World{
   return procBlock(name.startsWith('castle_')?(name==='castle_dark'?'used':'castle'):base)??procBlock('hard')!;
  }
  private trunkRuns=new Set<string>();
+ private mushStemCells=new Set<string>();
  private overrides=new Map<string,number|null>();
  private covered=new Set<string>();
  private ropesBuf:{col:number;top:number;bottom:number}[]=[];
@@ -486,13 +487,35 @@ export class World{
      if(row>=14)this.pool('trunk',theme,palette).add(this.m.makeScale(n*0.96/TRUNK_WIDTH,1.6,trunkDepth).setPosition(start+n/2,-0.78,trunkZ));
      break;}
     if(id===101||id===102){this.pool('cannon_base',theme,palette,undefined,1,id===101?'cannon':'cannon-plain').add(this.m.makeTranslation(col+0.5,14.5-row,0));break;}
-    // The stem's top piece sits under a mushroom cap whose underside is 0.38 tile above the cell (plat_mush_*): stretched up to meet it, centre kept in its cell.
-    if(id===79){this.pool('mush_stem',theme,palette).add(this.m.makeScale(1,1.4,1).setPosition(col+0.5,14.5-row+0.2,pc.dz??0));}else
+    // Giant mushroom stalks: recessed slightly behind the z=0 play plane (z=-0.36) so Mario & coins never clip into a taller stem behind them,
+    // with flared collar plugging cleanly into the cap's pleated gills and continuous fill straight through lower overlapping caps (ZERO gaps!).
+    if(id===79||id===80){
+     const stemZ=-0.36;
+     const isGround=(t:number|undefined)=>{if(t===undefined)return false;const k=kindOf(t);return k==='ground'||k==='hard';};
+     if(id===79){
+      this.mushStemCells.add(`${col},${row}`);
+      const groundBelow=isGround(s.tiles.get(`${col},${row+1}`));
+      this.pool('mush_stem_top',theme,palette).add(this.m.makeScale(1,1.50,1).setPosition(col+0.5,14.5-row+0.24,stemZ));
+      if(groundBelow)this.pool('mush_stem_base',theme,palette).add(this.m.makeScale(1,0.55,1).setPosition(col+0.5,14.5-row-0.23,stemZ));
+      if(row>=14)this.pool('mush_stem',theme,palette).add(this.m.makeScale(1,1.6,1).setPosition(col+0.5,-0.78,stemZ));
+      for(let r=row+1;r<15;r++){
+       const below=s.tiles.get(`${col},${r}`);
+       if(isGround(below))break;
+       this.mushStemCells.add(`${col},${r}`);
+       const isBase=isGround(s.tiles.get(`${col},${r+1}`));
+       this.pool(isBase?'mush_stem_base':'mush_stem',theme,palette).add(this.m.makeScale(1,1.04,1).setPosition(col+0.5,14.5-r,stemZ));
+       if(r===14)this.pool('mush_stem',theme,palette).add(this.m.makeScale(1,1.6,1).setPosition(col+0.5,-0.78,stemZ));
+      }
+     }else if(!this.mushStemCells.has(`${col},${row}`)){
+      this.mushStemCells.add(`${col},${row}`);
+      const isBase=isGround(s.tiles.get(`${col},${row+1}`));
+      this.pool(isBase?'mush_stem_base':'mush_stem',theme,palette).add(this.m.makeScale(1,1.04,1).setPosition(col+0.5,14.5-row,stemZ));
+      if(row>=14)this.pool('mush_stem',theme,palette).add(this.m.makeScale(1,1.6,1).setPosition(col+0.5,-0.78,stemZ));
+     }
+     break;
+    }
     put(pc.model,col+0.5,14.5-row,pc.dz??0);
-    if((id===79||id===80)&&row>=14)this.pool('mush_stem',theme,palette).add(this.m.makeScale(1,1.6,1).setPosition(col+0.5,-0.78,pc.dz??0));
     if(id===64&&row>=14)put('rope_v',col+0.5,14.5-15,pc.dz??0);
-    // Mushroom stems run from their top piece (79) to the ground; the observed tile data skips some stem rows (4-3), so fill empty rows below.
-    if(id===79)for(let r=row+1;r<15;r++){const below=s.tiles.get(`${col},${r}`);if(below===undefined){put('mush_stem',col+0.5,14.5-r,pc.dz??0);if(r===14)this.pool('mush_stem',theme,palette).add(this.m.makeScale(1,1.6,1).setPosition(col+0.5,-0.78,pc.dz??0));}else if(below!==80)break;}
     break;}
    // Tile 37 is also the pulley-lift rope: only a column topped by a flag ball is the flagpole (drawn by the flag prop).
    case 'flagPole':{let ball=false;for(let r=0;r<15&&!ball;r++)ball=s.tiles.get(`${col},${r}`)===36;if(!ball)put('rope_v',col+0.5,14.5-row,-0.3);break;}
@@ -526,7 +549,7 @@ export class World{
     for(let i=0;i<this.lamps.length;i++){this.lamps[i].visible=useLamps;if(!useLamps)this.lamps[i].intensity=0;}
    }
   }
-  const theme=s.area.theme;for(const p of this.pools.values())p.begin();this.trunkRuns.clear();
+  const theme=s.area.theme;for(const p of this.pools.values())p.begin();this.trunkRuns.clear();this.mushStemCells.clear();
   const c0=Math.floor(camPx/16)-2,c1=c0+21,minPx=(c0-1)*16,maxPx=(c1+1)*16;
   // Off-grid pieces (castle stone in 4-4 / 8-4, seabed, trunks, mushroom stems, ...) are drawn over the grid like the 2D picture: a piece covers the
   // grid tile of its cell. Interactive pieces bump with their cell.

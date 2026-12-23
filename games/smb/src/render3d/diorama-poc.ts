@@ -1506,6 +1506,383 @@ function getDioramaTreetopParts(side: 'l' | 'm' | 'r', visualTheme: string): Par
  return cached;
 }
 
+// ===========================================================================
+// PIXAR STORYBOOK GIANT MUSHROOM PLATFORMS & ORGANIC STALKS (4-2, 4-3, 5-2, 6-2)
+// ===========================================================================
+const mushroomCapGeoCache = new Map<string, { cap: THREE.BufferGeometry; gills: THREE.BufferGeometry }>();
+/** Seamless C1-continuous capsule loft along X with exact half-profile revolution on rounded ends (zero mesh seam or rim notch!). */
+function makeRoundedLoftX(
+ profile: Array<[number, number]>,
+ xMin: number,
+ xMax: number,
+ roundL: boolean,
+ roundR: boolean,
+ endScaleX: number,
+): THREE.BufferGeometry {
+ // Compute smooth 2D outward normals along the half-profile (r >= 0, y)
+ const nPts = profile.length;
+ const norms: Array<[number, number]> = [];
+ for (let k = 0; k < nPts; k++) {
+  const p0 = profile[Math.max(0, k - 1)];
+  const p1 = profile[Math.min(nPts - 1, k + 1)];
+  const dr = p1[0] - p0[0];
+  const dy = p1[1] - p0[1];
+  let nr = dy, ny = -dr;
+  const len = Math.hypot(nr, ny) || 1;
+  nr /= len; ny /= len;
+  // Snap flat bottom/top axis vertices strictly vertical for seamless pole shading
+  if (k === 0) { nr = 0; ny = -1; }
+  else if (k === nPts - 1) { nr = 0; ny = 1; }
+  norms.push([nr, ny]);
+ }
+
+ const pos: number[] = [];
+ const nor: number[] = [];
+ const uv: number[] = [];
+ const pushV = (x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, v: number) => {
+  const nl = Math.hypot(nx, ny, nz) || 1;
+  pos.push(x, y, z);
+  nor.push(nx / nl, ny / nl, nz / nl);
+  uv.push(u, v);
+ };
+ const pushQuad = (
+  a: [number, number, number, number, number, number, number, number],
+  b: [number, number, number, number, number, number, number, number],
+  c: [number, number, number, number, number, number, number, number],
+  d: [number, number, number, number, number, number, number, number],
+  flip: boolean,
+ ) => {
+  if (!flip) {
+   pushV(...a); pushV(...b); pushV(...c);
+   pushV(...a); pushV(...c); pushV(...d);
+  } else {
+   pushV(...a); pushV(...c); pushV(...b);
+   pushV(...a); pushV(...d); pushV(...c);
+  }
+ };
+
+ // 1. Straight middle band: front (+z) and back (-z) walls
+ for (let k = 0; k < nPts - 1; k++) {
+  const [r0, y0] = profile[k], [r1, y1] = profile[k + 1];
+  const [nr0, ny0] = norms[k], [nr1, ny1] = norms[k + 1];
+  const v0 = k / (nPts - 1), v1 = (k + 1) / (nPts - 1);
+  // Front wall (+z)
+  pushQuad(
+   [xMin, y0, r0, 0, ny0, nr0, xMin, v0],
+   [xMax, y0, r0, 0, ny0, nr0, xMax, v0],
+   [xMax, y1, r1, 0, ny1, nr1, xMax, v1],
+   [xMin, y1, r1, 0, ny1, nr1, xMin, v1],
+   false,
+  );
+  // Back wall (-z)
+  pushQuad(
+   [xMin, y0, -r0, 0, ny0, -nr0, xMin, v0],
+   [xMax, y0, -r0, 0, ny0, -nr0, xMax, v0],
+   [xMax, y1, -r1, 0, ny1, -nr1, xMax, v1],
+   [xMin, y1, -r1, 0, ny1, -nr1, xMin, v1],
+   true,
+  );
+ }
+
+ // 2. Revolved rounded left/right end caps (matching the exact profile bit-for-bit at theta=0 and theta=PI)
+ const revSegs = 16;
+ const addEnd = (endX: number, sign: -1 | 1) => {
+  for (let s = 0; s < revSegs; s++) {
+   const t0 = (s / revSegs) * Math.PI;
+   const t1 = ((s + 1) / revSegs) * Math.PI;
+   const c0 = Math.cos(t0), s0 = Math.sin(t0);
+   const c1 = Math.cos(t1), s1 = Math.sin(t1);
+   const u0 = endX + sign * s0 * endScaleX;
+   const u1 = endX + sign * s1 * endScaleX;
+   for (let k = 0; k < nPts - 1; k++) {
+    const [r0, y0] = profile[k], [r1, y1] = profile[k + 1];
+    const [nr0, ny0] = norms[k], [nr1, ny1] = norms[k + 1];
+    const v0 = k / (nPts - 1), v1 = (k + 1) / (nPts - 1);
+    const invS = 1 / Math.max(0.25, endScaleX);
+    pushQuad(
+     [endX + sign * r0 * s0 * endScaleX, y0, r0 * c0, sign * nr0 * s0 * invS, ny0, nr0 * c0, u0, v0],
+     [endX + sign * r0 * s1 * endScaleX, y0, r0 * c1, sign * nr0 * s1 * invS, ny0, nr0 * c1, u1, v0],
+     [endX + sign * r1 * s1 * endScaleX, y1, r1 * c1, sign * nr1 * s1 * invS, ny1, nr1 * c1, u1, v1],
+     [endX + sign * r1 * s0 * endScaleX, y1, r1 * c0, sign * nr1 * s0 * invS, ny1, nr1 * c0, u0, v1],
+     sign < 0,
+    );
+   }
+  }
+ };
+ if (roundL) addEnd(xMin, -1);
+ if (roundR) addEnd(xMax, 1);
+
+ const geo = new THREE.BufferGeometry();
+ geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+ geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+ geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+ return geo;
+}
+
+function getDioramaMushroomCapGeos(side: 'l' | 'm' | 'r'): { cap: THREE.BufferGeometry; gills: THREE.BufferGeometry } {
+ let cached = mushroomCapGeoCache.get(side);
+ if (cached) return cached;
+
+ const roundL = side === 'l';
+ const roundR = side === 'r';
+ const xMin = roundL ? -0.18 : -0.502;
+ const xMax = roundR ? 0.18 : 0.502;
+
+ // 1. Plump Nintendo/Pixar toadstool dome (flat walkable top y=+0.50, generous rounded crimson overhang down to y=-0.06)
+ const capCurve = new THREE.Path();
+ capCurve.moveTo(0.0, -0.06);
+ capCurve.lineTo(0.56, -0.06);
+ capCurve.bezierCurveTo(0.75, -0.06, 0.79, 0.16, 0.70, 0.35);
+ capCurve.bezierCurveTo(0.62, 0.48, 0.48, 0.50, 0.34, 0.50);
+ capCurve.lineTo(0.0, 0.50);
+ const capPts: Array<[number, number]> = capCurve.getPoints(12).map(p => [p.x, p.y]);
+
+ // 2. Sculpted warm-cream pleated gill underside cleanly tucked inside the overhanging crimson skirt (-0.20 .. +0.04)
+ const gillCurve = new THREE.Path();
+ gillCurve.moveTo(0.0, -0.20);
+ gillCurve.lineTo(0.36, -0.20);
+ gillCurve.bezierCurveTo(0.49, -0.18, 0.52, -0.07, 0.46, 0.04);
+ gillCurve.lineTo(0.0, 0.04);
+ const gillPts: Array<[number, number]> = gillCurve.getPoints(10).map(p => [p.x, p.y]);
+
+ cached = {
+  cap: makeRoundedLoftX(capPts, xMin, xMax, roundL, roundR, 0.50),
+  gills: makeRoundedLoftX(gillPts, xMin, xMax, roundL, roundR, 0.48),
+ };
+ mushroomCapGeoCache.set(side, cached);
+ return cached;
+}
+
+const mushStemGeoCache = new Map<string, THREE.BufferGeometry>();
+/** Organic toadstool stalk: warm plump fibrous stem with wide trumpet collar under the gills and cozy flared foot at grass level! */
+function getDioramaMushroomStemGeo(variant: 'top' | 'mid' | 'base'): THREE.BufferGeometry {
+ let cached = mushStemGeoCache.get(variant);
+ if (cached) return cached;
+ const segs = 32, rings = 14;
+ const positions: number[] = [], uvs: number[] = [], indices: number[] = [];
+ for (let r = 0; r <= rings; r++) {
+  const t = r / rings;
+  const y = -0.50 + t * 1.0;
+  const topFlare = variant === 'top' ? Math.pow(Math.max(0, (t - 0.44) / 0.56), 1.65) * 0.42 : 0;
+  const baseFlare = variant === 'base' ? Math.pow(Math.max(0, (0.40 - t) / 0.40), 1.6) * 0.24 : 0;
+  const belly = Math.sin(t * Math.PI) * 0.03;
+  const s = 1.0 + topFlare + baseFlare + belly;
+  for (let i = 0; i <= segs; i++) {
+   const u = i / segs;
+   const a = u * Math.PI * 2;
+   const rib = 1.0 + 0.025 * Math.cos(a * 7.0) + 0.014 * Math.sin(a * 4.0 + 0.6);
+   positions.push(Math.cos(a) * 0.40 * s * rib, y, Math.sin(a) * 0.32 * s * rib);
+   uvs.push(u, t);
+  }
+ }
+ const stride = segs + 1;
+ for (let r = 0; r < rings; r++) {
+  for (let i = 0; i < segs; i++) {
+   const a = r * stride + i, b = a + 1, c = a + stride, d = c + 1;
+   indices.push(a, b, d, a, d, c);
+  }
+ }
+ const geo = new THREE.BufferGeometry();
+ geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+ geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+ geo.setIndex(indices);
+ geo.computeVertexNormals();
+ mushStemGeoCache.set(variant, geo);
+ return geo;
+}
+
+let cachedMushCapMat: THREE.MeshStandardMaterial | null = null;
+let cachedMushGillMat: THREE.MeshStandardMaterial | null = null;
+const cachedMushStemMats = new Map<string, THREE.MeshStandardMaterial>();
+const dioramaMushroomPartsCache = new Map<string, Part[]>();
+
+function getDioramaMushroomCapParts(side: 'l' | 'm' | 'r'): Part[] {
+ const key = `cap:${side}`;
+ let cached = dioramaMushroomPartsCache.get(key);
+ if (cached) return cached;
+ if (!cachedMushCapMat) {
+  cachedMushCapMat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaMushCap',
+   color: 0xffffff,
+   roughness: 0.44,
+   metalness: 0.0,
+   envMapIntensity: 0.26,
+   emissive: new THREE.Color(0x3a0502),
+   emissiveIntensity: 0.20,
+  });
+  cachedMushCapMat.onBeforeCompile = sh => {
+   sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vMcW;\nvarying vec3 vMcLoc;\nvarying vec3 vMcN;')
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+     {
+      vec4 mw4 = vec4(position, 1.0);
+      #ifdef USE_INSTANCING
+      mw4 = instanceMatrix * mw4;
+      #endif
+      vMcW = (modelMatrix * mw4).xyz;
+      vMcLoc = position;
+      vMcN = normalize(normal);
+     }`);
+   sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', `#include <common>
+     varying vec3 vMcW;varying vec3 vMcLoc;varying vec3 vMcN;
+     float mcHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+     float mcNoise(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f);return mix(mix(mcHash(i),mcHash(i+vec2(1,0)),u.x),mix(mcHash(i+vec2(0,1)),mcHash(i+vec2(1,1)),u.x),u.y);}`)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+     // Deep rich linear-space Nintendo crimson-scarlet toadstool dome (zero pale salmon washout!) + bold round 3D cream spots!
+     float grain = mcNoise(vMcW.xz * 7.5 + vMcW.y * 4.0);
+     float gradY = smoothstep(-0.06, 0.48, vMcLoc.y);
+     vec3 deepRed = vec3(0.22, 0.008, 0.006);
+     vec3 brightRed = vec3(0.68, 0.028, 0.012);
+     vec3 baseCol = mix(deepRed, brightRed, gradY * 0.80 + grain * 0.12 + smoothstep(-0.2, 0.9, vMcN.y) * 0.12);
+     // Anti-glare clamp on flat upward faces so overhead sun keeps rich velvet scarlet instead of washed salmon
+     float topDamp = mix(1.0, 0.68, smoothstep(0.55, 0.96, vMcN.y));
+     baseCol *= topDamp;
+     // Bold round cream polka dots cleanly spaced across BOTH the curved front rim and top crown (zero stretched ovals!)
+     float capBandY = floor(vMcW.y + 0.5);
+     // Front-facing big circular spots along the plump overhanging brow (y centered at +0.20)
+     float frontD = 9.0;
+     vec2 pFront = vec2(vMcW.x * 0.86, (vMcLoc.y - 0.20) * 1.45);
+     for (int ox = -1; ox <= 1; ox++) {
+      float cx = floor(pFront.x) + float(ox) + 0.5;
+      float jx = (mcHash(vec2(cx, capBandY + 1.1)) - 0.5) * 0.22;
+      float jy = (mcHash(vec2(cx + 5.3, capBandY + 2.7)) - 0.5) * 0.14;
+      float rr = 0.27 + mcHash(vec2(cx + 9.2, capBandY)) * 0.07;
+      frontD = min(frontD, length(vec2(pFront.x - (cx + jx), pFront.y - jy)) / rr);
+     }
+     // Top-crown organic polka dots
+     float topD = 9.0;
+     vec2 pTop = vec2(vMcW.x * 0.92 + 0.45, vMcW.z * 0.92);
+     for (int oy = -1; oy <= 1; oy++) {
+      for (int ox = -1; ox <= 1; ox++) {
+       vec2 cell = floor(pTop) + vec2(float(ox), float(oy));
+       vec2 jitter = vec2(mcHash(cell + 1.3), mcHash(cell + 7.9)) * 0.24 - 0.12;
+       vec2 ctr = cell + vec2(0.5 + mod(cell.y, 2.0) * 0.25, 0.5) + jitter;
+       float r = 0.24 + mcHash(cell + 3.1) * 0.06;
+       topD = min(topD, length(pTop - ctr) / r);
+      }
+     }
+     float frontMask = smoothstep(0.18, 0.55, abs(vMcN.z) + abs(vMcN.x) * 0.75) * smoothstep(-0.02, 0.08, vMcLoc.y) * smoothstep(0.47, 0.34, vMcLoc.y);
+     float topMask = smoothstep(0.45, 0.78, vMcN.y);
+     float dSpot = min(mix(9.0, frontD, frontMask), mix(9.0, topD, topMask));
+     float spot = 1.0 - smoothstep(0.86, 0.98, dSpot);
+     float spotRimAo = smoothstep(0.92, 1.04, dSpot) * (1.0 - smoothstep(1.04, 1.24, dSpot));
+     vec3 creamDot = vec3(0.95, 0.85, 0.62) * mix(0.84, 1.02, gradY) * (0.96 + 0.04 * grain) * mix(1.0, 0.84, smoothstep(0.6, 0.95, vMcN.y));
+     baseCol *= mix(1.0, 0.72, spotRimAo * 0.7);
+     diffuseColor.rgb = mix(baseCol, creamDot, spot);`)
+    .replace('#include <dithering_fragment>', `{
+     float fres = pow(max(1e-4, 1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0)), 2.6);
+     gl_FragColor.rgb += vec3(0.40, 0.08, 0.04) * fres * 0.18;
+    }
+    #include <dithering_fragment>`);
+  };
+  cachedMushCapMat.customProgramCacheKey = () => 'dio-mush-cap-v3';
+ }
+ if (!cachedMushGillMat) {
+  cachedMushGillMat = new THREE.MeshStandardMaterial({
+   name: 'M_DioramaMushGills',
+   color: 0xffffff,
+   roughness: 0.84,
+   metalness: 0.0,
+   envMapIntensity: 0.18,
+   emissive: new THREE.Color(0x523414),
+   emissiveIntensity: 0.32,
+  });
+  cachedMushGillMat.onBeforeCompile = sh => {
+   sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vMgW;\nvarying vec3 vMgLoc;')
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+     {
+      vec4 gw4 = vec4(position, 1.0);
+      #ifdef USE_INSTANCING
+      gw4 = instanceMatrix * gw4;
+      #endif
+      vMgW = (modelMatrix * gw4).xyz;
+      vMgLoc = position;
+     }`);
+   sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vMgW;\nvarying vec3 vMgLoc;')
+    .replace('#include <color_fragment>', `#include <color_fragment>
+     // Warm honey-cream pleated gills (linear PBR space, zero cold blue-grey cast!) with rich under-rim AO
+     float pleat = 0.5 + 0.5 * sin(vMgW.x * 24.0 + vMgW.z * 5.0);
+     float underRimAo = mix(0.64, 1.0, smoothstep(0.05, -0.18, vMgLoc.y));
+     vec3 gillCol = mix(vec3(0.58, 0.38, 0.18), vec3(0.88, 0.68, 0.38), pleat * 0.55 + 0.45);
+     diffuseColor.rgb = gillCol * underRimAo;`);
+  };
+  cachedMushGillMat.customProgramCacheKey = () => 'dio-mush-gills-v3';
+ }
+ const geos = getDioramaMushroomCapGeos(side);
+ const I = new THREE.Matrix4();
+ cached = [
+  { geometry: geos.cap, material: cachedMushCapMat, matrix: I },
+  { geometry: geos.gills, material: cachedMushGillMat, matrix: I },
+ ];
+ dioramaMushroomPartsCache.set(key, cached);
+ return cached;
+}
+
+function getDioramaMushroomStemParts(variant: 'top' | 'mid' | 'base'): Part[] {
+ const key = `stem:${variant}`;
+ let cached = dioramaMushroomPartsCache.get(key);
+ if (cached) return cached;
+ let mat = cachedMushStemMats.get(variant);
+ if (!mat) {
+  mat = new THREE.MeshStandardMaterial({
+   name: `M_DioramaMushStem_${variant}`,
+   color: 0xffffff,
+   roughness: 0.78,
+   metalness: 0.0,
+   envMapIntensity: 0.16,
+   emissive: new THREE.Color(0x5a3c1a),
+   emissiveIntensity: 0.32,
+  });
+  mat.onBeforeCompile = sh => {
+   sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vMsW;\nvarying vec3 vMsLoc;\nvarying vec3 vMsN;')
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+     {
+      vec4 sw4 = vec4(position, 1.0);
+      #ifdef USE_INSTANCING
+      sw4 = instanceMatrix * sw4;
+      #endif
+      vMsW = (modelMatrix * sw4).xyz;
+      vMsLoc = position;
+      vMsN = normalize(normal);
+     }`);
+   sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', `#include <common>
+     varying vec3 vMsW;varying vec3 vMsLoc;varying vec3 vMsN;
+     float msHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+     float msNoise(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f);return mix(mix(msHash(i),msHash(i+vec2(1,0)),u.x),mix(msHash(i+vec2(0,1)),msHash(i+vec2(1,1)),u.x),u.y);}`)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+     // Warm sunlit biscuit-cream & honey-tan organic mushroom stalk (linear PBR space, zero cool blue-grey cast!)
+     float fiber = msNoise(vec2(vMsW.x * 16.0 + vMsN.x * 3.0, vMsW.y * 1.8));
+     float fine = msNoise(vec2(vMsW.x * 28.0, vMsW.y * 5.2));
+     vec3 warmCream = vec3(0.88, 0.68, 0.40);
+     vec3 softTan = vec3(0.58, 0.38, 0.18);
+     vec3 col = mix(softTan, warmCream, clamp(fiber * 0.55 + fine * 0.25 + 0.35, 0.0, 1.0));
+     // Warm sunlit left flank, soft honey-ochre shade on right flank
+     col *= mix(0.82, 1.08, smoothstep(-0.85, 0.75, -vMsN.x));
+     ${variant === 'top' ? `
+     // Rich warm under-cap shadow right beneath the overhanging pleated gills!
+     col *= mix(1.0, 0.56, smoothstep(-0.08, 0.46, vMsLoc.y));
+     ` : ''}
+     ${variant === 'base' ? `
+     // Soft grassy-earth contact shading where the flared stalk roots into the lawn!
+     float rootMask = smoothstep(-0.10, -0.49, vMsLoc.y);
+     col = mix(col, vec3(0.14, 0.26, 0.05), rootMask * 0.44);
+     col *= mix(1.0, 0.72, rootMask);
+     ` : ''}
+     diffuseColor.rgb = col;`);
+  };
+  mat.customProgramCacheKey = () => `dio-mush-stem-${variant}-v3`;
+  cachedMushStemMats.set(variant, mat);
+ }
+ cached = [{ geometry: getDioramaMushroomStemGeo(variant), material: mat, matrix: new THREE.Matrix4() }];
+ dioramaMushroomPartsCache.set(key, cached);
+ return cached;
+}
+
 const dioramaBlockPartsCache = new Map<string, Part[] | null>();
 
 export function dioramaBlockParts(
@@ -1558,6 +1935,14 @@ function buildDioramaBlockParts(
   const side = name.slice(-1) as 'l' | 'm' | 'r';
   const tt = getDioramaTreetopParts(side, visualTheme);
   if (tt) return tt;
+ }
+ // Pixar storybook giant red mushroom caps (with pleated cream gills) & organic tapered stalks (4-2, 4-3, 5-2, 6-2!)
+ if (name === 'plat_mush_l' || name === 'plat_mush_m' || name === 'plat_mush_r') {
+  return getDioramaMushroomCapParts(name.slice(-1) as 'l' | 'm' | 'r');
+ }
+ if (name === 'mush_stem' || name === 'mush_stem_top' || name === 'mush_stem_base') {
+  const variant = name === 'mush_stem_top' ? 'top' : name === 'mush_stem_base' ? 'base' : 'mid';
+  return getDioramaMushroomStemParts(variant);
  }
 
  // Grounded contact shadows on all outdoor carpet themes (ground, dusk, night, snow, snowTwilight)

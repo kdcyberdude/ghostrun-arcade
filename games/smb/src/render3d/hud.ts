@@ -210,17 +210,18 @@ export class Hud{
  }
  private drawWarpOverlay(text:string,x:number,y:number){
   const c=this.ctx,trimmed=text.trim();
-  // Single-digit world numbers over warp pipes: crisp circular medallion badge.
+  // Single-digit world numbers over warp pipes: crisp circular medallion badge centered squarely over the 2-tile (16 px) warp pipe!
+  // NES places the 8px digit at pipeLeft + 8 (i.e. pipeCenter - 8), so x + 8 aligns dead-center over every warp pipe (4/3/2, 8/7/6, and 5).
   if(/^[1-8]$/.test(trimmed)){
-   const cx=x+4,cy=y+4;
+   const cx=x+8,cy=y+4;
    c.save();c.shadowColor='rgba(0,0,0,0.45)';c.shadowBlur=4;c.shadowOffsetY=1.5;
    c.beginPath();c.arc(cx,cy,8.5,0,Math.PI*2);c.fillStyle='rgba(12,18,32,0.82)';c.fill();c.restore();
    c.beginPath();c.arc(cx,cy,8.5,0,Math.PI*2);c.strokeStyle='#f5c94c';c.lineWidth=1.4;c.stroke();
    this.drawText(trimmed,cx,cy+0.5,{size:10.5,weight:900,font:DISPLAY_FONT,align:'center',baseline:'middle',fill:this.verticalGrad(cy-5,cy+5,[[0,'#fff8d6'],[1,'#ffd24c']]),stroke:'#101422',strokeWidth:1.6,shadow:false});
    return;
   }
-  // Warp Zone welcome banner (or any scrolling world sign).
-  const centerX=x+text.length*4,padX=10;
+  // Warp Zone welcome banner: NES places the 21-char string at middlePipeCenter - 80, so x + 80 centers symmetrically over the warp pipes!
+  const centerX=trimmed==='WELCOME TO WARP ZONE!'?x+80:x+text.length*4,padX=11;
   c.save();c.font=`900 8.2px ${DISPLAY_FONT}`;const w=c.measureText(trimmed).width+padX*2;c.restore();
   c.save();c.shadowColor='rgba(0,0,0,0.45)';c.shadowBlur=6;c.shadowOffsetY=2;
   this.roundedRect(centerX-w/2,y-4,w,17,6);c.fillStyle='rgba(12,17,30,0.78)';c.fill();c.restore();
