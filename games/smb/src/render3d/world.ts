@@ -550,7 +550,8 @@ export class World{
    }
   }
   const theme=s.area.theme;for(const p of this.pools.values())p.begin();this.trunkRuns.clear();this.mushStemCells.clear();
-  const c0=Math.floor(camPx/16)-2,c1=c0+21,minPx=(c0-1)*16,maxPx=(c1+1)*16;
+  // Keep 6 columns left of viewport active so tall platforms/mushroom caps keep casting smooth upper-left sun shadows onto visible stalks & ground.
+  const camCol=Math.floor(camPx/16),c0=camCol-6,c1=camCol+19,minPx=(c0-1)*16,maxPx=(c1+1)*16;
   // Off-grid pieces (castle stone in 4-4 / 8-4, seabed, trunks, mushroom stems, ...) are drawn over the grid like the 2D picture: a piece covers the
   // grid tile of its cell. Interactive pieces bump with their cell.
   // Reuse per-frame collections instead of cloning the full ~3,000-entry s.tiles Map every frame (eliminates ~20 MB/s GC churn & GC freezes!).

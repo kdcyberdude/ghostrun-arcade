@@ -72,3 +72,23 @@ test('all instanced grass/snow overhang shadow shaders apply instanceMatrix',()=
   assert.match(chunk,/#ifdef USE_INSTANCING[\s\S]*instanceMatrix/);
  }
 });
+
+test('directional shadow frustum covers the entire visible playfield across every biome sunDir',()=>{
+ const src=fs.readFileSync(new URL('../src/render3d/atmosphere.ts',import.meta.url),'utf8');
+ const m=src.match(/sc\.left=([-\d.]+);sc\.right=([-\d.]+);sc\.top=([-\d.]+);sc\.bottom=([-\d.]+);/);
+ assert.ok(m,'expected directional shadow frustum bounds in atmosphere.ts');
+ const [left,right,top,bottom]=m.slice(1).map(Number);
+ const dirs=[...src.matchAll(/sunDir:\[([-\d.]+),([-\d.]+),([-\d.]+)\]/g)].map(r=>[+r[1],+r[2],+r[3]] as const);
+ assert.ok(dirs.length>=9,'expected all 9 biome sunDir vectors');
+ for(const [dx,dy,dz] of dirs){
+  const sc=new THREE.OrthographicCamera(left,right,top,bottom,1,95);
+  const target=new THREE.Vector3(0,4,0);
+  sc.position.copy(target).addScaledVector(new THREE.Vector3(dx,dy,dz).normalize(),40);
+  sc.lookAt(target);sc.updateMatrixWorld(true);sc.matrixWorldInverse.copy(sc.matrixWorld).invert();
+  const pv=new THREE.Matrix4().multiplyMatrices(sc.projectionMatrix,sc.matrixWorldInverse);
+  for(const x of [-8.5,8.5])for(const y of [0,15])for(const z of [-1.5,1.5]){
+   const p=new THREE.Vector3(x,y,z).applyMatrix4(pv);
+   assert.ok(Math.abs(p.x)<=1&&Math.abs(p.y)<=1,`sunDir [${dx},${dy},${dz}] clips (${x},${y},${z}) at ndc=(${p.x.toFixed(3)},${p.y.toFixed(3)})`);
+  }
+ }
+});

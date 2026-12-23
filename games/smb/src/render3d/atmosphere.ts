@@ -730,7 +730,9 @@ export class Atmosphere{
     this.pmrem=undefined;this.fallbackEnv=null;this.scene.environment=null;
    }
   }
-  this.sun.castShadow=true;const sc=this.sun.shadow.camera;sc.left=-10.5;sc.right=10.5;sc.top=10.5;sc.bottom=-5.5;sc.near=1;sc.far=95;
+  // Rotated directional shadow frustum must cover all 8 corners of the visible 16x15 playfield across all 9 biome sunDir angles
+  // (global projected bounds: x in [-9.84, 8.94], y in [-9.84, 14.05] around target y=4) so shadows never clip diagonally at screen edges!
+  this.sun.castShadow=true;const sc=this.sun.shadow.camera;sc.left=-11;sc.right=11;sc.top=15;sc.bottom=-11;sc.near=1;sc.far=95;
   this.sun.shadow.bias=-0.0004;this.sun.shadow.normalBias=0.03;this.sun.shadow.radius=3;
   this.scene.add(this.sun,this.sun.target,this.hemi);
   this.build(width,height);
@@ -954,7 +956,7 @@ export class Atmosphere{
 
  place(camPx:number){
   const cx=(camPx+128)/16;this.camera.position.set(cx,TARGET_Y+DIST*Math.sin(PITCH),DIST*Math.cos(PITCH));this.camera.lookAt(cx,TARGET_Y,0);
-  const texel=21/this.sun.shadow.mapSize.x,sx=Math.round(cx/texel)*texel;
+  const texel=22/this.sun.shadow.mapSize.x,sx=Math.round(cx/texel)*texel;
   this.sun.target.position.set(sx,4,0);this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunDir,40);this.sun.target.updateMatrixWorld();
  }
 
