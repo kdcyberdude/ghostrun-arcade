@@ -1107,68 +1107,86 @@ body:not(.playing) #playbar {
   pointer-events: none;
 }
 
-/* ---------- Touch Controls ---------- */
-#touch {
-  position: absolute;
-  z-index: 3;
-  left: 18px;
-  right: 18px;
-  bottom: max(76px, env(safe-area-inset-bottom));
+/* ---------- Touch Device Notice (controller or keyboard required) ---------- */
+#touch-notice {
+  position: fixed;
+  z-index: 6;
+  left: 50%;
+  bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
+  transform: translateX(-50%);
   display: none;
-  justify-content: space-between;
-  align-items: end;
-  pointer-events: none;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px 9px 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(12, 18, 28, 0.84);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: rgba(242, 246, 252, 0.94);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  max-width: calc(100vw - 28px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  pointer-events: auto;
   user-select: none;
   -webkit-user-select: none;
-  touch-action: none;
 }
 
-#touch button {
-  pointer-events: auto;
-  border: 1px solid rgba(255, 255, 255, 0.34);
-  background: rgba(20, 32, 42, 0.78);
-  backdrop-filter: blur(8px);
-  height: 54px;
-  width: 54px;
-  border-radius: 12px;
-  font-size: 23px;
-  color: #fff;
-  touch-action: none;
+#touch-notice[hidden],
+body.has-controller #touch-notice,
+body.has-keyboard #touch-notice,
+body.has-controller .touch-lobby-pill,
+body.has-keyboard .touch-lobby-pill {
+  display: none !important;
 }
 
-.dpad {
+.touch-lobby-pill {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 201, 76, 0.34);
+  background: rgba(12, 18, 28, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: rgba(244, 247, 252, 0.94);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.touch-notice-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f5c94c;
+  box-shadow: 0 0 8px rgba(245, 201, 76, 0.65);
+  flex: 0 0 auto;
+}
+
+#touch-notice-dismiss {
+  border: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(235, 242, 252, 0.78);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 11px;
+  line-height: 1;
   display: grid;
-  grid-template-columns: repeat(3, 48px);
-  grid-template-rows: repeat(2, 48px);
-  gap: 4px;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  flex: 0 0 auto;
 }
 
-.dpad button {
-  width: 48px !important;
-  height: 48px !important;
-}
-
-.dpad [data-button="up"] { grid-column: 2; }
-.dpad [data-button="left"] { grid-column: 1; grid-row: 2; }
-.dpad [data-button="down"] { grid-column: 2; grid-row: 2; }
-.dpad [data-button="right"] { grid-column: 3; grid-row: 2; }
-
-.action-pad {
-  display: flex;
-  gap: 12px;
-  align-items: end;
-}
-
-.action-pad [data-button="a"] {
-  background: rgba(255, 71, 54, 0.86);
+#touch-notice-dismiss:hover {
+  background: rgba(255, 255, 255, 0.16);
   color: #fff;
-  margin-bottom: 22px;
-}
-
-.action-pad small {
-  display: block;
-  font-size: 7px;
-  letter-spacing: 1px;
 }
 
 /* ---------- Dialogs (Settings & All 32 Levels) ---------- */
@@ -1568,7 +1586,9 @@ body:not(.playing) #fps {
 
 /* ---------- Responsive ---------- */
 @media (pointer: coarse) {
-  .playing #touch { display: flex; }
+  body:not(.has-controller):not(.has-keyboard) #quick-controls { display: none; }
+  body:not(.has-controller):not(.has-keyboard) .touch-lobby-pill { display: inline-flex; }
+  body.playing #touch-notice { display: inline-flex; bottom: max(74px, calc(env(safe-area-inset-bottom) + 68px)); }
   .playing #playbar #status { display: none; }
   .playing.idle #playbar,
   .playing.idle .topbar { opacity: 1; pointer-events: auto; }
@@ -1577,6 +1597,7 @@ body:not(.playing) #fps {
 }
 
 @media (pointer: coarse) and (orientation: landscape) {
+  body.playing #touch-notice { bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px)); }
   #playbar { left: auto; right: 18px; transform: none; padding: 4px; gap: 0; }
   #playbar button { font-size: 0; width: 44px; height: 44px; padding: 0; }
   #playbar button::before { font-size: 19px; }

@@ -128,6 +128,7 @@
 
         <div class="hero-footnote">
           <button id="quick-controls" type="button" class="quick-keys">← → Move · Space Jump · Shift Run</button>
+          <span id="lobby-touch-note" class="touch-lobby-pill"><span class="touch-notice-dot" aria-hidden="true"></span><span>Connect a controller or keyboard to play</span></span>
           <span id="lobby-gamepad" class="gamepad-pill" hidden><span class="gamepad-dot" aria-hidden="true"></span><span id="lobby-gamepad-text">Controller ready · Press Start</span></span>
           <span class="footnote-sep" aria-hidden="true">·</span>
           <span class="launch-note">No download · Early preview</span>
@@ -186,17 +187,10 @@
     <span id="status" role="status">Loading game…</span>
   </nav>
 
-  <div id="touch" aria-label="Touch controls">
-    <div class="dpad">
-      <button type="button" data-button="up" aria-label="Up">↑</button>
-      <button type="button" data-button="left" aria-label="Move left">←</button>
-      <button type="button" data-button="down" aria-label="Enter pipe">↓</button>
-      <button type="button" data-button="right" aria-label="Move right">→</button>
-    </div>
-    <div class="action-pad">
-      <button type="button" data-button="b" aria-label="Run or fire">B<small>RUN</small></button>
-      <button type="button" data-button="a" aria-label="Jump or swim">A<small>JUMP</small></button>
-    </div>
+  <div id="touch-notice" role="status" aria-live="polite">
+    <span class="touch-notice-dot" aria-hidden="true"></span>
+    <span>Connect a controller or keyboard to play</span>
+    <button id="touch-notice-dismiss" type="button" aria-label="Dismiss notice">✕</button>
   </div>
 
   <div id="toast" role="status" hidden></div>

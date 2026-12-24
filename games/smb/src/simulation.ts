@@ -363,7 +363,7 @@ export class Simulation {
   this.lagFramesPending=0;this.lagFrameGlitch=false;
   this.victoryScrollFraction=0;this.continueWorld=0;this.titleDemo=undefined;this.titleReturn=undefined;this.loseLife=false;
   this.nativeStartup=undefined;this.coldStartup=undefined;this.nativeStartupPicture.reset();this.random=new NativeRandom();this.intervalControl=20;
-  this.frame=0;this.timerBank=new NativeTimerBank();this.timerBank.set(0x09,0x18,-1);this.nativeTopScore=0;this.nativeJoypadMask=0;this.padBits=0;this.sprite0KeptFrame=-1;this.playerColorsFrame=-1;this.warpTextRow={frame:-1,offset:0};this.lifeRow=0;this.lifeFrozen=0;this.lifeIntro=undefined;this.timeUpDeath=false;this.lateDeath=false;this.offscreenDeathRows=0;this.firebarDeathFrame=0;this.deathMove=undefined;this.playerAnimNmiTimer=0;this.playerAnimNmiCtrl=0;this.lastJumpFallForce=0.5625;this.scrollCrossCamera=0;this.slotCamera=0;this.marioMotion=1;this.firebarMarioScreenX=0;this.flagAwardFrame=-1;this.flagScrollLocked=true;this.placedBankFrame=-1;this.nativeBankItemFrame=-1;this.slotScroll=false;this.jumpArc=false;this.springPrevA=false;this.swimDirection=0;this.swimMovingDir=0;this.bounceGravity=0.5625;this.springPinX=0;this.springPinY=0;this.springLaunchSpeed=0;this.waterCollisionPose=undefined;this.water=new NativeWater();this.paletteClock.buffer1.data.fill(0);this.offscreenPitDeath=false;this.offscreenLavaDeath=false;this.colorRotationPending=false;this.graphicsBuffer1=false;this.wallSpeed=undefined;this.wallSide=undefined;this.wallBackOut=false;this.sidePipeContact=undefined;this.swimPull=0;this.headBumped=false;this.deathLoad=undefined;this.levelLoad=undefined;this.warpHudLevel=undefined;this.nativeGameOver=undefined;this.gameOverDispatch=false;this.levelIndex=0;this.lives=3;this.score=0;this.pendingScore=[];this.coins=0;this.currentPlayer=0;this.checkpoint=false;this.introFromGameover=false;
+  this.frame=0;this.timerBank=new NativeTimerBank();this.timerBank.set(0x09,0x18,-1);this.nativeTopScore=0;this.nativeJoypadMask=0;this.padBits=0;this.sprite0KeptFrame=-1;this.playerColorsFrame=-1;this.warpTextRow={frame:-1,offset:0};this.lifeRow=0;this.lifeFrozen=0;this.lifeIntro=undefined;this.timeUpDeath=false;this.lateDeath=false;this.offscreenDeathRows=0;this.firebarDeathFrame=0;this.deathMove=undefined;this.playerAnimNmiTimer=0;this.playerAnimNmiCtrl=0;this.lastJumpFallForce=0.5625;this.scrollCrossCamera=0;this.slotCamera=0;this.marioMotion=1;this.firebarMarioScreenX=0;this.flagAwardFrame=-1;this.flagScrollLocked=true;this.placedBankFrame=-1;this.nativeBankItemFrame=-1;this.slotScroll=false;this.jumpArc=false;this.springPrevA=false;this.swimDirection=0;this.swimMovingDir=0;this.bounceGravity=0.5625;this.springPinX=0;this.springPinY=0;this.springLaunchSpeed=0;this.waterCollisionPose=undefined;this.water=new NativeWater();this.paletteClock.buffer1.data.fill(0);this.offscreenPitDeath=false;this.offscreenLavaDeath=false;this.colorRotationPending=false;this.graphicsBuffer1=false;this.wallSpeed=undefined;this.wallSide=undefined;this.wallBackOut=false;this.sidePipeContact=undefined;this.swimPull=0;this.headBumped=false;this.deathLoad=undefined;this.levelLoad=undefined;this.warpHudLevel=undefined;this.minusWorld=false;this.nativeGameOver=undefined;this.gameOverDispatch=false;this.levelIndex=0;this.lives=3;this.score=0;this.pendingScore=[];this.coins=0;this.currentPlayer=0;this.checkpoint=false;this.introFromGameover=false;
   this.activatedCheckpointArea=undefined;
   this.nativeEndLevelMusic=emptyNativeEndLevelMusic();this.soundQueues.fill(0);this.soundRam.fill(0);this.flagpoleSoundQueue=0;
   this.slots=[0,1].map(()=>({level:0,lives:3,score:0,coins:0,size:0,checkpoint:false}));this.previous.clear();this.inputs=[new Set(),new Set()];this.events=[];this.paused=false;this.pauseCooldown=0;
@@ -945,7 +945,29 @@ export class Simulation {
    this.enemies=this.enemies.filter(e=>e.kind!=='piranha'||!this.holdsNativeSlot(e));
   }
   const pipe=this.matchingPipe(b,poseGrounded);
-  if(pipe){const down=pipe.direction==='down',side=pipe.direction==='right',up=pipe.direction==='up';this.playerBackgroundPriority=true;this.phase='pipe';this.phaseFrame=0;this.destination={area:pipe.to,sourceX:pipe.nativeSourceX??pipe.x,level:pipe.targetLevel,spawn:pipe.spawn,camera:pipe.camera,direction:pipe.direction,frames:(p.size===0?pipe.smallPlayerRoomEntry?.transitionFrames:undefined)??pipe.transitionFrames??64,smallPlayerRoomPreviewFrames:pipe.smallPlayerRoomPreviewFrames,smallPlayerRoomEntry:p.size===0?pipe.smallPlayerRoomEntry:undefined,ordinaryEnemyFrontier:pipe.ordinaryEnemyFrontier,returnCloudOffsetX:pipe.returnCloudOffsetX,riseFrames:pipe.riseFrames};this.pipeLoad=pipe.targetLevel?this.beginNativeWarp(pipe.targetLevel):this.nativePipeTarget(this.destination);this.pipeTimer=down?0x30:side?(this.camera+this.areaControls.origin*16<256?0xa0:0x34):0;if(up)p.vx=0;p.vy=0;this.emit('sfx_pipe');return;}
+  if(pipe){
+   const down=pipe.direction==='down',side=pipe.direction==='right',up=pipe.direction==='up';
+   const unactivated12Warp=Boolean(pipe.requiresWarpActivation&&!this.warpZoneActive&&this.level.id==='1-2'&&this.area.id==='area-2');
+   const minusLoop=this.minusWorld&&side&&pipe.to==='area-5';
+   this.playerBackgroundPriority=true;this.phase='pipe';this.phaseFrame=0;
+   if(unactivated12Warp){
+    // Authentic 1985 NES World 1-2 wall-clip Warp Zone behavior before ScrollLockObject_Warp writes destinations:
+    // Pipe 1 (x=2864) and Pipe 3 (x=2992) carry uninitialized $24 (World 36-1 = " -1" Minus World, endless 7-2 underwater loop);
+    // Pipe 2 (x=2928) carries $05 -> World 5-1.
+    const isMiddlePipe=pipe.x===2928;
+    const warpTarget=isMiddlePipe?'5-1':'-1';
+    this.destination={area:isMiddlePipe?'main':'area-4',sourceX:pipe.nativeSourceX??pipe.x,level:warpTarget,spawn:pipe.spawn,camera:0,direction:pipe.direction,frames:pipe.transitionFrames??40};
+    this.pipeLoad=isMiddlePipe?this.beginNativeWarp('5-1'):this.beginMinusWorldWarp();
+   }else if(minusLoop){
+    // Exit pipe of Minus World (7-2 underwater) loops seamlessly back to the start of Minus World forever, as on the NES.
+    this.destination={area:'area-4',sourceX:pipe.nativeSourceX??pipe.x,spawn:[40,32.875],camera:0,direction:pipe.direction,frames:pipe.transitionFrames??78};
+    this.pipeLoad=this.beginMinusWorldLoop();
+   }else{
+    this.destination={area:pipe.to,sourceX:pipe.nativeSourceX??pipe.x,level:pipe.targetLevel,spawn:pipe.spawn,camera:pipe.camera,direction:pipe.direction,frames:(p.size===0?pipe.smallPlayerRoomEntry?.transitionFrames:undefined)??pipe.transitionFrames??64,smallPlayerRoomPreviewFrames:pipe.smallPlayerRoomPreviewFrames,smallPlayerRoomEntry:p.size===0?pipe.smallPlayerRoomEntry:undefined,ordinaryEnemyFrontier:pipe.ordinaryEnemyFrontier,returnCloudOffsetX:pipe.returnCloudOffsetX,riseFrames:pipe.riseFrames};
+    this.pipeLoad=pipe.targetLevel?this.beginNativeWarp(pipe.targetLevel):this.nativePipeTarget(this.destination);
+   }
+   this.pipeTimer=down?0x30:side?(this.camera+this.areaControls.origin*16<256?0xa0:0x34):0;if(up)p.vx=0;p.vy=0;this.emit('sfx_pipe');return;
+  }
   this.updateMaze(oldX);this.nativeLoopCommand();
   const exit=this.area.exit;
   // Native axe contact (tests/native-axe-contact.test.ts): a foot inside the cell while not rising; x+13 stands for the right foot, the left side is kept loose so a remake 1-3 px ahead still reaches it.
@@ -961,7 +983,7 @@ export class Simulation {
  private matchingPipe(b:Set<Button>,poseGrounded:boolean){
   const p=this.player;
   for(const pipe of this.area.pipes??[]){
-   if(pipe.requiresWarpActivation&&!this.warpZoneActive)continue;
+   if(pipe.requiresWarpActivation&&!this.warpZoneActive&&!(this.level.id==='1-2'&&this.area.id==='area-2'))continue;
    const down=pipe.direction==='down'&&b.has('down')&&downPipeFooting(p)&&!downPipeLateralBlocks(poseGrounded,b)&&Math.abs(Math.floor(p.x)+8-pipe.x)<(pipe.entryHorizontalTolerance??5)&&Math.abs(p.y-pipe.y)<3;
    const nativeSide=[0x1c,0x6b].includes(this.tileAt(pipe.x,pipe.y-32));
    const side=pipe.direction==='right'&&(nativeSide?this.sidePipeContact===pipe.x:p.facing===1&&(this.area.autoWalk?b.has('right')&&Math.floor(p.x)+TRANSITIONS.autoWalkPipe.triggerOffset>=pipe.x:pipe.entryTriggerX!==undefined?(b.has('right')||p.vx>0||(this.wallSpeed??0)>0)&&p.grounded&&(Math.floor(p.x)>=pipe.entryTriggerX||(this.wallSpeed??0)>0&&Math.floor(p.x)+1>=pipe.entryTriggerX)&&Math.floor(p.x)<pipe.entryTriggerX+32:b.has('right')&&Math.abs(p.x+14-pipe.x)<3)&&Math.abs(p.y-pipe.y)<12);
@@ -4022,7 +4044,8 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   if(this.twoPlayer&&this.slots[1-this.currentPlayer].lives>0){
    this.currentPlayer=1-this.currentPlayer;const s=this.slots[this.currentPlayer];this.levelIndex=s.level;this.lives=s.lives;this.score=s.score;this.coins=s.coins;this.checkpoint=s.checkpoint;this.activatedCheckpointArea=s.checkpointArea;
   }
-  const target=this.level.areas.find(a=>a.id===(this.checkpoint?(this.activatedCheckpointArea??this.level.main):(this.level.respawnArea??this.level.main)))!,checkpoint=this.checkpoint?target.checkpoint:undefined;
+  const respawnAreaId=this.minusWorld?'area-4':(this.checkpoint?(this.activatedCheckpointArea??this.level.main):(this.level.respawnArea??this.level.main));
+  const target=this.level.areas.find(a=>a.id===respawnAreaId)!,checkpoint=this.checkpoint&&!this.minusWorld?target.checkpoint:undefined;
   // Native PlayerLoseLife/ContinueGame keeps the HUD timer digits ($07F8) through the lives screen; the area's time is loaded with the level on the engine-7 row (1-1 v2: 368 until 1147, 400 from 1149).
   this.fetchGameTimer=true;this.player.size=0;this.deathLoad={state:{...nativeLevelLoad(),engine:0,disable:1,columns:255,timer:this.screenTimer,timeUp:this.timeUpDeath},dispatch:true,held:this.nativeTimersStopped,area:target.id,spawn:checkpoint?.spawn,camera:checkpoint?.camera};this.phase='intro';this.phaseFrame=0;this.introLength=TRANSITIONS.introFrames;this.lifeIntro=newLifeIntro(this.timeUpDeath,true);this.timeUpDeath=false;
  }
@@ -4053,7 +4076,8 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
  private finishGameover(){
   if(!this.twoPlayer||this.slots[1-this.currentPlayer].lives<=0){this.restartToTitle();return;}
   this.currentPlayer=1-this.currentPlayer;const s=this.slots[this.currentPlayer];this.levelIndex=s.level;this.lives=s.lives;this.score=s.score;this.coins=s.coins;this.checkpoint=s.checkpoint;this.activatedCheckpointArea=s.checkpointArea;
-  const target=this.level.areas.find(a=>a.id===(this.checkpoint?(this.activatedCheckpointArea??this.level.main):(this.level.respawnArea??this.level.main)))!,checkpoint=this.checkpoint?target.checkpoint:undefined;
+  const respawnAreaId=this.minusWorld?'area-4':(this.checkpoint?(this.activatedCheckpointArea??this.level.main):(this.level.respawnArea??this.level.main));
+  const target=this.level.areas.find(a=>a.id===respawnAreaId)!,checkpoint=this.checkpoint&&!this.minusWorld?target.checkpoint:undefined;
   this.player.size=0;this.loadArea(target.id,checkpoint?.spawn,checkpoint?.camera,false,true);this.phase='intro';this.phaseFrame=0;this.introFromGameover=true;this.introLength=TRANSITIONS.introFrames;
  }
  private updateDeathLoad(){
@@ -4099,12 +4123,26 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   * the game timer is refetched and EventMusicQueue gets Silence; the sink is the ordinary $30-row VerticalPipeEntry, then the load shows the
   * new level's intermediate screen (a2a3dd81 1-2 RAM 5890: $0E 8 -> 3, $075F/$075C/$0760 0/1/2 -> 1/0/0, $0757 1, $FC $80, $06DE $30; RAM 5938 $06DE 0, $0772 3 -> 0; $07A0 counts the WORLD 2-1 screen from 5946). */
  /** The status bar keeps the source WORLD digits until InitializeArea blanks the screen (a2a3dd81 pictures 5891-5939 show WORLD 1-2 after the switch). */
- warpHudLevel?:string;get hudLevelId(){return this.warpHudLevel??this.level.id;}
+ warpHudLevel?:string;minusWorld=false;get hudLevelId(){return this.warpHudLevel??(this.minusWorld?' -1':this.level.id);}
  private beginNativeWarp(level:string){
   const index=this.levels.findIndex(l=>l.id===level);if(index<0)throw new Error(`Unmapped warp level ${level}`);
-  this.warpHudLevel=this.level.id;this.levelIndex=index;this.fetchGameTimer=true;this.checkpoint=false;this.activatedCheckpointArea=undefined;this.vineProgress.clear();this.soundQueues[3]=128;this.emit('command_silence');
+  this.minusWorld=false;this.warpHudLevel=this.level.id;this.levelIndex=index;this.fetchGameTimer=true;this.checkpoint=false;this.activatedCheckpointArea=undefined;this.vineProgress.clear();this.soundQueues[3]=128;this.emit('command_silence');
   const binding=nativeAreaBindings(this.level).bindings.find(b=>b.area===this.level.main);if(!binding)throw new Error(`Unbound warp level ${level}`);
   return {target:{area:this.level.main,spawn:this.level.areas.find(a=>a.id===this.level.main)!.spawn,direction:'level',frames:0},alternate:0,header:nativePhysicalAreas[binding.code].header[0],page:0,offset:binding.offset};
+ }
+ /** Authentic 1985 NES World -1 ("Minus World"): loads World 7-2's underwater stage (area-4) with blank world digit (" -1") and loops endlessly on exit. */
+ private beginMinusWorldWarp(){
+  const index=this.levels.findIndex(l=>l.id==='7-2');if(index<0)return this.beginNativeWarp('1-1');
+  this.warpHudLevel=this.level.id;this.minusWorld=true;this.levelIndex=index;this.fetchGameTimer=true;this.checkpoint=false;this.activatedCheckpointArea=undefined;this.vineProgress.clear();this.soundQueues[3]=128;this.emit('command_silence');
+  const binding=nativeAreaBindings(this.level).bindings.find(b=>b.area==='area-4')??nativeAreaBindings(this.level).bindings[0];
+  const waterArea=this.level.areas.find(a=>a.id==='area-4')!;
+  return {target:{area:'area-4',spawn:waterArea.spawn,direction:'level',frames:0},alternate:0,header:nativePhysicalAreas[binding.code].header[0],page:0,offset:binding.offset};
+ }
+ /** Endless Minus World loop: entering the exit pipe at the end of Minus World reloads 7-2 underwater (area-4) from the beginning. */
+ private beginMinusWorldLoop(){
+  const binding=nativeAreaBindings(this.level).bindings.find(b=>b.area==='area-4')??nativeAreaBindings(this.level).bindings[0];
+  const waterArea=this.level.areas.find(a=>a.id==='area-4')!;
+  return {target:{area:'area-4',spawn:waterArea.spawn,direction:'right',frames:0},alternate:0,header:nativePhysicalAreas[binding.code].header[0],page:0,offset:binding.offset};
  }
  private beginPipeAreaLoad(){
   const load=this.pipeLoad!,warp=Boolean(this.destination?.level);if(this.area.autoWalk){this.fetchGameTimer=true;this.soundQueues[3]=128;}
@@ -4165,7 +4203,7 @@ this.specialSlot5.claimVine(x*16,y*16);this.items=this.items.filter(i=>i.nativeP
   }
   if(this.level.id.endsWith('-3')){const w=Number(this.level.id[0]),req=[21,35,22,27,23,24,35,30][w-1]??99;this.hidden1UpFlag=this.coinTallyFor1Ups>=req;}
   this.coinTallyFor1Ups=0;
-  this.levelIndex++;this.fetchGameTimer=true;this.checkpoint=false;this.activatedCheckpointArea=undefined;this.phase='intro';this.phaseFrame=0;
+  this.minusWorld=false;this.levelIndex++;this.fetchGameTimer=true;this.checkpoint=false;this.activatedCheckpointArea=undefined;this.phase='intro';this.phaseFrame=0;
   // NextArea changes the logical destination before InitializeArea clears the retained physical scene.
   this.levelLoad={...nativeLevelLoad(),engine:victory?8:5,columns:255,...(!victory?{disable:1}:{})}; // the column byte still reads 255 from the end-of-level modes (2-1 entry after 1-4: 141 corpus runs)
   if(!victory){this.soundQueues[3]=128;const binding=nativeAreaBindings(this.level).bindings.find(b=>b.area===this.level.main);if(binding)this.pipeLoad={target:{area:this.level.main,spawn:this.level.areas.find(a=>a.id===this.level.main)!.spawn,direction:'level',frames:0},alternate:0,header:nativePhysicalAreas[binding.code].header[0],page:0,offset:binding.offset};}

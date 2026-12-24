@@ -427,7 +427,7 @@ export class Hud{
   const timeOn=!(screen&&s.nativeScreen!.engine<8)&&!s.onTitle&&s.phase!=='intro'&&s.phase!=='gameover'&&!s.vineEntryStage&&!s.area.autoWalk&&!s.entryTimerHidden&&!s.pipePreviewArea;
   if(hudOn)lines.push(`H|${player}|${s.hud.draw.score}|${s.hud.draw.coins}|${s.hudLevelId}|${timeOn?s.hud.draw.time:''}`);
   if(s.onTitle)lines.push(`T|${s.twoPlayer?1:0}|${s.topScoreText}|${-Math.floor(s.camera)}`);
-  if(screen?screen.message==='lives':s.phase==='intro'&&!introLoading)lines.push(`I|${s.level.id}|${s.lives}`);
+  if(screen?screen.message==='lives':s.phase==='intro'&&!introLoading)lines.push(`I|${s.hudLevelId}|${s.lives}`);
   if(screen?.message==='time-up')lines.push('U');
   if(over?over.text:!screen&&s.phase==='gameover'&&!s.gameoverClosing)lines.push(`G|${s.twoPlayer?player:''}`);
   const exit=s.area.exit;let rescue='';

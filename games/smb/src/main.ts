@@ -11,9 +11,9 @@ const viewParam=new URLSearchParams(location.search).get('view');
 const is3D=viewParam!=='2d'&&viewParam!=='orig';
 document.body.dataset.view=is3D?'3d':'2d';
 const sim=new Simulation(observedLevels());const view=is3D?new (await import('./render3d/index.js')).Renderer3D(canvas):new GameRenderer(canvas);const audio=new AudioEngine();
-const heldKeys=new Set<string>();const heldPointers=new Map<number,Button>();
+const heldKeys=new Set<string>();
 // Presses since the last game frame, so a tap shorter than one drawn frame still reaches the game.
-const tappedKeys=new Set<string>();const tappedPointers=new Set<Button>();
+const tappedKeys=new Set<string>();
 const gamepad=new GamepadController();let gamepadButtons:[Button[],Button[]]=[[],[]];const tappedGamepad:[Set<Button>,Set<Button>]=[new Set(),new Set()];let gamepadCount=0;
 let controlled=false;let muted=false;let loaded=false;let menuStart:{players:number;release:boolean}|undefined;
 const shell=new GameShell({pause:setPaused,isPaused:()=>sim.paused,clear:clearInput,restart:()=>{sim.reset();soundEvents();draw();},focus:()=>canvas.focus()});
@@ -99,12 +99,11 @@ function setQuality(choice:Tier){
  apply({...current,tier:choice});syncPickers();
  savePrefs(current);remember('quality',choice);
 }
-function clearInput(){heldKeys.clear();heldPointers.clear();tappedKeys.clear();tappedPointers.clear();gamepadButtons=[[],[]];tappedGamepad[0].clear();tappedGamepad[1].clear();gamepad.resetEdges();menuStart=undefined;}
+function clearInput(){heldKeys.clear();tappedKeys.clear();gamepadButtons=[[],[]];tappedGamepad[0].clear();tappedGamepad[1].clear();gamepad.resetEdges();menuStart=undefined;}
 function setPaused(paused:boolean){sim.paused=paused;audio.setPaused(paused);if(loaded)draw();}
 function heldButtons(player:number){
  const keys=Array.from(new Set([...heldKeys,...tappedKeys]),key=>keyMaps[player][key]).filter((button):button is Button=>button!==undefined);
- const active=sim.onTitle||!sim.twoPlayer?0:sim.currentPlayer;
- return [...new Set([...keys,...gamepadButtons[player],...tappedGamepad[player],...(player===active?[...heldPointers.values(),...tappedPointers]:[])])];
+ return [...new Set([...keys,...gamepadButtons[player],...tappedGamepad[player]])];
 }
 const eventAliases:Record<string,string>={silence:'command_silence',sfx_jump_small:'sfx_small_jump',sfx_jump_big:'sfx_big_jump',sfx_swim:'sfx_swim_stomp',sfx_stomp:'sfx_swim_stomp',sfx_pipe:'sfx_pipe_down_injury',sfx_powerup:'sfx_powerup_collected',sfx_kick:'sfx_enemy_smack',sfx_1up:'sfx_extra_life'};
 function soundEvents(){for(const raw of sim.events.splice(0)){const id=eventAliases[raw]??raw;if(id==='command_silence')audio.stopMusic();else if(id.startsWith('music_'))audio.playMusic(id);else if(id!=='pause'&&id!=='unpause')audio.effect(id);}audio.setPaused(sim.paused);}
@@ -113,7 +112,7 @@ let lastStatusText='',lastPausedState:boolean|null=null;
 function draw(){
  if(!sim.onTitle&&!shell.playing)shell.enterGame();
  view.render(sim);
- const nextStatus=sim.paused?(gamepadCount>0?'Paused · P, Enter, or Start to resume':'Paused · P or Enter to resume'):sim.onTitle?(gamepadCount>0?'Enter or Start · Tab or Select for 1P/2P':'Enter to start · Tab selects 1 or 2 players'):sim.phase==='intro'?`World ${sim.level.id} · Get ready`:sim.phase==='gameover'?'Game over · Enter to return to title':`${sim.currentPlayer?'Luigi':'Mario'} · ${sim.lives} lives · World ${sim.level.id}`;
+ const nextStatus=sim.paused?(gamepadCount>0?'Paused · P, Enter, or Start to resume':'Paused · P or Enter to resume'):sim.onTitle?(gamepadCount>0?'Enter or Start · Tab or Select for 1P/2P':'Enter to start · Tab selects 1 or 2 players'):sim.phase==='intro'?`World ${sim.hudLevelId.trim()} · Get ready`:sim.phase==='gameover'?'Game over · Enter to return to title':`${sim.currentPlayer?'Luigi':'Mario'} · ${sim.lives} lives · World ${sim.hudLevelId.trim()}`;
  if(nextStatus!==lastStatusText){status.textContent=nextStatus;lastStatusText=nextStatus;}
  if(sim.paused!==lastPausedState){pauseButton.textContent=sim.paused?'Resume · P':'Pause · P';pauseButton.setAttribute('aria-pressed',String(sim.paused));lastPausedState=sim.paused;}
 }
@@ -144,6 +143,7 @@ addEventListener('keydown',event=>{
  if(event.code==='KeyP'){pause();return;}
  if(event.code==='KeyM'){mute();void activate();return;}
  if(!mapped)return;
+ document.body.classList.add('has-keyboard');
  if(!shell.playing){if(keyMaps[0][event.code]==='start'||keyMaps[1][event.code]==='start')start();return;}
  void activate();heldKeys.add(event.code);tappedKeys.add(event.code);
 });
@@ -208,10 +208,8 @@ document.querySelector('#start')!.addEventListener('click',()=>start());
  }
 }
 document.querySelector('#pause')!.addEventListener('click',pause);document.querySelector('#mute')!.addEventListener('click',()=>{mute();void activate();});
-for(const button of document.querySelectorAll<HTMLButtonElement>('[data-button]')){
- button.addEventListener('pointerdown',event=>{event.preventDefault();if(shell.blocking)return;button.setPointerCapture(event.pointerId);heldPointers.set(event.pointerId,button.dataset.button as Button);tappedPointers.add(button.dataset.button as Button);void activate();});
- for(const event of['pointerup','pointercancel','lostpointercapture'])button.addEventListener(event,event=>heldPointers.delete((event as PointerEvent).pointerId));
-}
+const touchNotice=document.querySelector<HTMLElement>('#touch-notice');
+document.querySelector('#touch-notice-dismiss')?.addEventListener('click',()=>{if(touchNotice)touchNotice.hidden=true;});
 await view.load();loaded=true;resize();addEventListener('resize',resize);draw();
 // Development controllers receive rendered pixels and exact advancement accounting.
 // Privileged state is deliberately on a separate object, unavailable in production builds.
@@ -281,6 +279,7 @@ function pollGamepads(){
  const gp=gamepad.poll({twoPlayer:sim.twoPlayer,activePlayer:active,layout:shell.gamepadLayout});
  if(gp.connectedChanged){
   gamepadCount=gp.connected.length;
+  document.body.classList.toggle('has-controller',gamepadCount>0);
   shell.setGamepads(gp.connected);
   if(loaded){
    if(gp.newlyConnected.length>0)shell.notify(`Controller connected: ${formatGamepadName(gp.newlyConnected[0].id)}`);
@@ -338,7 +337,7 @@ function animate(now:number){
   }
   for(;accumulator>=dt&&steps<MAX_STEPS_PER_DRAW;steps++){
    sim.step(frameButtons(),1,heldButtons(1));
-   tappedKeys.clear();tappedPointers.clear();tappedGamepad[0].clear();tappedGamepad[1].clear();
+   tappedKeys.clear();tappedGamepad[0].clear();tappedGamepad[1].clear();
    accumulator-=dt;
   }
   accumulator=Math.min(accumulator,dt);

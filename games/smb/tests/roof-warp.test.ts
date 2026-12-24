@@ -48,11 +48,11 @@ test('ordinary roof movement activates the source warp column and clears live pl
  sim.reset(true);assert.equal(sim.warpZoneActive,false);assert.equal(sim.enemies.filter(e=>e.kind==='piranha'&&warpX.includes(e.x)).length,3);
 });
 
-test('down on a warp pipe before activation cannot change worlds',()=>{
+test('down on an unactivated 1-2 warp pipe enters the authentic NES Minus World (-1)',()=>{
  const all=observedLevels(),source=structuredClone(all.find(l=>l.id==='1-2')!);source.main='area-2';
  const area=source.areas.find(a=>a.id===source.main)!;area.spawn=[2984,160];area.camera=2784;area.entryFall=undefined;area.spawnVelocity=[0,0];
  const sim=new Simulation([source,...all.filter(l=>l.id!==source.id)]);sim.reset(true);sim.step(['down'],120);
- assert.equal(sim.level.id,'1-2');assert.equal(sim.phase,'play');assert.equal(sim.warpZoneActive,false);
+ assert.equal(sim.minusWorld,true);assert.equal(sim.hudLevelId,' -1');assert.equal(sim.level.id,'7-2');assert.equal(sim.warpZoneActive,false);
 });
 
 // The declared route inputs (data/warp-1-2-fixture-inputs.json; its hash was bound by earlier browser evidence, the routes themselves are unchanged
