@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {mergeGeometries,mergeVertices} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type {Part} from './kit.js';
 import type {FloorSupport} from './layout.js';
 import {toyUniforms} from './toy-uniforms.js';
@@ -20,6 +20,8 @@ const BASE = (import.meta.env?.BASE_URL ?? '/') + 'assets3d/diorama/';
 const loader = new THREE.TextureLoader();
 const gltfLoader = new GLTFLoader();
 const texCache = new Map<string, THREE.Texture>();
+const texLoadWaiters = new Map<string, (() => void)[]>();
+const packedTexCache = new Map<string, THREE.DataTexture>();
 const glbCache = new Map<string, Part[]>();
 let loadPromise: Promise<void> | null = null;
 
@@ -43,8 +45,24 @@ const CORE_FILES: [string, boolean, boolean][] = [
  ['prop_w1_tree.png', true, false],
  ['prop_w1_bush.png', true, false],
  ['prop_w1_tuft.png', true, false],
+ // Small biome masonry maps preloaded upfront so packed albedo+roughness textures build at boot (zero mid-gameplay canvas/upload stalls on level transitions!).
+ ['w2_seastone_albedo.jpg', true, true],
+ ['w2_seastone_normal.jpg', false, true],
+ ['w2_seastone_rough.jpg', false, true],
+ ['ug_brick_albedo.jpg', true, true],
+ ['ug_brick_normal.jpg', false, true],
+ ['ug_brick_rough.jpg', false, true],
+ ['castle_stone_albedo.jpg', true, true],
+ ['castle_stone_normal.jpg', false, true],
+ ['castle_stone_rough.jpg', false, true],
+ ['night_brick_albedo.jpg', true, true],
+ ['night_brick_normal.jpg', false, true],
+ ['night_brick_rough.jpg', false, true],
+ ['snow_brick_albedo.jpg', true, true],
+ ['snow_brick_normal.jpg', false, true],
+ ['snow_brick_rough.jpg', false, true],
 ];
-/** Non-Overworld biome panoramas, bricks, and props: loaded on-demand when that biome is entered so boot & World 1-1 save ~105 MB VRAM with zero visual difference! */
+/** Non-Overworld biome panoramas and props: loaded on-demand (or idle-prefetched in background). */
 const LAZY_FILE_META = new Map<string, [boolean, boolean]>([
  ['w2_bg_panorama.jpg', [true, true]],
  ['ug_bg_panorama.jpg', [true, true]],
@@ -54,21 +72,6 @@ const LAZY_FILE_META = new Map<string, [boolean, boolean]>([
  ['snow_twilight_bg_panorama.jpg', [true, true]],
  ['ocean_bg_panorama.jpg', [true, true]],
  ['dusk_bg_panorama.jpg', [true, true]],
- ['w2_seastone_albedo.jpg', [true, true]],
- ['w2_seastone_normal.jpg', [false, true]],
- ['w2_seastone_rough.jpg', [false, true]],
- ['ug_brick_albedo.jpg', [true, true]],
- ['ug_brick_normal.jpg', [false, true]],
- ['ug_brick_rough.jpg', [false, true]],
- ['castle_stone_albedo.jpg', [true, true]],
- ['castle_stone_normal.jpg', [false, true]],
- ['castle_stone_rough.jpg', [false, true]],
- ['night_brick_albedo.jpg', [true, true]],
- ['night_brick_normal.jpg', [false, true]],
- ['night_brick_rough.jpg', [false, true]],
- ['snow_brick_albedo.jpg', [true, true]],
- ['snow_brick_normal.jpg', [false, true]],
- ['snow_brick_rough.jpg', [false, true]],
  ['prop_w2_coral_pink.png', [true, false]],
  ['prop_w2_kelp.png', [true, false]],
  ['prop_w2_tubes_yellow.png', [true, false]],
@@ -98,6 +101,11 @@ function loadTex(file: string, srgb: boolean, repeat: boolean): Promise<void> {
    BASE + file,
    tex => {
     tex.needsUpdate = true;
+    const ws = texLoadWaiters.get(file);
+    if (ws) {
+     texLoadWaiters.delete(file);
+     for (const fn of ws) fn();
+    }
     resolve();
    },
    undefined,
@@ -106,11 +114,96 @@ function loadTex(file: string, srgb: boolean, repeat: boolean): Promise<void> {
   t.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   t.wrapT = repeat && !file.includes('_bg_panorama') ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  // Camera-facing panoramas & flat sprite cards never benefit from 8x anisotropic filtering (avoiding 8-tap CPU/iGPU overdraw across 100% of screen!).
-  t.anisotropy = (file.includes('_bg_panorama') || file.startsWith('prop_')) ? 1 : 8;
+  // Camera-facing panoramas & flat sprite cards never benefit from anisotropy; front-facing bricks need at most 2x.
+  t.anisotropy = (file.includes('_bg_panorama') || file.startsWith('prop_')) ? 1 : 2;
   t.userData.sharedTex = true;
   texCache.set(file, t);
  });
+}
+
+function whenTexReady(file: string, cb: () => void): void {
+ const t = getDioramaTex(file);
+ const img = t?.image as HTMLImageElement | undefined;
+ if (img && img.complete && img.naturalWidth > 0) {
+  cb();
+  return;
+ }
+ let list = texLoadWaiters.get(file);
+ if (!list) {
+  list = [];
+  texLoadWaiters.set(file, list);
+ }
+ list.push(cb);
+}
+
+/** Pack albedo RGB (sRGB) + roughness G (linear) into a single RGBA8 DataTexture (eliminates 1 full texture fetch/pixel with 0 premultiplication loss!).
+ *  Binds directly to `mat` once both images load so WebGL2 immutable texStorage2D never locks onto a 1x1 placeholder. */
+const packedWaiters = new Map<string, THREE.MeshStandardMaterial[]>();
+function bindPackedAlbedoRough(mat: THREE.MeshStandardMaterial, albFile: string, rghFile: string): boolean {
+ const alb = getDioramaTex(albFile);
+ const rgh = getDioramaTex(rghFile);
+ if (!alb || !rgh) return false;
+ const key = `${albFile}|${rghFile}`;
+ const existing = packedTexCache.get(key);
+ if (existing) {
+  mat.map = existing;
+  return true;
+ }
+ mat.map = alb; // temporary RGB while lazy image loads (alpha = 1.0 -> roughnessFactor = roughness)
+ let mats = packedWaiters.get(key);
+ const first = !mats;
+ if (!mats) {
+  mats = [];
+  packedWaiters.set(key, mats);
+ }
+ mats.push(mat);
+ if (!first) return true;
+
+ const tryPack = () => {
+  if (packedTexCache.has(key)) return;
+  const ai = alb.image as HTMLImageElement | undefined;
+  const ri = rgh.image as HTMLImageElement | undefined;
+  if (!ai || !ri || !ai.naturalWidth || !ri.naturalWidth) return;
+  const w = ai.naturalWidth, h = ai.naturalHeight;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+  ctx.drawImage(ai, 0, 0, w, h);
+  const aData = ctx.getImageData(0, 0, w, h).data;
+  ctx.drawImage(ri, 0, 0, w, h);
+  const rData = ctx.getImageData(0, 0, w, h).data;
+  const out = new Uint8Array(w * h * 4);
+  for (let i = 0; i < out.length; i += 4) {
+   out[i] = aData[i];
+   out[i + 1] = aData[i + 1];
+   out[i + 2] = aData[i + 2];
+   out[i + 3] = rData[i + 1];
+  }
+  const dt = new THREE.DataTexture(out, w, h, THREE.RGBAFormat);
+  dt.wrapS = alb.wrapS;
+  dt.wrapT = alb.wrapT;
+  dt.colorSpace = THREE.SRGBColorSpace;
+  dt.minFilter = THREE.LinearMipmapLinearFilter;
+  dt.magFilter = THREE.LinearFilter;
+  dt.generateMipmaps = true;
+  dt.flipY = true;
+  dt.anisotropy = 2;
+  dt.userData.sharedTex = true;
+  dt.needsUpdate = true;
+  packedTexCache.set(key, dt);
+  const list = packedWaiters.get(key);
+  if (list) {
+   packedWaiters.delete(key);
+   for (const m of list) {
+    m.map = dt;
+   }
+  }
+ };
+ whenTexReady(albFile, tryPack);
+ whenTexReady(rghFile, tryPack);
+ return true;
 }
 
 function loadHeroGlb(file: string): Promise<void> {
@@ -123,10 +216,12 @@ function loadHeroGlb(file: string): Promise<void> {
     gltf.scene.traverse(obj => {
      const m = obj as THREE.Mesh;
      if (!m.isMesh || !m.geometry) return;
-     m.geometry.userData.sharedKit = true;
+     const optGeo = m.geometry.index ? m.geometry : mergeVertices(m.geometry, 1e-4);
+     if (optGeo !== m.geometry) m.geometry.dispose();
+     optGeo.userData.sharedKit = true;
      const mats = Array.isArray(m.material) ? m.material : [m.material];
      const mat = mats[0] as THREE.MeshStandardMaterial;
-     parts.push({ geometry: m.geometry, material: mat, matrix: m.matrixWorld.clone() });
+     parts.push({ geometry: optGeo, material: mat, matrix: m.matrixWorld.clone() });
     });
     glbCache.set(file, parts);
     resolve();
@@ -166,9 +261,65 @@ vec3 invACES(vec3 y){
 }
 `;
 
+/** Strip provably invisible -Z back faces (or keep front+bevel only for 4-neighbor-surrounded interior wall bricks) and index vertices. */
+function optimizeBlockGeometry(src: THREE.BufferGeometry, mode: 'noBack' | 'frontOnly', computeTan = false): THREE.BufferGeometry {
+ const nonIdx = src.index ? src.toNonIndexed() : src;
+ const pos = nonIdx.attributes.position as THREE.BufferAttribute;
+ const triCount = Math.floor(pos.count / 3);
+ nonIdx.computeBoundingBox();
+ const bb = nonIdx.boundingBox!;
+ const zSpan = Math.max(1e-4, bb.max.z - bb.min.z);
+ const backCutZ = bb.min.z + zSpan * 0.16;
+ const frontCutZ = bb.max.z - zSpan * 0.16;
+ const keepTris: number[] = [];
+ for (let t = 0; t < triCount; t++) {
+  const i0 = t * 3, i1 = i0 + 1, i2 = i0 + 2;
+  const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
+  const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
+  const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
+  const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+  const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+  const nx = uy * vz - uz * vy;
+  const ny = uz * vx - ux * vz;
+  const nz = ux * vy - uy * vx;
+  const len = Math.hypot(nx, ny, nz);
+  const nnz = len > 1e-8 ? nz / len : 0;
+  if (mode === 'noBack') {
+   if (nnz < -0.20 && z0 <= backCutZ && z1 <= backCutZ && z2 <= backCutZ) continue;
+  } else {
+   // Interior wall brick: top, bottom, left, right & back are 100% occluded by solid neighbors; keep ONLY triangles strictly on the front face + 4 front bevel borders!
+   if (nnz < -0.05) continue;
+   if (Math.min(z0, z1, z2) < frontCutZ) continue;
+  }
+  keepTris.push(t);
+ }
+ const out = new THREE.BufferGeometry();
+ const keepVerts = keepTris.length * 3;
+ for (const name of Object.keys(nonIdx.attributes)) {
+  const attr = nonIdx.attributes[name] as THREE.BufferAttribute;
+  const itemSize = attr.itemSize;
+  const arr = new (attr.array.constructor as Float32ArrayConstructor)(keepVerts * itemSize);
+  for (let k = 0; k < keepTris.length; k++) {
+   const srcOff = keepTris[k] * 3 * itemSize;
+   const dstOff = k * 3 * itemSize;
+   for (let j = 0; j < 3 * itemSize; j++) arr[dstOff + j] = attr.array[srcOff + j];
+  }
+  out.setAttribute(name, new THREE.BufferAttribute(arr, itemSize, attr.normalized));
+ }
+ if (nonIdx !== src) nonIdx.dispose();
+ const indexed = mergeVertices(out, 1e-4);
+ out.dispose();
+ if (computeTan && indexed.index && indexed.attributes.normal && indexed.attributes.uv) {
+  indexed.computeTangents();
+ }
+ indexed.userData.sharedKit = true;
+ return indexed;
+}
+
 // Cached shared geometries
 let sharedStairBox: THREE.BufferGeometry | null = null;
 let sharedFloatingBrickBox: THREE.BufferGeometry | null = null;
+let sharedInteriorBrickBox: THREE.BufferGeometry | null = null;
 let sharedFloatingStoneBox: THREE.BufferGeometry | null = null;
 let sharedSeamlessFloorBox: THREE.BufferGeometry | null = null;
 let sharedGroundBrickBodyBox: THREE.BufferGeometry | null = null;
@@ -178,41 +329,101 @@ let sharedStairShadowGeo: THREE.BufferGeometry | null = null;
 /** Gap-free pillowed staircase block (1.004 overlap removes all hairline black gaps between steps!). */
 function getStairBox() {
  if (!sharedStairBox) {
-  sharedStairBox = new RoundedBoxGeometry(1.004, 1.004, 1.0, 3, 0.048);
-  sharedStairBox.userData.sharedKit = true;
+  const raw = new RoundedBoxGeometry(1.004, 1.004, 1.0, 2, 0.048);
+  sharedStairBox = optimizeBlockGeometry(raw, 'noBack', true);
+  raw.dispose();
  }
  return sharedStairBox;
 }
 
+/** Exact 18-triangle, 16-vertex front-beveled tile for 4-neighbor-surrounded interior wall bricks (54x fewer tris than RoundedBox seg=4!).
+ *  Matches RoundedBoxGeometry(1.002, 1.002, 1.0, 4, 0.062) front face UVs (0.0499..0.9501 across [-0.439,+0.439]) and bevel normals! */
+function makeBeveledFrontGeo(size = 1.002, r = 0.062): THREE.BufferGeometry {
+ const h = size * 0.5, inner = h - r, zF = 0.5, zB = 0.5 - r * 0.293;
+ const xs = [-h, -inner, inner, h];
+ const ys = [-h, -inner, inner, h];
+ const us = [0.0, 0.0499, 0.9501, 1.0];
+ const pos = new Float32Array(16 * 3);
+ const nor = new Float32Array(16 * 3);
+ const uv = new Float32Array(16 * 2);
+ for (let iy = 0; iy < 4; iy++) {
+  for (let ix = 0; ix < 4; ix++) {
+   const idx = iy * 4 + ix;
+   const x = xs[ix], y = ys[iy];
+   const ex = ix === 0 ? -1 : ix === 3 ? 1 : 0;
+   const ey = iy === 0 ? -1 : iy === 3 ? 1 : 0;
+   const onEdge = ex !== 0 || ey !== 0;
+   pos[idx * 3] = x;
+   pos[idx * 3 + 1] = y;
+   pos[idx * 3 + 2] = onEdge ? zB : zF;
+   // Exact 45-degree bevel crest normal matching RoundedBoxGeometry at z = 0.4818
+   const nx = ex * 0.7071, ny = ey * 0.7071, nz = onEdge ? 0.7071 : 1.0;
+   const nl = Math.hypot(nx, ny, nz);
+   nor[idx * 3] = nx / nl;
+   nor[idx * 3 + 1] = ny / nl;
+   nor[idx * 3 + 2] = nz / nl;
+   uv[idx * 2] = us[ix] * 0.72 + 0.08;
+   uv[idx * 2 + 1] = us[iy] * 0.72 + 0.04;
+  }
+ }
+ const indices: number[] = [];
+ for (let iy = 0; iy < 3; iy++) {
+  for (let ix = 0; ix < 3; ix++) {
+   const a = iy * 4 + ix, b = a + 1, c = a + 4, d = c + 1;
+   indices.push(a, b, d, a, d, c);
+  }
+ }
+ const g = new THREE.BufferGeometry();
+ g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+ g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+ g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+ g.setIndex(indices);
+ g.computeTangents();
+ g.userData.sharedKit = true;
+ return g;
+}
+
 /** Pillowed 1x1x1 floating brick block with 0.72x UV scale -> exact Photo 1 chunky 3-course clay bricks! */
+function makeBrickBaseGeo() {
+ const g = new RoundedBoxGeometry(1.002, 1.002, 1.0, 1, 0.062);
+ const uv = g.attributes.uv;
+ for (let i = 0; i < uv.count; i++) {
+  // Offset cleanly so brick mortar never hugs the outer bevel edge as a dark outline!
+  uv.setXY(i, uv.getX(i) * 0.72 + 0.08, uv.getY(i) * 0.72 + 0.04);
+ }
+ uv.needsUpdate = true;
+ return g;
+}
 function getFloatingBrickBox() {
  if (!sharedFloatingBrickBox) {
-  const g = new RoundedBoxGeometry(1.002, 1.002, 1.0, 4, 0.062);
-  const uv = g.attributes.uv;
-  for (let i = 0; i < uv.count; i++) {
-   // Offset cleanly so brick mortar never hugs the outer bevel edge as a dark outline!
-   uv.setXY(i, uv.getX(i) * 0.72 + 0.08, uv.getY(i) * 0.72 + 0.04);
-  }
-  uv.needsUpdate = true;
-  g.userData.sharedKit = true;
-  sharedFloatingBrickBox = g;
+  const raw = makeBrickBaseGeo();
+  sharedFloatingBrickBox = optimizeBlockGeometry(raw, 'noBack', true);
+  raw.dispose();
  }
  return sharedFloatingBrickBox;
+}
+function getInteriorBrickBox() {
+ if (!sharedInteriorBrickBox) {
+  sharedInteriorBrickBox = makeBeveledFrontGeo(1.002, 0.062);
+ }
+ return sharedInteriorBrickBox;
 }
 
 /** Pillowed chiseled rounded-edge floating limestone block for World 2-2 platforms! */
 function getFloatingStoneBox() {
  if (!sharedFloatingStoneBox) {
-  sharedFloatingStoneBox = new RoundedBoxGeometry(1.002, 1.002, 1.0, 4, 0.068);
-  sharedFloatingStoneBox.userData.sharedKit = true;
+  const raw = new RoundedBoxGeometry(1.002, 1.002, 1.0, 2, 0.068);
+  sharedFloatingStoneBox = optimizeBlockGeometry(raw, 'noBack');
+  raw.dispose();
  }
  return sharedFloatingStoneBox;
 }
 
 function getSeamlessFloorBox() {
  if (!sharedSeamlessFloorBox) {
-  sharedSeamlessFloorBox = new THREE.BoxGeometry(1.002, 1.002, 1.0);
-  sharedSeamlessFloorBox.userData.sharedKit = true;
+  const raw = new THREE.BoxGeometry(1.002, 1.002, 1.0);
+  sharedSeamlessFloorBox = optimizeBlockGeometry(raw, 'noBack');
+  raw.dispose();
  }
  return sharedSeamlessFloorBox;
 }
@@ -220,9 +431,10 @@ function getSeamlessFloorBox() {
 /** Brick body strictly beneath the 3D overhanging grass cap (ends at y = +0.435 -> ZERO red-brown bleed through grass crease!). */
 function getGroundBrickBodyBox() {
  if (!sharedGroundBrickBodyBox) {
-  sharedGroundBrickBodyBox = new THREE.BoxGeometry(1.002, 0.938, 1.0);
-  sharedGroundBrickBodyBox.translate(0, -0.032, 0);
-  sharedGroundBrickBodyBox.userData.sharedKit = true;
+  const raw = new THREE.BoxGeometry(1.002, 0.938, 1.0);
+  raw.translate(0, -0.032, 0);
+  sharedGroundBrickBodyBox = optimizeBlockGeometry(raw, 'noBack');
+  raw.dispose();
  }
  return sharedGroundBrickBodyBox;
 }
@@ -231,12 +443,12 @@ function getGroundBrickBodyBox() {
  * Inject continuous World-Space Triplanar UV mapping (ZERO 1-tile grid seams!),
  * warm per-brick organic clay/stone variation, and matte top-face anti-glare!
  */
-function applyWorldSpaceMasonry(mat: THREE.MeshStandardMaterial, uvScale = 0.62, topDim = 0.74, tag = 'ws-brick') {
+function applyWorldSpaceMasonry(mat: THREE.MeshStandardMaterial, uvScale = 0.62, topDim = 0.74, tag = 'ws-brick', packedRough = false) {
  const prev = mat.onBeforeCompile;
  mat.onBeforeCompile = (sh, r) => {
   prev?.(sh, r);
   sh.vertexShader = sh.vertexShader
-   .replace('#include <common>', '#include <common>\nvarying vec3 vWsPos;\nvarying vec3 vWsNor;')
+   .replace('#include <common>', '#include <common>\nvarying vec2 vWsXY;\nvarying float vWsTopMul;')
    .replace(
     '#include <uv_vertex>',
     `#include <uv_vertex>
@@ -246,8 +458,8 @@ function applyWorldSpaceMasonry(mat: THREE.MeshStandardMaterial, uvScale = 0.62,
      mw4 = instanceMatrix * mw4;
      #endif
      vec3 mwP = (modelMatrix * mw4).xyz;
-     vWsPos = mwP;
-     vWsNor = normal;
+     vWsXY = mwP.xy;
+     vWsTopMul = mix(1.0, ${topDim.toFixed(3)}, smoothstep(0.45, 0.85, normal.y));
      vec3 an = abs(normal);
      vec2 wsUv = an.y > 0.5 ? mwP.xz : (an.x > 0.5 ? mwP.zy : mwP.xy);
      wsUv *= ${uvScale.toFixed(3)};
@@ -266,67 +478,81 @@ function applyWorldSpaceMasonry(mat: THREE.MeshStandardMaterial, uvScale = 0.62,
    .replace(
     '#include <common>',
     `#include <common>
-    varying vec3 vWsPos;
-    varying vec3 vWsNor;
+    varying vec2 vWsXY;
+    varying float vWsTopMul;
     float wsHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}`,
    )
    .replace(
     '#include <color_fragment>',
     `#include <color_fragment>
     // Handcrafted per-brick warm/cool clay & limestone tonal variation (Photo 1 & Photo 2!)
-    float bRow = floor(vWsPos.y * ${(uvScale * 4.0).toFixed(2)});
-    float bCol = floor(vWsPos.x * ${(uvScale * 3.0).toFixed(2)} + mod(bRow, 2.0) * 0.5);
+    float bRow = floor(vWsXY.y * ${(uvScale * 4.0).toFixed(2)});
+    float bCol = floor(vWsXY.x * ${(uvScale * 3.0).toFixed(2)} + mod(bRow, 2.0) * 0.5);
     float bVar = wsHash(vec2(bCol, bRow));
-    diffuseColor.rgb *= mix(vec3(0.90, 0.92, 0.94), vec3(1.09, 1.04, 0.97), bVar);
-    // Prevent flat upward horizontal faces from glaring pale white under overhead sun
-    float topM = smoothstep(0.45, 0.85, vWsNor.y);
-    diffuseColor.rgb *= mix(1.0, ${topDim.toFixed(3)}, topM);`,
+    diffuseColor.rgb *= mix(vec3(0.90, 0.92, 0.94), vec3(1.09, 1.04, 0.97), bVar) * vWsTopMul;`,
    );
+  if (packedRough) {
+   sh.fragmentShader = sh.fragmentShader.replace(
+    '#include <roughnessmap_fragment>',
+    `#include <roughnessmap_fragment>
+    roughnessFactor *= diffuseColor.a;`,
+   );
+  }
  };
  const prevKey = mat.customProgramCacheKey?.bind(mat);
- mat.customProgramCacheKey = () => (prevKey ? prevKey() + '|' : '') + tag;
+ mat.customProgramCacheKey = () => (prevKey ? prevKey() + '|' : '') + tag + (packedRough ? '-pr' : '');
  mat.needsUpdate = true;
 }
 
-/** Matte top-face anti-glare + subtle warm per-block variation + bottom-edge grounded AO on floating bricks & stairs! */
-function applyBlockPolishShader(mat: THREE.MeshStandardMaterial, topDim = 0.72, tag = 'blk-polish') {
+/** Matte top-face anti-glare + subtle warm per-block variation (hoisted to VS!) + bottom-edge grounded AO on floating bricks & stairs! */
+function applyBlockPolishShader(mat: THREE.MeshStandardMaterial, topDim = 0.72, tag = 'blk-polish', packedRough = false) {
  const prev = mat.onBeforeCompile;
  mat.onBeforeCompile = (sh, r) => {
   prev?.(sh, r);
   sh.vertexShader = sh.vertexShader
-   .replace('#include <common>', '#include <common>\nvarying vec3 vLocP;\nvarying vec3 vLocN;\nvarying vec3 vInstW;')
+   .replace(
+    '#include <common>',
+    `#include <common>
+    varying float vBlkMul;
+    varying float vLocPy;
+    float blkHashV(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}`,
+   )
    .replace(
     '#include <begin_vertex>',
     `#include <begin_vertex>
-    vLocP=position;vLocN=normal;
-    vec4 iw=vec4(0.0,0.0,0.0,1.0);
+    vLocPy = position.y;
+    vec4 iw = vec4(0.0, 0.0, 0.0, 1.0);
     #ifdef USE_INSTANCING
-    iw=instanceMatrix*iw;
+    iw = instanceMatrix * iw;
     #endif
-    vInstW=(modelMatrix*iw).xyz;`,
+    vec3 instW = (modelMatrix * iw).xyz;
+    float bv = blkHashV(floor(instW.xy + 0.5));
+    float topMask = smoothstep(0.45, 0.85, normal.y);
+    vBlkMul = mix(1.0, ${topDim.toFixed(3)}, topMask) * mix(0.93, 1.05, bv);`,
    );
   sh.fragmentShader = sh.fragmentShader
    .replace(
     '#include <common>',
     `#include <common>
-    varying vec3 vLocP;varying vec3 vLocN;varying vec3 vInstW;
-    float blkHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}`,
+    varying float vBlkMul;
+    varying float vLocPy;`,
    )
    .replace(
     '#include <color_fragment>',
     `#include <color_fragment>
-    float topMask = smoothstep(0.45, 0.85, vLocN.y);
-    diffuseColor.rgb *= mix(1.0, ${topDim.toFixed(3)}, topMask);
-    // Subtle per-block handcrafted clay variation so staircases never look copy-pasted
-    float bv = blkHash(floor(vInstW.xy + 0.5));
-    diffuseColor.rgb *= mix(0.93, 1.05, bv);
-    // Subtle Pixar grounded inter-block crevice AO along bottom rim
-    float botAo = mix(0.84, 1.0, smoothstep(-0.50, -0.20, vLocP.y));
-    diffuseColor.rgb *= botAo;`,
+    float botAo = mix(0.84, 1.0, smoothstep(-0.50, -0.20, vLocPy));
+    diffuseColor.rgb *= vBlkMul * botAo;`,
    );
+  if (packedRough) {
+   sh.fragmentShader = sh.fragmentShader.replace(
+    '#include <roughnessmap_fragment>',
+    `#include <roughnessmap_fragment>
+    roughnessFactor *= diffuseColor.a;`,
+   );
+  }
  };
  const prevKey = mat.customProgramCacheKey?.bind(mat);
- mat.customProgramCacheKey = () => (prevKey ? prevKey() + '|' : '') + tag;
+ mat.customProgramCacheKey = () => (prevKey ? prevKey() + '|' : '') + tag + (packedRough ? '-pr' : '');
  mat.needsUpdate = true;
 }
 
@@ -488,8 +714,9 @@ function mergePartsByMaterial(parts: Part[]): Part[] {
 let cachedDioramaUsedParts: Part[] | null = null;
 export function getDioramaUsedParts(): Part[] {
  if (cachedDioramaUsedParts) return cachedDioramaUsedParts;
- const bodyGeo = new RoundedBoxGeometry(1.002, 1.002, 1.0, 4, 0.062);
- bodyGeo.userData.sharedKit = true;
+ const rawBodyGeo = new RoundedBoxGeometry(1.002, 1.002, 1.0, 2, 0.062);
+ const bodyGeo = optimizeBlockGeometry(rawBodyGeo, 'noBack');
+ rawBodyGeo.dispose();
  const bodyMat = new THREE.MeshStandardMaterial({
   name: 'M_DioramaUsed',
   color: 0xb67b42,
@@ -878,12 +1105,13 @@ function getDioramaCoralPillarParts(variant: string): Part[] | undefined {
     );
   };
   m.customProgramCacheKey = () => 'dio-reef-pillar-v6';
-  return { geometry: p.geometry, material: m, matrix: p.matrix };
+  const optGeo = optimizeBlockGeometry(p.geometry, 'noBack');
+  return { geometry: optGeo, material: m, matrix: p.matrix };
  });
 }
 
 /** Build our real 3D chiseled pillowy mint-verdigris limestone block with world-space stone variety & mortar moss (Photo 2!) */
-function getDioramaW2StoneParts(): Part[] | undefined {
+function getDioramaW2StoneParts(frontOnly = false): Part[] | undefined {
  const raw = glbCache.get('w2_stone_brick_block.glb');
  const nor = getDioramaTex('w2_seastone_normal.jpg');
  const rgh = getDioramaTex('w2_seastone_rough.jpg');
@@ -948,7 +1176,8 @@ function getDioramaW2StoneParts(): Part[] | undefined {
     );
   };
   m.customProgramCacheKey = () => 'dio-w2-stone3d-v6';
-  return { geometry: p.geometry, material: m, matrix: p.matrix };
+  const optGeo = optimizeBlockGeometry(p.geometry, frontOnly ? 'frontOnly' : 'noBack');
+  return { geometry: optGeo, material: m, matrix: p.matrix };
  });
 }
 
@@ -1976,60 +2205,48 @@ function buildDioramaBlockParts(
 
  // W1 Overworld & World 8 Dusk: Terracotta brick floor, pillowed floating bricks, carved stairs & scalloped grass cap
  if (isW1 && name === 'block_ground') {
-  const alb = getDioramaTex('w1_brick_albedo.jpg');
   const nor = getDioramaTex('w1_brick_normal.jpg');
-  const rgh = getDioramaTex('w1_brick_rough.jpg');
-  if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
    name: isDusk ? 'M_DioramaDuskBrickFloor' : 'M_DioramaW1BrickFloor',
    color: isDusk ? 0xf2c8a8 : 0xffffff,
-   map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(1.75, 1.75),
-   roughnessMap: rgh,
    roughness: 0.96,
    metalness: 0.0,
    envMapIntensity: 0.36,
   });
-  applyWorldSpaceMasonry(mat, 0.62, 0.78, isDusk ? 'ws-dusk-brick-v1' : 'ws-w1-brick-v4');
+  if (!bindPackedAlbedoRough(mat, 'w1_brick_albedo.jpg', 'w1_brick_rough.jpg')) return undefined;
+  applyWorldSpaceMasonry(mat, 0.62, 0.78, isDusk ? 'ws-dusk-brick-v1' : 'ws-w1-brick-v4', true);
   return [{ geometry: getSeamlessFloorBox(), material: mat, matrix: I }];
  }
  if (isW1 && (name === 'block_brick' || name === 'block_wall')) {
-  const alb = getDioramaTex('w1_brick_albedo.jpg');
   const nor = getDioramaTex('w1_brick_normal.jpg');
-  const rgh = getDioramaTex('w1_brick_rough.jpg');
-  if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
    name: isDusk ? 'M_DioramaDuskBrickFloat' : 'M_DioramaW1BrickFloat',
    color: isDusk ? 0xf2c8a8 : 0xffffff,
-   map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(1.65, 1.65),
-   roughnessMap: rgh,
    roughness: 0.96,
    metalness: 0.0,
    envMapIntensity: 0.32,
   });
-  applyBlockPolishShader(mat, 0.70, isDusk ? 'dusk-float-brick-v1' : 'w1-float-brick-v4');
+  if (!bindPackedAlbedoRough(mat, 'w1_brick_albedo.jpg', 'w1_brick_rough.jpg')) return undefined;
+  applyBlockPolishShader(mat, 0.70, isDusk ? 'dusk-float-brick-v1' : 'w1-float-brick-v4', true);
   return [{ geometry: getFloatingBrickBox(), material: mat, matrix: I }];
  }
  if (isW1 && name === 'block_hard') {
-  const alb = getDioramaTex('w1_hard_albedo.jpg');
   const nor = getDioramaTex('w1_hard_normal.jpg');
-  const rgh = getDioramaTex('w1_hard_rough.jpg');
-  if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
    name: isDusk ? 'M_DioramaDuskHard' : 'M_DioramaW1Hard',
    color: isDusk ? 0xefc4a2 : 0xffffff,
-   map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(1.35, 1.35),
-   roughnessMap: rgh,
    roughness: 0.96,
    metalness: 0.0,
    envMapIntensity: 0.32,
   });
-  applyBlockPolishShader(mat, 0.72, isDusk ? 'dusk-hard-stair-v1' : 'w1-hard-stair-v4');
+  if (!bindPackedAlbedoRough(mat, 'w1_hard_albedo.jpg', 'w1_hard_rough.jpg')) return undefined;
+  applyBlockPolishShader(mat, 0.72, isDusk ? 'dusk-hard-stair-v1' : 'w1-hard-stair-v4', true);
   return [{ geometry: getStairBox(), material: mat, matrix: I }];
  }
  if (isW1 && name === 'block_ground_top') {
@@ -2040,95 +2257,83 @@ function buildDioramaBlockParts(
  if (isW2 && name.startsWith('deco_coral')) {
   return getDioramaCoralPillarParts(name);
  }
+ if (isW2 && name === 'block_seabed_interior') {
+  return getDioramaW2StoneParts(true);
+ }
  if (isW2 && (name === 'block_seabed_float' || name === 'block_seabed_water' || name === 'block_seabed' || name === 'block_ground' || name === 'block_ground_water' || name === 'block_brick' || name === 'block_wall')) {
-  return getDioramaW2StoneParts();
+  return getDioramaW2StoneParts(false);
  }
 
  // Underground Cavern (Photo 4): Chunky beveled blue-slate cavern masonry with subtle damp moss crevices
  if (isUg && (name === 'block_ground' || name === 'block_ground_ug')) {
-  const alb = getDioramaTex('ug_brick_albedo.jpg');
   const nor = getDioramaTex('ug_brick_normal.jpg');
-  const rgh = getDioramaTex('ug_brick_rough.jpg');
-  if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
    name: 'M_DioramaUgFloor',
    color: 0xf0f7ff,
-   map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(2.1, 2.1),
-   roughnessMap: rgh,
    roughness: 0.86,
    metalness: 0.04,
    envMapIntensity: 0.56,
    emissive: new THREE.Color(0x182e46),
    emissiveIntensity: 0.30,
   });
-  applyWorldSpaceMasonry(mat, 0.50, 0.90, 'ws-ug-brick-v2');
+  if (!bindPackedAlbedoRough(mat, 'ug_brick_albedo.jpg', 'ug_brick_rough.jpg')) return undefined;
+  applyWorldSpaceMasonry(mat, 0.50, 0.90, 'ws-ug-brick-v2', true);
   return [{ geometry: getSeamlessFloorBox(), material: mat, matrix: I }];
  }
- if (isUg && (name === 'block_brick' || name === 'block_brick_ug' || name === 'block_wall' || name === 'block_wall_ug' || name === 'block_hard' || name === 'block_hard_ug')) {
-  const alb = getDioramaTex('ug_brick_albedo.jpg');
+ if (isUg && (name === 'block_brick' || name === 'block_brick_ug' || name === 'block_brick_interior' || name === 'block_wall' || name === 'block_wall_ug' || name === 'block_hard' || name === 'block_hard_ug')) {
   const nor = getDioramaTex('ug_brick_normal.jpg');
-  const rgh = getDioramaTex('ug_brick_rough.jpg');
-  if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
    name: 'M_DioramaUgBlock',
    color: name.includes('hard') ? 0xdceafb : 0xf2f8ff,
-   map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(1.95, 1.95),
-   roughnessMap: rgh,
    roughness: 0.84,
    metalness: 0.05,
    envMapIntensity: 0.56,
    emissive: new THREE.Color(0x182e46),
    emissiveIntensity: 0.28,
   });
-  applyBlockPolishShader(mat, 0.88, 'ug-float-brick-v2');
-  return [{ geometry: name.includes('hard') ? getStairBox() : getFloatingBrickBox(), material: mat, matrix: I }];
+  if (!bindPackedAlbedoRough(mat, 'ug_brick_albedo.jpg', 'ug_brick_rough.jpg')) return undefined;
+  applyBlockPolishShader(mat, 0.88, 'ug-float-brick-v2', true);
+  const geo = name === 'block_brick_interior' ? getInteriorBrickBox() : name.includes('hard') ? getStairBox() : getFloatingBrickBox();
+  return [{ geometry: geo, material: mat, matrix: I }];
  }
 
  // Volcanic Gothic Castle (Photo 8): Chiseled charcoal-slate ashlar masonry with warm torch & lava underglow
  if (isCastle && (name === 'block_ground' || name === 'block_ground_castle' || name === 'block_wall' || name === 'block_wall_castle')) {
-  const alb = getDioramaTex('castle_stone_albedo.jpg');
   const nor = getDioramaTex('castle_stone_normal.jpg');
-  const rgh = getDioramaTex('castle_stone_rough.jpg');
-  if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
    name: 'M_DioramaCastleFloor',
    color: 0xf4f2f8,
-   map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(2.15, 2.15),
-   roughnessMap: rgh,
    roughness: 0.82,
    metalness: 0.06,
    envMapIntensity: 0.58,
    emissive: new THREE.Color(0x3a2012),
    emissiveIntensity: 0.28,
   });
-  applyWorldSpaceMasonry(mat, 0.46, 0.90, 'ws-castle-stone-v2');
+  if (!bindPackedAlbedoRough(mat, 'castle_stone_albedo.jpg', 'castle_stone_rough.jpg')) return undefined;
+  applyWorldSpaceMasonry(mat, 0.46, 0.90, 'ws-castle-stone-v2', true);
   return [{ geometry: getSeamlessFloorBox(), material: mat, matrix: I }];
  }
  if (isCastle && (name === 'block_brick' || name === 'block_brick_castle' || name === 'block_hard' || name === 'block_hard_castle')) {
-  const alb = getDioramaTex('castle_stone_albedo.jpg');
   const nor = getDioramaTex('castle_stone_normal.jpg');
-  const rgh = getDioramaTex('castle_stone_rough.jpg');
-  if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
    name: 'M_DioramaCastleBlock',
    color: 0xf6f4fa,
-   map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(2.0, 2.0),
-   roughnessMap: rgh,
    roughness: 0.80,
    metalness: 0.06,
    envMapIntensity: 0.58,
    emissive: new THREE.Color(0x3c2214),
    emissiveIntensity: 0.28,
   });
-  applyBlockPolishShader(mat, 0.88, 'castle-float-stone-v2');
+  if (!bindPackedAlbedoRough(mat, 'castle_stone_albedo.jpg', 'castle_stone_rough.jpg')) return undefined;
+  applyBlockPolishShader(mat, 0.88, 'castle-float-stone-v2', true);
   return [{ geometry: name.includes('hard') ? getStairBox() : getFloatingBrickBox(), material: mat, matrix: I }];
  }
 
@@ -2137,39 +2342,31 @@ function buildDioramaBlockParts(
   return getDioramaSnowTopParts('night');
  }
  if (isNight && (name === 'block_ground' || name === 'block_ground_snow')) {
-  const alb = getDioramaTex('night_brick_albedo.jpg');
   const nor = getDioramaTex('night_brick_normal.jpg');
-  const rgh = getDioramaTex('night_brick_rough.jpg');
-  if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
    name: 'M_DioramaNightFloor',
-   map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(1.75, 1.75),
-   roughnessMap: rgh,
    roughness: 0.90,
    metalness: 0.0,
    envMapIntensity: 0.42,
   });
-  applyWorldSpaceMasonry(mat, 0.56, 0.84, 'ws-night-brick-v1');
+  if (!bindPackedAlbedoRough(mat, 'night_brick_albedo.jpg', 'night_brick_rough.jpg')) return undefined;
+  applyWorldSpaceMasonry(mat, 0.56, 0.84, 'ws-night-brick-v1', true);
   return [{ geometry: getSeamlessFloorBox(), material: mat, matrix: I }];
  }
  if (isNight && (name === 'block_brick' || name === 'block_wall' || name === 'block_hard' || name === 'block_hard_snow')) {
-  const alb = getDioramaTex('night_brick_albedo.jpg');
   const nor = getDioramaTex('night_brick_normal.jpg');
-  const rgh = getDioramaTex('night_brick_rough.jpg');
-  if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
    name: 'M_DioramaNightBlock',
-   map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(1.65, 1.65),
-   roughnessMap: rgh,
    roughness: 0.88,
    metalness: 0.0,
    envMapIntensity: 0.44,
   });
-  applyBlockPolishShader(mat, 0.84, 'night-float-brick-v1');
+  if (!bindPackedAlbedoRough(mat, 'night_brick_albedo.jpg', 'night_brick_rough.jpg')) return undefined;
+  applyBlockPolishShader(mat, 0.84, 'night-float-brick-v1', true);
   return [{ geometry: name.includes('hard') ? getStairBox() : getFloatingBrickBox(), material: mat, matrix: I }];
  }
 
@@ -2178,39 +2375,31 @@ function buildDioramaBlockParts(
   return getDioramaSnowTopParts('snow');
  }
  if (isSnow && (name === 'block_ground' || name === 'block_ground_snow')) {
-  const alb = getDioramaTex('snow_brick_albedo.jpg');
   const nor = getDioramaTex('snow_brick_normal.jpg');
-  const rgh = getDioramaTex('snow_brick_rough.jpg');
-  if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
    name: 'M_DioramaSnowFloor',
-   map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(1.75, 1.75),
-   roughnessMap: rgh,
    roughness: 0.86,
    metalness: 0.0,
    envMapIntensity: 0.46,
   });
-  applyWorldSpaceMasonry(mat, 0.56, 0.86, 'ws-snow-brick-v1');
+  if (!bindPackedAlbedoRough(mat, 'snow_brick_albedo.jpg', 'snow_brick_rough.jpg')) return undefined;
+  applyWorldSpaceMasonry(mat, 0.56, 0.86, 'ws-snow-brick-v1', true);
   return [{ geometry: getSeamlessFloorBox(), material: mat, matrix: I }];
  }
  if (isSnow && (name === 'block_brick' || name === 'block_wall' || name === 'block_hard' || name === 'block_hard_snow')) {
-  const alb = getDioramaTex('snow_brick_albedo.jpg');
   const nor = getDioramaTex('snow_brick_normal.jpg');
-  const rgh = getDioramaTex('snow_brick_rough.jpg');
-  if (!alb) return undefined;
   const mat = new THREE.MeshStandardMaterial({
    name: 'M_DioramaSnowBlock',
-   map: alb,
    normalMap: nor,
    normalScale: new THREE.Vector2(1.65, 1.65),
-   roughnessMap: rgh,
    roughness: 0.86,
    metalness: 0.0,
    envMapIntensity: 0.46,
   });
-  applyBlockPolishShader(mat, 0.84, 'snow-float-brick-v1');
+  if (!bindPackedAlbedoRough(mat, 'snow_brick_albedo.jpg', 'snow_brick_rough.jpg')) return undefined;
+  applyBlockPolishShader(mat, 0.84, 'snow-float-brick-v1', true);
   return [{ geometry: name.includes('hard') ? getStairBox() : getFloatingBrickBox(), material: mat, matrix: I }];
  }
 
@@ -2478,6 +2667,7 @@ function getContactShadowTex() {
  ctx.fillStyle = gr;
  ctx.fillRect(0, 0, 64, 64);
  shadowTex = new THREE.CanvasTexture(c);
+ shadowTex.userData.sharedTex = true;
  return shadowTex;
 }
 
@@ -2495,6 +2685,7 @@ function getTealShadowTex() {
  ctx.fillStyle = gr;
  ctx.fillRect(0, 0, 64, 64);
  tealShadowTex = new THREE.CanvasTexture(c);
+ tealShadowTex.userData.sharedTex = true;
  return tealShadowTex;
 }
 

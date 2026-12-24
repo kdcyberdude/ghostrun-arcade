@@ -28,6 +28,15 @@ const rand=(seed:number)=>()=>{seed=(seed*1664525+1013904223)>>>0;return seed/42
 const PH_TEX_BASE=import.meta.env.BASE_URL+'assets3d/ph/tex/';
 const wallTexLoader=new THREE.TextureLoader();
 const wallTexCache=new Map<string,THREE.Texture>();
+const procBackdropTexCache=new Map<string,THREE.CanvasTexture>();
+function cachedCanvasTex(key:string,make:()=>HTMLCanvasElement):THREE.CanvasTexture{
+ let t=procBackdropTexCache.get(key);
+ if(t)return t;
+ t=new THREE.CanvasTexture(make());
+ t.userData.sharedTex=true;
+ procBackdropTexCache.set(key,t);
+ return t;
+}
 function getWallTex(file:string,srgb:boolean,rx:number,ry:number):THREE.Texture{
  const key=`${file}@${rx}x${ry}`;
  let t=wallTexCache.get(key);
@@ -406,21 +415,27 @@ function caveOrCastleBackdrop(kit:Kit|undefined,theme:string,x0:number,x1:number
   g.add(lavaRiver);
 
   // Subtle warm molten mist rising just above the lava river (never washing out the cool grey stonework!)
-  const gc=document.createElement('canvas');gc.width=8;gc.height=128;
-  const gctx=gc.getContext('2d')!,gr=gctx.createLinearGradient(0,0,0,128);
-  gr.addColorStop(0,'rgba(255,115,30,0)');gr.addColorStop(0.65,'rgba(255,95,20,0.16)');gr.addColorStop(1,'rgba(255,145,40,0.48)');
-  gctx.fillStyle=gr;gctx.fillRect(0,0,8,128);
-  const haze=new THREE.Mesh(new THREE.PlaneGeometry(w,6.5),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(gc),transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+  const hazeTex=cachedCanvasTex('castle_haze',()=>{
+   const gc=document.createElement('canvas');gc.width=8;gc.height=128;
+   const gctx=gc.getContext('2d')!,gr=gctx.createLinearGradient(0,0,0,128);
+   gr.addColorStop(0,'rgba(255,115,30,0)');gr.addColorStop(0.65,'rgba(255,95,20,0.16)');gr.addColorStop(1,'rgba(255,145,40,0.48)');
+   gctx.fillStyle=gr;gctx.fillRect(0,0,8,128);
+   return gc;
+  });
+  const haze=new THREE.Mesh(new THREE.PlaneGeometry(w,6.5),new THREE.MeshBasicMaterial({map:hazeTex,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
   haze.position.set((x0+x1)/2,2.6,-5.8);g.add(haze);
 
   // Dramatic dusty golden cathedral clerestory light shafts slanting through upper bays (Photo 8!)
-  const sc=document.createElement('canvas');sc.width=64;sc.height=256;
-  const sx=sc.getContext('2d')!,sgr=sx.createLinearGradient(0,0,0,256);
-  sgr.addColorStop(0,'rgba(255,224,172,0.34)');sgr.addColorStop(0.55,'rgba(255,180,108,0.12)');sgr.addColorStop(1,'rgba(255,140,60,0)');
-  sx.fillStyle=sgr;sx.fillRect(0,0,64,256);
-  const sfade=sx.createLinearGradient(0,0,64,0);sfade.addColorStop(0,'rgba(0,0,0,1)');sfade.addColorStop(0.5,'rgba(0,0,0,0)');sfade.addColorStop(1,'rgba(0,0,0,1)');
-  sx.globalCompositeOperation='destination-out';sx.fillStyle=sfade;sx.fillRect(0,0,64,256);
-  const shaftMat=new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(sc),transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,fog:false,opacity:0.46});
+  const shaftTex=cachedCanvasTex('castle_shaft',()=>{
+   const sc=document.createElement('canvas');sc.width=64;sc.height=256;
+   const sx=sc.getContext('2d')!,sgr=sx.createLinearGradient(0,0,0,256);
+   sgr.addColorStop(0,'rgba(255,224,172,0.34)');sgr.addColorStop(0.55,'rgba(255,180,108,0.12)');sgr.addColorStop(1,'rgba(255,140,60,0)');
+   sx.fillStyle=sgr;sx.fillRect(0,0,64,256);
+   const sfade=sx.createLinearGradient(0,0,64,0);sfade.addColorStop(0,'rgba(0,0,0,1)');sfade.addColorStop(0.5,'rgba(0,0,0,0)');sfade.addColorStop(1,'rgba(0,0,0,1)');
+   sx.globalCompositeOperation='destination-out';sx.fillStyle=sfade;sx.fillRect(0,0,64,256);
+   return sc;
+  });
+  const shaftMat=new THREE.MeshBasicMaterial({map:shaftTex,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,fog:false,opacity:0.46});
   for(let x=x0+4;x<x1;x+=15){
    const bm=new THREE.Mesh(new THREE.PlaneGeometry(3.4,13),shaftMat);
    bm.position.set(x,7.6,-5.6);bm.rotation.z=0.32;g.add(bm);
@@ -458,13 +473,16 @@ function caveOrCastleBackdrop(kit:Kit|undefined,theme:string,x0:number,x1:number
   });
 
   // Volumetric dusty golden sunlight beams pouring cleanly FROM under the ceiling masonry (never above HUD!)
-  const sc=document.createElement('canvas');sc.width=64;sc.height=256;
-  const sx=sc.getContext('2d')!,sgr=sx.createLinearGradient(0,0,0,256);
-  sgr.addColorStop(0,'rgba(255,236,184,0.58)');sgr.addColorStop(0.55,'rgba(255,214,150,0.20)');sgr.addColorStop(1,'rgba(255,200,130,0)');
-  sx.fillStyle=sgr;sx.fillRect(0,0,64,256);
-  const sfade=sx.createLinearGradient(0,0,64,0);sfade.addColorStop(0,'rgba(0,0,0,1)');sfade.addColorStop(0.5,'rgba(0,0,0,0)');sfade.addColorStop(1,'rgba(0,0,0,1)');
-  sx.globalCompositeOperation='destination-out';sx.fillStyle=sfade;sx.fillRect(0,0,64,256);
-  const beamMat=new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(sc),transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,fog:false,opacity:0.56});
+  const beamTex=cachedCanvasTex('ug_beam',()=>{
+   const sc=document.createElement('canvas');sc.width=64;sc.height=256;
+   const sx=sc.getContext('2d')!,sgr=sx.createLinearGradient(0,0,0,256);
+   sgr.addColorStop(0,'rgba(255,236,184,0.58)');sgr.addColorStop(0.55,'rgba(255,214,150,0.20)');sgr.addColorStop(1,'rgba(255,200,130,0)');
+   sx.fillStyle=sgr;sx.fillRect(0,0,64,256);
+   const sfade=sx.createLinearGradient(0,0,64,0);sfade.addColorStop(0,'rgba(0,0,0,1)');sfade.addColorStop(0.5,'rgba(0,0,0,0)');sfade.addColorStop(1,'rgba(0,0,0,1)');
+   sx.globalCompositeOperation='destination-out';sx.fillStyle=sfade;sx.fillRect(0,0,64,256);
+   return sc;
+  });
+  const beamMat=new THREE.MeshBasicMaterial({map:beamTex,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,fog:false,opacity:0.56});
   for(let x=x0+5;x<x1;x+=9.5+r()*7.5){
    const bm=new THREE.Mesh(new THREE.PlaneGeometry(2.5+r()*1.7,10.5),beamMat);
    bm.position.set(x,6.6,-2.8-r()*2.0);bm.rotation.z=0.22+r()*0.10;g.add(bm);
@@ -509,12 +527,15 @@ function underwaterToybox(kit:Kit|undefined,x0:number,x1:number):THREE.Group{
  g.add(ceiling);
 
  // Radiant fan-shaped sunlit volumetric god-rays piercing down from the water ceiling
- const c=document.createElement('canvas');c.width=64;c.height=256;const cx=c.getContext('2d')!,gr=cx.createLinearGradient(0,0,0,256);
- gr.addColorStop(0,'rgba(225,255,255,0.72)');gr.addColorStop(0.55,'rgba(145,238,255,0.28)');gr.addColorStop(1,'rgba(100,210,255,0)');
- cx.fillStyle=gr;cx.fillRect(0,0,64,256);
- const side=cx.createLinearGradient(0,0,64,0);side.addColorStop(0,'rgba(0,0,0,1)');side.addColorStop(0.5,'rgba(0,0,0,0)');side.addColorStop(1,'rgba(0,0,0,1)');
- cx.globalCompositeOperation='destination-out';cx.fillStyle=side;cx.fillRect(0,0,64,256);
- const ray=new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,fog:false,opacity:0.60});
+ const rayTex=cachedCanvasTex('water_ray',()=>{
+  const c=document.createElement('canvas');c.width=64;c.height=256;const cx=c.getContext('2d')!,gr=cx.createLinearGradient(0,0,0,256);
+  gr.addColorStop(0,'rgba(225,255,255,0.72)');gr.addColorStop(0.55,'rgba(145,238,255,0.28)');gr.addColorStop(1,'rgba(100,210,255,0)');
+  cx.fillStyle=gr;cx.fillRect(0,0,64,256);
+  const side=cx.createLinearGradient(0,0,64,0);side.addColorStop(0,'rgba(0,0,0,1)');side.addColorStop(0.5,'rgba(0,0,0,0)');side.addColorStop(1,'rgba(0,0,0,1)');
+  cx.globalCompositeOperation='destination-out';cx.fillStyle=side;cx.fillRect(0,0,64,256);
+  return c;
+ });
+ const ray=new THREE.MeshBasicMaterial({map:rayTex,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,fog:false,opacity:0.60});
  for(let x=x0;x<x1;x+=2.6+r()*3.4){const m=new THREE.Mesh(new THREE.PlaneGeometry(1.7+r()*2.8,17),ray);m.position.set(x,7.6,-3-r()*14);m.rotation.z=0.22+r()*0.14;g.add(m);}
 
  const seaY=(x:number,z:number)=>{const edge=Math.min(1,Math.max(0,(-4-z-2)/9));return -0.5+Math.max(0,ridgeHeight(x,z,3.0,5.5)+3.0*0.62)*edge;};

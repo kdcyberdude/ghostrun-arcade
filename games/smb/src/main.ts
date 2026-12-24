@@ -38,7 +38,8 @@ function defaultHardwareLevel():Level{
  if(gpuTier==='software')return {res:cores<=4?'0.5K':'1K',tier:'low'};
  if(gpuTier==='low'||gpuTier==='legacy')return {res:'1K',tier:'low'};
  if(gpuTier==='high'){
-  return {res:sp==='4K'?'4K':'2K',tier:'high'};
+  const tablet='gpuTablet' in view&&view.gpuTablet;
+  return {res:!tablet&&sp==='4K'?'4K':'2K',tier:'high'};
  }
  // Modern fast integrated GPU ('mid': 6+ threads, 8+ GB, modern Iris Xe / Vega / RDNA iGPU):
  return {res:cores>=8&&heights[sp]>=heights['2K']?'2K':'1K',tier:'high'};
@@ -324,9 +325,17 @@ function animate(now:number){
  pollGamepads();
  if(!controlled&&!shell.blocking){
   const dt=1000/NATIVE_HZ;
-  // Snap standard 60 Hz display vsync jitter (~15.8..17.6 ms) cleanly to one step so 60.00 Hz monitors never beat-stutter against 60.0988 Hz.
+  // Snap standard 60 Hz display vsync jitter (~13.5..19.5 ms, including Safari's 1 ms timer coarsening) cleanly to one step so 60 Hz monitors never skip or double-step.
   const clampedGap=Math.min(250,Math.max(0,frameGapMs));
-  accumulator+=(clampedGap>=15.5&&clampedGap<=17.8&&accumulator<dt)?dt:clampedGap;
+  const nextAcc=accumulator+clampedGap;
+  if(clampedGap>=13.5&&clampedGap<=19.5&&accumulator<dt){
+   accumulator=dt;
+  }else if(nextAcc>=dt-1.2&&nextAcc<=dt+2.5&&accumulator<dt){
+   // 120 Hz ProMotion 2-tick pair (~8ms + 8ms = 16ms quantized on Safari) snaps cleanly to 1 step instead of waiting a 3rd tick!
+   accumulator=dt;
+  }else{
+   accumulator=nextAcc;
+  }
   for(;accumulator>=dt&&steps<MAX_STEPS_PER_DRAW;steps++){
    sim.step(frameButtons(),1,heldButtons(1));
    tappedKeys.clear();tappedPointers.clear();tappedGamepad[0].clear();tappedGamepad[1].clear();

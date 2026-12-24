@@ -9,6 +9,7 @@ import {nativeBlockSprites} from '../native-block-picture.js';
 import {procBlock} from './proc.js';
 import {getDioramaUsedParts} from './diorama-poc.js';
 import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 /** Firebar fireball: a white-hot core in a rippling body that shades yellow -> orange -> red toward its edge, with a soft additive glow (HDR colours,
  * so the bloom pass gives the halo). The body is symmetric around the ball's centre, so its placement matches the 2D sprite. */
 const FIRE_TIME={value:0};
@@ -344,6 +345,23 @@ export class Props{
   toad:std(0xf0f0f0,0.6),toadSpot:std(0xd82a2a,0.6)};
  /** Hide the castle retainer stand-in while the rest of the last castle picture is held. */
  hideRetainer(){for(const o of this.pools.get('retainer')??[])o.visible=false;}
+ /** Return one lightweight instance of every procedural prop (lift, cloud, spring, vine, castleFlag, firework) for upfront boot prewarming -> zero mid-gameplay compiles! */
+ prewarmSamples():THREE.Object3D[]{
+  const out:THREE.Object3D[]=[];
+  const lift=new THREE.Group();
+  lift.add(new THREE.Mesh(new RoundedBoxGeometry(2,0.42,1,2,0.08),this.mats.lift));
+  const riv=new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.06,0.05,8),this.mats.liftEdge);riv.castShadow=false;lift.add(riv);
+  out.push(lift);
+  out.push(new THREE.Mesh(new THREE.SphereGeometry(0.42,12,8),this.mats.cloud));
+  const spr=new THREE.Group();
+  spr.add(new THREE.Mesh(new THREE.TorusGeometry(0.34,0.06,6,12),this.mats.spring),new THREE.Mesh(new THREE.CylinderGeometry(0.46,0.46,0.12,12),this.mats.springCap));
+  out.push(spr);
+  const vine=makeVineRig();syncVineRig(vine,2,1);out.push(vine);
+  out.push(castleFlagGroup());
+  out.push(fireworkGroup());
+  for(const o of out){if(!o.userData.noShadow)o.traverse(c=>{const m=c as THREE.Mesh;if(m.isMesh){m.castShadow=true;m.receiveShadow=true;}});}
+  return out;
+ }
  sync(s:Simulation){
   for(const l of this.pools.values())for(const o of l)o.visible=false;this.used.clear();
   if(s.spritePictureOwner!=='empty'&&s.spritePictureOwner!=='victory'){
@@ -360,18 +378,25 @@ export class Props{
   if(s.area.theme==='water')for(const [slot,b] of (s.bubbles??[]).entries())if(nativeBubbleShown(b,s.player.y,s.camera)){this.draw={offset:s.spriteShuffle.offsets[10+slot],background:false};const o=this.take('bubble',()=>new THREE.Mesh(new THREE.SphereGeometry(0.16,28,20),airBubble()));
    const x=Math.floor(s.camera)+((Math.floor(b.x)-Math.floor(s.camera))&255);o.position.set((x+4)/16,(235-b.y)/16,-0.15);o.castShadow=o.receiveShadow=false;}
   BUBBLE_TIME.value=s.frame*0.3;
-  for(const pl of s.area.platforms??[]){const pos=s.platformPicturePosition(pl),context={levelId:s.level.id,areaId:s.area.id},ys=nativePlatformArtworkYs(pl,context,pos.y);
-   for(const y of ys){this.draw={offset:(s.spriteShuffle.offsets[(s.spriteObjectSlot(pl)??0)+1]+(y===pos.y?0:12))&255,background:false};const width=s.platformWidth(pl),w=width/16,cx=(pos.x+width/2)/16,cy=(236-y)/16;
+  const camMinX=s.camera-80,camMaxX=s.camera+336;
+  for(const pl of s.area.platforms??[]){const pos=s.platformPicturePosition(pl),width=s.platformWidth(pl);
+   const onScreen=pos.x+width>=camMinX&&pos.x<=camMaxX;
+   const context={levelId:s.level.id,areaId:s.area.id},ys=nativePlatformArtworkYs(pl,context,pos.y);
+   for(const y of ys){this.draw={offset:(s.spriteShuffle.offsets[(s.spriteObjectSlot(pl)??0)+1]+(y===pos.y?0:12))&255,background:false};const w=width/16,cx=(pos.x+width/2)/16,cy=(236-y)/16;
+   let o:THREE.Object3D;
    if(platformMotionModel(pl,{levelId:s.level.id,areaId:s.area.id})==='contact-cloud'){
-    const o=this.take('cloud'+w,()=>{const g=new THREE.Group();for(let i=0;i<Math.round(w*1.6);i++){const m=new THREE.Mesh(new THREE.SphereGeometry(0.42,20,14),this.mats.cloud);m.position.set((i/(Math.round(w*1.6)-1)-0.5)*(w-0.7),0,0);g.add(m);}return g;});o.position.set(cx,cy,0);
-   }else{const o=this.take('lift'+w,()=>{const g=new THREE.Group();g.add(new THREE.Mesh(new RoundedBoxGeometry(w,0.42,1,3,0.08),this.mats.lift));
-     for(let x=-w/2+0.25;x<w/2;x+=0.5){const r=new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.06,0.05,12),this.mats.liftEdge);r.rotation.x=Math.PI/2;r.position.set(x,0,0.51);g.add(r);}return g;});o.position.set(cx,cy,0);}
+    o=this.take('cloud'+w,()=>{const g=new THREE.Group(),geos:THREE.BufferGeometry[]=[];const n=Math.round(w*1.6);for(let i=0;i<n;i++){const sg=new THREE.SphereGeometry(0.42,16,12);sg.translate((i/(n-1)-0.5)*(w-0.7),0,0);geos.push(sg);}const mg=mergeGeometries(geos,false);for(const sg of geos)sg.dispose();g.add(new THREE.Mesh(mg,this.mats.cloud));return g;});
+   }else{o=this.take('lift'+w,()=>{const g=new THREE.Group();g.add(new THREE.Mesh(new RoundedBoxGeometry(w,0.42,1,2,0.08),this.mats.lift));
+     const rGeos:THREE.BufferGeometry[]=[];
+     for(let x=-w/2+0.25;x<w/2;x+=0.5){const rg=new THREE.CylinderGeometry(0.06,0.06,0.05,10);rg.rotateX(Math.PI/2);rg.translate(x,0,0.51);rGeos.push(rg);}
+     if(rGeos.length){const mg=mergeGeometries(rGeos,false);for(const rg of rGeos)rg.dispose();const rm=new THREE.Mesh(mg,this.mats.liftEdge);rm.castShadow=false;g.add(rm);}
+     return g;});}
+   o.position.set(cx,cy,0);o.visible=onScreen;
    }
   }
-  const camMinX=s.camera-64,camMaxX=s.camera+320;
   for(const bar of s.area.firebars??[])for(const [part,{x,y}] of s.firebarCenters(bar).entries()){if(x<camMinX||x>camMaxX)continue;this.draw={offset:(s.spriteShuffle.offsets[(s.spriteObjectSlot(bar)??0)+1]+4*part)&255,background:false};const o=this.take('fire',()=>fireballGroup());o.position.set(x/16,(240-y-(bar.visualOffsetY??0))/16,0.1);o.scale.setScalar(1);o.rotation.set(part*1.3,part*0.7,nativeFireballPhase(s.random.frame)*Math.PI/2);}
   FIRE_TIME.value=s.frame*0.35;
-  for(const sp of s.area.springs??[]){this.draw={offset:s.spriteShuffle.offsets[(s.spriteObjectSlot(sp)??0)+1],background:false};const c=s.springCompression(sp),h=(24-c*8)/16,o=this.take('spring',()=>{const g=new THREE.Group();
+  for(const sp of s.area.springs??[]){if(sp.x+16<camMinX||sp.x>camMaxX)continue;this.draw={offset:s.spriteShuffle.offsets[(s.spriteObjectSlot(sp)??0)+1],background:false};const c=s.springCompression(sp),h=(24-c*8)/16,o=this.take('spring',()=>{const g=new THREE.Group();
     const coil=new THREE.Mesh(new THREE.TorusGeometry(0.34,0.06,8,24),this.mats.spring);for(let i=0;i<4;i++){const k=coil.clone();k.rotation.x=Math.PI/2;k.position.y=0.2+i*0.3;k.name='coil';g.add(k);}
     const top=new THREE.Mesh(new THREE.CylinderGeometry(0.46,0.46,0.12,24),this.mats.springCap);top.name='top';top.position.y=1.44;g.add(top);const bot=top.clone();bot.position.y=0.06;g.add(bot);return g;});
    o.position.set((sp.x+8)/16,(239-sp.y)/16,0);o.scale.y=h/1.5;}

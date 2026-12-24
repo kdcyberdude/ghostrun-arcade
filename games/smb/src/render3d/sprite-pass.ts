@@ -4,14 +4,17 @@ import {Pass} from 'three/examples/jsm/postprocessing/Pass.js';
 export interface SpriteDraw{root:THREE.Object3D;offset:number;background:boolean;clipRow?:number;bgPlaneZ?:number}
 /** Each four-byte OAM address receives one floating-point exponent interval. This gives every actor
  * the full depth mantissa for its own linear view depth, even at the highest OAM address. */
-/** Shared zero-cost shadow-only ghost material for worldOnly(): preserves identical actor cast shadows while writing zero color/depth and skipping all PBR shader work. */
-const GHOST_MAT=new THREE.MeshBasicMaterial({colorWrite:false,depthWrite:false,fog:false});
-const GHOST_CLIP_CACHE=new WeakMap<THREE.Plane[],THREE.MeshBasicMaterial>();
+/** Shared zero-cost shadow-only ghost material for worldOnly(): WebGLShadowMap uses its own MeshDepthMaterial (preserving identical skinned/clipped cast shadows),
+ *  while the main RenderPass immediately clips every vertex outside NDC (zero skinning, zero morphs, zero fragment rasterization!). */
+const GHOST_VS='void main(){gl_Position=vec4(2.0,2.0,2.0,1.0);}';
+const GHOST_FS='void main(){}';
+const GHOST_MAT=new THREE.ShaderMaterial({vertexShader:GHOST_VS,fragmentShader:GHOST_FS,colorWrite:false,depthWrite:false,depthTest:false,fog:false});
+const GHOST_CLIP_CACHE=new WeakMap<THREE.Plane[],THREE.ShaderMaterial>();
 function ghostFor(source:THREE.Material):THREE.Material{
  const planes=source.clippingPlanes;
  if(!planes||!planes.length)return GHOST_MAT;
  let m=GHOST_CLIP_CACHE.get(planes);
- if(!m){m=new THREE.MeshBasicMaterial({colorWrite:false,depthWrite:false,fog:false,clippingPlanes:planes,clipShadows:true});GHOST_CLIP_CACHE.set(planes,m);}
+ if(!m){m=new THREE.ShaderMaterial({vertexShader:GHOST_VS,fragmentShader:GHOST_FS,colorWrite:false,depthWrite:false,depthTest:false,fog:false,clippingPlanes:planes,clipShadows:true});GHOST_CLIP_CACHE.set(planes,m);}
  return m;
 }
 /** Fast incremental sync of mutable actor material properties without Three.js's heavy full Material.copy() every frame. */
@@ -34,10 +37,10 @@ export class SpritePass extends Pass{
  private meshCache=new WeakMap<THREE.Object3D,{childCount:number;meshes:THREE.Mesh[]}>();
  private scratchPos=new THREE.Vector3();
  private scratchSize=new THREE.Vector2();
- private scratchBox=new THREE.Box3();
  private scratchCorner=new THREE.Vector3();
  private scratchVp=new THREE.Matrix4();
  private worldMeshesBuf:{mesh:THREE.Mesh;material:THREE.Material|THREE.Material[]}[]=[];
+ private worldHiddenBuf:THREE.Mesh[]=[];
  private worldRootsBuf:THREE.Object3D[]=[];
  private activeDrawsBuf:SpriteDraw[]=[];
  private savedBuf:{mesh:THREE.Mesh;material:THREE.Material|THREE.Material[];order:number;receive:boolean}[]=[];
@@ -54,9 +57,11 @@ export class SpritePass extends Pass{
   }
   return entry.meshes;
  }
- constructor(private scene:THREE.Scene,private camera:THREE.Camera,private banks:THREE.Group[],targetType:THREE.TextureDataType=THREE.HalfFloatType){
+ constructor(private scene:THREE.Scene,private camera:THREE.Camera,private banks:THREE.Group[],targetType:THREE.TextureDataType=THREE.HalfFloatType,useR11G11B10=false){
   super();this.needsSwap=false;
-  this.world=new THREE.WebGLRenderTarget(1,1,{type:targetType,depthBuffer:true,depthTexture:new THREE.DepthTexture(1,1,THREE.FloatType)});
+  const opts:THREE.RenderTargetOptions={type:targetType,depthBuffer:true,depthTexture:new THREE.DepthTexture(1,1,THREE.FloatType)};
+  if(useR11G11B10){opts.format=THREE.RGBFormat;opts.internalFormat='R11F_G11F_B10F';}
+  this.world=new THREE.WebGLRenderTarget(1,1,opts);
  }
  setSize(w:number,h:number){
   if(this.world.width===w&&this.world.height===h)return;
@@ -67,10 +72,10 @@ export class SpritePass extends Pass{
   }
   this.world.setSize(w,h);
  }
- /** Base world still receives actor shadows; suppress their color/depth writes using a zero-cost BasicMaterial (no PBR lighting/copies). */
+ /** Base world still receives actor shadows; hide non-shadow-casting sprites and suppress shadow-casters with degenerate-clip GHOST_MAT. */
  worldOnly<T>(fn:()=>T,hide=false){
-  const meshes=this.worldMeshesBuf,roots=this.worldRootsBuf;
-  meshes.length=0;roots.length=0;
+  const meshes=this.worldMeshesBuf,hidden=this.worldHiddenBuf,roots=this.worldRootsBuf;
+  meshes.length=0;hidden.length=0;roots.length=0;
   for(let i=0;i<this.draws.length;i++){const r=this.draws[i].root;if(r.visible)roots.push(r);}
   try{
    if(hide){for(let i=0;i<roots.length;i++)roots[i].visible=false;}
@@ -78,7 +83,10 @@ export class SpritePass extends Pass{
     for(let i=0;i<roots.length;i++){
      const list=this.meshesOf(roots[i]);
      for(let j=0;j<list.length;j++){
-      const mesh=list[j],material=mesh.material;
+      const mesh=list[j];
+      if(!mesh.visible)continue;
+      if(!mesh.castShadow){mesh.visible=false;hidden.push(mesh);continue;}
+      const material=mesh.material;
       meshes.push({mesh,material});
       mesh.material=Array.isArray(material)?material.map(ghostFor):ghostFor(material);
      }
@@ -87,8 +95,9 @@ export class SpritePass extends Pass{
    return fn();
   }finally{
    for(let i=0;i<meshes.length;i++)meshes[i].mesh.material=meshes[i].material;
+   for(let i=0;i<hidden.length;i++)hidden[i].visible=true;
    for(let i=0;i<roots.length;i++)roots[i].visible=true;
-   meshes.length=0;roots.length=0;
+   meshes.length=0;hidden.length=0;roots.length=0;
   }
  }
 
@@ -132,20 +141,20 @@ export class SpritePass extends Pass{
   try{
    // Only copy the world color+depth buffer when a sprite uses background priority (e.g., Piranha emerging from pipe or rising Mushroom),
    // AND scissor-clip the copy strictly to the projected 2D bounding box of those background-priority sprites (+24px margin):
-   // 100% bit-exact pixel-identical while cutting copy bandwidth by ~96-99%!
+   // Uses O(1) conservative bounds around root world position (NEVER Box3.setFromObject on 80k-vert SkinnedMesh which stalls JS for 48ms!).
    if(needWorldCopy){
     this.scratchVp.multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse);
     let minX=read.width,minY=read.height,maxX=0,maxY=0;
     for(let i=0;i<draws.length;i++){
      const d=draws[i];
      if(!d.background)continue;
-     d.root.updateWorldMatrix(true,true);
-     this.scratchBox.setFromObject(d.root);
-     if(this.scratchBox.isEmpty()){minX=0;minY=0;maxX=read.width;maxY=read.height;break;}
-     this.scratchBox.expandByScalar(0.85);
-     const mn=this.scratchBox.min,mx=this.scratchBox.max;
+     d.root.updateWorldMatrix(true,false);
+     const wp=d.root.getWorldPosition(this.scratchPos);
+     const isVine=Boolean(d.root.userData.vineRig);
+     const halfX=isVine?1.6:1.8,minYOff=isVine?-0.6:-1.2,maxYOff=isVine?17.5:3.2,halfZ=1.6;
+     const mnx=wp.x-halfX,mxx=wp.x+halfX,mny=wp.y+minYOff,mxy=wp.y+maxYOff,mnz=wp.z-halfZ,mxz=wp.z+halfZ;
      for(let c=0;c<8;c++){
-      this.scratchCorner.set(c&1?mx.x:mn.x,c&2?mx.y:mn.y,c&4?mx.z:mn.z).applyMatrix4(this.scratchVp);
+      this.scratchCorner.set(c&1?mxx:mnx,c&2?mxy:mny,c&4?mxz:mnz).applyMatrix4(this.scratchVp);
       const sx=(this.scratchCorner.x*0.5+0.5)*read.width;
       const sy=(this.scratchCorner.y*0.5+0.5)*read.height;
       if(sx<minX)minX=sx;if(sx>maxX)maxX=sx;
@@ -155,12 +164,37 @@ export class SpritePass extends Pass{
     const sx0=Math.max(0,Math.floor(minX)-24),sy0=Math.max(0,Math.floor(minY)-24);
     const sx1=Math.min(read.width,Math.ceil(maxX)+24),sy1=Math.min(read.height,Math.ceil(maxY)+24);
     if(sx1>sx0&&sy1>sy0){
-     (this.copy.material as THREE.ShaderMaterial).uniforms.map.value=read.texture;(this.copy.material as THREE.ShaderMaterial).uniforms.depth.value=worldDepth;
-     renderer.setRenderTarget(this.world);
-     renderer.setScissorTest(true);
-     renderer.setScissor(sx0,sy0,sx1-sx0,sy1-sy0);
-     renderer.render(this.copy,this.copyCamera);
-     renderer.setScissorTest(false);
+     const gl=renderer.getContext();
+     const isGL2=renderer.capabilities.isWebGL2;
+     let blitted=false;
+     if(isGL2&&worldDepth===read.depthTexture&&read.width===this.world.width&&read.height===this.world.height&&read.samples===0){
+      const srcProps=renderer.properties.get(read) as {__webglFramebuffer?:WebGLFramebuffer};
+      let dstProps=renderer.properties.get(this.world) as {__webglFramebuffer?:WebGLFramebuffer};
+      if(!dstProps.__webglFramebuffer){
+       renderer.setRenderTarget(this.world);
+       dstProps=renderer.properties.get(this.world) as {__webglFramebuffer?:WebGLFramebuffer};
+      }
+      const srcFb=srcProps.__webglFramebuffer,dstFb=dstProps.__webglFramebuffer;
+      if(srcFb&&dstFb){
+       const gl2=gl as WebGL2RenderingContext;
+       gl2.disable(gl2.SCISSOR_TEST);
+       gl2.bindFramebuffer(gl2.READ_FRAMEBUFFER,srcFb);
+       gl2.bindFramebuffer(gl2.DRAW_FRAMEBUFFER,dstFb);
+       gl2.blitFramebuffer(sx0,sy0,sx1,sy1,sx0,sy0,sx1,sy1,gl2.COLOR_BUFFER_BIT|gl2.DEPTH_BUFFER_BIT,gl2.NEAREST);
+       gl2.bindFramebuffer(gl2.READ_FRAMEBUFFER,null);
+       gl2.bindFramebuffer(gl2.DRAW_FRAMEBUFFER,null);
+       renderer.state.bindFramebuffer(gl2.FRAMEBUFFER,null);
+       blitted=true;
+      }
+     }
+     if(!blitted){
+      (this.copy.material as THREE.ShaderMaterial).uniforms.map.value=read.texture;(this.copy.material as THREE.ShaderMaterial).uniforms.depth.value=worldDepth;
+      renderer.setRenderTarget(this.world);
+      renderer.setScissorTest(true);
+      renderer.setScissor(sx0,sy0,sx1-sx0,sy1-sy0);
+      renderer.render(this.copy,this.copyCamera);
+      renderer.setScissorTest(false);
+     }
     }
    }
    this.scene.background=null;renderer.autoClear=false;renderer.shadowMap.autoUpdate=renderer.shadowMap.needsUpdate=false;

@@ -18,17 +18,59 @@ import {nativePlatformObject,platformMotionModel} from '../platform-motion.js';
 import graphics from '../../assets/graphics/graphics-manifest.json';
 import nesPalette from '../../assets/nes-rgb-palette.json';
 const nativePalettes=graphics.palette_observations.map(o=>o.palette);
+const CELL_KEY_COLS=512,CELL_KEY_ROWS=16;
+const CELL_KEYS:string[]=Array.from({length:CELL_KEY_COLS*CELL_KEY_ROWS},(_,idx)=>`${idx>>4},${idx&15}`);
+function cellKey(col:number,row:number):string{
+ return (col>=0&&col<CELL_KEY_COLS&&row>=0&&row<CELL_KEY_ROWS)?CELL_KEYS[(col<<4)|row]:`${col},${row}`;
+}
+const ID_MAT_EPS=1e-6;
+function isIdentityMat(m:THREE.Matrix4):boolean{
+ const e=m.elements;
+ return Math.abs(e[0]-1)<ID_MAT_EPS&&Math.abs(e[5]-1)<ID_MAT_EPS&&Math.abs(e[10]-1)<ID_MAT_EPS&&Math.abs(e[15]-1)<ID_MAT_EPS
+  &&Math.abs(e[1])<ID_MAT_EPS&&Math.abs(e[2])<ID_MAT_EPS&&Math.abs(e[3])<ID_MAT_EPS&&Math.abs(e[4])<ID_MAT_EPS
+  &&Math.abs(e[6])<ID_MAT_EPS&&Math.abs(e[7])<ID_MAT_EPS&&Math.abs(e[8])<ID_MAT_EPS&&Math.abs(e[9])<ID_MAT_EPS
+  &&Math.abs(e[11])<ID_MAT_EPS&&Math.abs(e[12])<ID_MAT_EPS&&Math.abs(e[13])<ID_MAT_EPS&&Math.abs(e[14])<ID_MAT_EPS;
+}
 class Pool{
- private meshes:THREE.InstancedMesh[]=[];private n=0;private prevN=-1;private dirty=false;private tmp=new THREE.Matrix4();
+ private meshes:THREE.InstancedMesh[]=[];private isId:boolean[]=[];private n=0;private prevN=-1;private dirty=false;private tmp=new THREE.Matrix4();
  constructor(private parts:Part[],private cap:number,group:THREE.Group,varied=false,castShadow=true){
-  for(const p of parts){if(varied)vary(p.material);const m=new THREE.InstancedMesh(p.geometry,p.material,cap);m.castShadow=castShadow&&!p.geometry.userData.noShadow&&!p.material.userData.noShadow;m.receiveShadow=true;m.frustumCulled=false;m.matrixAutoUpdate=false;m.updateMatrix();m.count=0;m.visible=false;group.add(m);this.meshes.push(m);}
+  for(const p of parts){if(varied)vary(p.material);const m=new THREE.InstancedMesh(p.geometry,p.material,cap);m.castShadow=castShadow&&!p.geometry.userData.noShadow&&!p.material.userData.noShadow;m.receiveShadow=true;m.frustumCulled=false;m.matrixAutoUpdate=false;m.updateMatrix();m.count=0;m.visible=false;group.add(m);this.meshes.push(m);this.isId.push(isIdentityMat(p.matrix));}
  }
  begin(){this.n=0;this.dirty=false;}
+ addPos(x:number,y:number,z:number){
+  if(this.n>=this.cap)return;
+  const idx=this.n*16;
+  for(let i=0;i<this.parts.length;i++){
+   const arr=this.meshes[i].instanceMatrix.array as Float32Array;
+   if(this.isId[i]){
+    if(!this.dirty){
+     if(arr[idx+12]!==x||arr[idx+13]!==y||arr[idx+14]!==z||arr[idx]!==1||arr[idx+5]!==1||arr[idx+10]!==1||arr[idx+1]!==0||arr[idx+4]!==0||arr[idx+8]!==0||arr[idx+2]!==0)this.dirty=true;
+    }
+    if(this.dirty){
+     arr[idx]=1;arr[idx+1]=0;arr[idx+2]=0;arr[idx+3]=0;
+     arr[idx+4]=0;arr[idx+5]=1;arr[idx+6]=0;arr[idx+7]=0;
+     arr[idx+8]=0;arr[idx+9]=0;arr[idx+10]=1;arr[idx+11]=0;
+     arr[idx+12]=x;arr[idx+13]=y;arr[idx+14]=z;arr[idx+15]=1;
+    }
+   }else{
+    const pe=this.parts[i].matrix.elements;
+    const tx=pe[12]+x,ty=pe[13]+y,tz=pe[14]+z;
+    if(!this.dirty){
+     if(arr[idx+12]!==tx||arr[idx+13]!==ty||arr[idx+14]!==tz||arr[idx]!==pe[0]||arr[idx+5]!==pe[5]||arr[idx+10]!==pe[10])this.dirty=true;
+    }
+    if(this.dirty){
+     arr.set(pe,idx);
+     arr[idx+12]=tx;arr[idx+13]=ty;arr[idx+14]=tz;
+    }
+   }
+  }
+  this.n++;
+ }
  add(m:THREE.Matrix4){
   if(this.n>=this.cap)return;
   const idx=this.n*16;
   for(let i=0;i<this.parts.length;i++){
-   const te=this.tmp.multiplyMatrices(m,this.parts[i].matrix).elements;
+   const te=this.isId[i]?m.elements:this.tmp.multiplyMatrices(m,this.parts[i].matrix).elements;
    const arr=this.meshes[i].instanceMatrix.array as Float32Array;
    if(!this.dirty){
     for(let k=0;k<16;k++){if(arr[idx+k]!==te[k]){this.dirty=true;break;}}
@@ -241,8 +283,24 @@ export class World{
  private lamps=Array.from({length:4},()=>{const l=new THREE.PointLight(0xffffff,0,14,2);l.visible=false;return l;});
  private nearSpots:LightSpot[]=[];private nearDists:number[]=[];
  constructor(private kit:Kit){this.group.add(this.flag,...this.lamps);}
- /** Toggle the fixed 4-lamp cave/castle lighting rig during upfront shader prewarming. */
- setPrewarmLights(on:boolean){for(let i=0;i<this.lamps.length;i++){this.lamps[i].visible=on;this.lamps[i].intensity=0;}}
+ /** Toggle the fixed cave/castle lamp rig during upfront shader prewarming (count = 0 outdoor, 3 underground, 4 castle). */
+ setPrewarmLights(count:number|boolean){const n=typeof count==='number'?count:(count?this.lamps.length:0);for(let i=0;i<this.lamps.length;i++){this.lamps[i].visible=i<n;this.lamps[i].intensity=0;}}
+ /** Populate 1 visible instance of every core tile pool for a given visual theme inside the camera frustum so shaders compile upfront at boot (never on first level entry!). */
+ prewarmThemePools(visualTheme:string,theme:string,snow=false,night=false){
+  this.visualTheme=visualTheme;this.snowLook=snow;this.nightLook=night;this.fastPools.clear();
+  for(const p of this.pools.values())p.begin();
+  const names=['block_ground','block_ground_top','block_brick','block_brick_interior','block_used','block_question','block_hard','pipe_top','pipe_body','coin_tile'];
+  if(theme==='water')names.push('block_seabed_water','block_seabed_interior','liquid_top','liquid_body');
+  if(theme==='castle')names.push('liquid_top','liquid_body','castle_brick','bridge','rope_v','axe','bowser_bridge','chain');
+  if(theme==='ground')names.push('castle_brick','castle_crenel','castle_dark','bridge','rope_v','cannon_top','trunk','trunk_top','mush_stem','mush_stem_top');
+  for(let i=0;i<names.length;i++){
+   const col=4+(i%8),row=3+Math.floor(i/8)*2;
+   this.pool(names[i],theme,0).addPos(col,row,0);
+  }
+  for(const p of this.pools.values())p.end();
+ }
+ /** Hide all tile pools after upfront boot prewarming. */
+ clearPrewarmPools(){for(const p of this.pools.values()){p.begin();p.end();}}
  private fallback(name:string,theme:string):Part[]{
   const deco=procDeco(name,theme);if(deco)return deco;
   if(name==='coin_tile')return procCoin();
@@ -336,7 +394,7 @@ export class World{
     m.customProgramCacheKey=()=>(pk?pk()+'|':'')+'pipe-satin-v6';
    }return {...part,material:m};});}
    if(theme==='water'&&!name.startsWith('liquid')&&!name.startsWith('deco_coral')&&name!=='coin_tile'&&name!=='block_question'&&name!=='reef_shadow'){parts=parts.map(part=>{const m=part.material.clone();injectTileCaustics(m);return {...part,material:m};});}
-   const casts=!(name==='pipe_shadow'||name==='stair_shadow'||name==='reef_shadow'||(theme==='water'&&(name.startsWith('deco_coral')||name.startsWith('liquid'))));
+   const casts=!(name==='pipe_shadow'||name==='stair_shadow'||name==='reef_shadow'||name==='block_seabed_interior'||(theme==='water'&&(name.startsWith('deco_coral')||name.startsWith('liquid'))));
    p=new Pool(parts,want.startsWith('pipe_body')?600:900,this.group,!useToybox&&!useDiorama&&!shape?.startsWith('cannon')&&VARY.test(model),casts);this.pools.set(key,p);}
   if(fastKey)this.fastPools.set(fastKey,p);
   return p;
@@ -345,7 +403,8 @@ export class World{
   const cx=(camPx+128)/16,spots=this.spots,hasSpots=spots.length>0;
   const near=this.nearSpots,dists=this.nearDists;
   near.length=0;dists.length=0;
-  const maxLamps=this.lamps.length;
+  let maxLamps=0;
+  for(let i=0;i<this.lamps.length;i++)if(this.lamps[i].visible)maxLamps++;
   if(hasSpots){
    for(let i=0;i<spots.length;i++){
     const p=spots[i],d=Math.abs(p.x-cx);
@@ -372,22 +431,28 @@ export class World{
  /** One map tile (grid or free piece) at (col,row); `key` is the bump cell ('' for none). */
  private tile(s:Simulation,id:number,col:number,row:number,key:string,palette=s.area.palette){
   const theme=s.area.theme,kind=kindIn(id,theme),age=key?s.bump.get(key):undefined,bump=age!==undefined&&!s.blockGraphics.some(b=>b.key===key)&&!s.usedBlockRehits.has(key)?Math.sin(age/16*Math.PI)*0.25:0;
-  const pipe=kind==='pipe'||kind==='sidePipe'?pipeTint(palette,id):undefined,put=(name:string,x:number,y:number,dz=0)=>this.pool(name,theme,palette,pipe).add(this.m.makeTranslation(x,y,dz));
+  const pipe=kind==='pipe'||kind==='sidePipe'?pipeTint(palette,id):undefined,put=(name:string,x:number,y:number,dz=0)=>this.pool(name,theme,palette,pipe).addPos(x,y,dz);
   switch(kind){
-   case 'ground':{const above=kindOf(s.tiles.get(`${col},${row-1}`)??0);
+   case 'ground':{const above=kindOf(s.tiles.get(cellKey(col,row-1))??0);
     const outdoorCarpet=this.visualTheme==='ground'||this.visualTheme==='dusk'||this.visualTheme==='night'||this.visualTheme==='snow'||this.visualTheme==='snowTwilight';
     // Keep the plush sculpted grass/snow carpet continuous UNDER pipes & stair bases (zero 90° notches!)
     const exposed=GRASS_THEMES.has(theme)&&(outdoorCarpet?(above==='pipe'||above==='hard'||!SOLIDISH.has(above)):!SOLIDISH.has(above));
     const modelName=this.visualTheme==='water'&&row<13?'block_seabed_float':exposed?'block_ground_top':'block_ground';
-    this.pool(modelName,theme,palette,pipe).add(this.m.makeTranslation(col+0.5,14.5-row,0));
+    this.pool(modelName,theme,palette,pipe).addPos(col+0.5,14.5-row,0);
     break;}
    // Item bricks (85-89) are the brick picture in 2D (nothing gives their contents away): drawn with the brick model, bumping like a brick.
-   case 'wall':if(id>=85&&id<=89){this.pool('block_wall',theme,palette,undefined,1,'block_brick').add(this.m.makeTranslation(col+0.5,14.5-row+bump,0));break;}put('block_wall',col+0.5,14.5-row);break;
+   case 'wall':if(id>=85&&id<=89){this.pool('block_wall',theme,palette,undefined,1,'block_brick').addPos(col+0.5,14.5-row+bump,0);break;}put('block_wall',col+0.5,14.5-row);break;
    case 'brick':{
     // The solid brick right beside an end-of-level castle doorway (row 12, under castle wall 71, right of doorway arch 74) is part of the recessed castle facade.
-    if(id===82&&s.tiles.get(`${col},${row-1}`)===71&&s.tiles.get(`${col-1},${row-1}`)===74){
+    if(id===82&&s.tiles.get(cellKey(col,row-1))===71&&s.tiles.get(cellKey(col-1,row-1))===74){
      const c=this.camera,k=(c.z-CASTLE_BACK)/c.z,x=c.x+(col+0.5-c.x)*k,y=c.y+(14.5-row-c.y)*k;
      this.pool('castle_brick',theme,palette).add(this.m.makeScale(k,k,k).setPosition(x,y,CASTLE_BACK));break;
+    }
+    if(this.visualTheme==='underground'&&bump===0&&key&&s.blockGraphics.length===0){
+     const isSolid=(c2:number,r2:number)=>{const k2=cellKey(c2,r2);if(this.overrides.has(k2)||s.bump.has(k2))return false;const tid=s.tiles.get(k2);if(tid===undefined)return false;const tk=kindOf(tid);return tk==='brick'||tk==='ground'||tk==='hard'||tk==='wall';};
+     if(isSolid(col-1,row)&&isSolid(col+1,row)&&isSolid(col,row-1)&&isSolid(col,row+1)){
+      put('block_brick_interior',col+0.5,14.5-row);break;
+     }
     }
     put('block_brick',col+0.5,14.5-row+bump);break;}
    case 'question':put('block_question',col+0.5,14.5-row+bump);break;
@@ -463,9 +528,11 @@ export class World{
      }
      break;
     }
-    if(this.visualTheme==='water'&&pc.model==='block_seabed_water'&&row<13){
-     put('block_seabed_float',col+0.5,14.5-row,pc.dz??0);
-     break;
+    if(this.visualTheme==='water'&&pc.model==='block_seabed_water'){
+     if(row<13){put('block_seabed_float',col+0.5,14.5-row,pc.dz??0);break;}
+     if(row===14&&s.tiles.get(cellKey(col,13))===105&&s.tiles.get(cellKey(col-1,14))===105&&s.tiles.get(cellKey(col+1,14))===105){
+      put('block_seabed_interior',col+0.5,14.5-row,pc.dz??0);break;
+     }
     }
     // A tree platform's trunk is one solid trunk across its trunk columns, as in 2D (not one log per 16-px column): one log per row run, as wide as the run.
     if(id===76){const grid=s.tiles.get(`${col},${row}`)===76;let start=col;if(grid){while(s.tiles.get(`${start-1},${row}`)===76)start--;if(this.trunkRuns.has(`${start},${row}`))break;this.trunkRuns.add(`${start},${row}`);}  // a free trunk piece is its own log
@@ -544,14 +611,15 @@ export class World{
     const bd=buildBackdrop(visualTheme,s.area.width,undefined,s.area.id,s.level.id,look.snow,this.kit,layout.floor);
     this.statics.add(bd);batchStaticDioramaGroup(this.statics);this.group.add(this.statics);
     this.spots=(bd.userData.lights as LightSpot[]|undefined)??[];
-    // Use a single fixed lamp count (4) for ALL castle & underground areas (0 for outdoor/water) so NUM_POINT_LIGHTS has only 2 permutations across all 32 levels (zero mid-level shader recompiles!).
-    const useLamps=s.area.theme==='castle'||s.area.theme==='underground';
-    for(let i=0;i<this.lamps.length;i++){this.lamps[i].visible=useLamps;if(!useLamps)this.lamps[i].intensity=0;}
+    // Fixed lamp count per indoor biome (3 for ALL underground areas including bonus rooms, 4 for castle torches, 0 for outdoor/water) — zero mid-level shader recompiles!
+    const lampCount=s.area.theme==='castle'?4:s.area.theme==='underground'?3:0;
+    for(let i=0;i<this.lamps.length;i++){this.lamps[i].visible=i<lampCount;if(i>=lampCount)this.lamps[i].intensity=0;}
    }
   }
   const theme=s.area.theme;for(const p of this.pools.values())p.begin();this.trunkRuns.clear();this.mushStemCells.clear();
-  // Keep 6 columns left of viewport active so tall platforms/mushroom caps keep casting smooth upper-left sun shadows onto visible stalks & ground.
-  const camCol=Math.floor(camPx/16),c0=camCol-6,c1=camCol+19,minPx=(c0-1)*16,maxPx=(c1+1)*16;
+  // Keep 6 columns left of viewport active so tall platforms/mushroom caps keep casting smooth upper-left sun shadows onto visible stalks & ground;
+  // right side never casts shadows leftward (sunDir.x < 0 across all 9 biomes), so +17 covers 100% of visible tiles.
+  const camCol=Math.floor(camPx/16),c0=camCol-6,c1=camCol+17,minPx=(c0-1)*16,maxPx=(c1+1)*16;
   // Off-grid pieces (castle stone in 4-4 / 8-4, seabed, trunks, mushroom stems, ...) are drawn over the grid like the 2D picture: a piece covers the
   // grid tile of its cell. Interactive pieces bump with their cell.
   // Reuse per-frame collections instead of cloning the full ~3,000-entry s.tiles Map every frame (eliminates ~20 MB/s GC churn & GC freezes!).
@@ -585,7 +653,7 @@ export class World{
   }
   const hasOverrides=this.overrides.size>0,hasCovered=this.covered.size>0;
   for(let col=c0;col<=c1;col++)for(let row=2;row<15;row++){
-   const key=`${col},${row}`;
+   const key=cellKey(col,row);
    if(hasCovered&&this.covered.has(key))continue;
    const id=hasOverrides&&this.overrides.has(key)?this.overrides.get(key):s.tiles.get(key);
    if(id===undefined||id===null)continue;

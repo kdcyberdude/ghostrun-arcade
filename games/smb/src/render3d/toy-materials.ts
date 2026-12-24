@@ -45,7 +45,9 @@ const ALL_SETS: PbrSetName[] = [
 
 const loader = new THREE.TextureLoader();
 const sets = new Map<PbrSetName, PbrSet>();
+const repeatedSets = new Map<string, PbrSet>();
 const extraTex = new Map<string, THREE.Texture>();
+const repeatedExtraTex = new Map<string, THREE.Texture>();
 let preloadPromise: Promise<void> | null = null;
 
 function loadOne(file: string, srgb: boolean): Promise<THREE.Texture> {
@@ -89,11 +91,14 @@ export function preloadToyboxTextures(): Promise<void> {
  return preloadPromise;
 }
 
-/** Get a cached photographic PBR texture set (optionally tiled with a cloned UV repeat wrapper). */
+/** Get a cached photographic PBR texture set (optionally tiled with a cached UV repeat wrapper -> zero duplicate WebGL texture uploads across area changes!). */
 export function getToyPbrSet(name: PbrSetName, rx = 1, ry = 1): PbrSet | undefined {
  const s = sets.get(name);
  if (!s) return undefined;
  if (rx === 1 && ry === 1) return s;
+ const key = `${name}@${rx}x${ry}`;
+ const cached = repeatedSets.get(key);
+ if (cached) return cached;
  const cloneRep = (src: THREE.Texture) => {
   const c = src.clone();
   c.wrapS = c.wrapT = THREE.RepeatWrapping;
@@ -102,22 +107,28 @@ export function getToyPbrSet(name: PbrSetName, rx = 1, ry = 1): PbrSet | undefin
   c.userData.sharedTex = true;
   return c;
  };
- return {
+ const rep: PbrSet = {
   albedo: cloneRep(s.albedo),
   normal: cloneRep(s.normal),
   rough: cloneRep(s.rough),
  };
+ repeatedSets.set(key, rep);
+ return rep;
 }
 
 export function getToyExtraTex(name: 'ocean_water_normal' | 'moon_full', rx = 1, ry = 1): THREE.Texture | undefined {
  const src = extraTex.get(name);
  if (!src) return undefined;
  if (rx === 1 && ry === 1) return src;
+ const key = `${name}@${rx}x${ry}`;
+ const cached = repeatedExtraTex.get(key);
+ if (cached) return cached;
  const c = src.clone();
  c.wrapS = c.wrapT = THREE.RepeatWrapping;
  c.repeat.set(rx, ry);
  c.needsUpdate = true;
  c.userData.sharedTex = true;
+ repeatedExtraTex.set(key, c);
  return c;
 }
 

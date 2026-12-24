@@ -101,7 +101,8 @@ export class Kit{
  /** A fresh skinned/animated copy (own skeleton, shared geometry, cloned materials so variants can recolour). */
  instance(name:string):{root:THREE.Object3D;clips:Map<string,THREE.AnimationClip>}|undefined{
   const g=this.gltf.get(name);if(!g)return undefined;const root=cloneSkinned(g.scene);
-  root.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh){m.material=Array.isArray(m.material)?m.material.map(x=>{const c=x.clone();enhanceActorMaterial(c);return c;}):(()=>{const c=(m.material as THREE.Material).clone();enhanceActorMaterial(c);return c;})();m.castShadow=true;m.receiveShadow=true;}});
+  const twoSided=name==='piranha';
+  root.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh){m.material=Array.isArray(m.material)?m.material.map(x=>{const c=x.clone();if(twoSided)c.side=THREE.DoubleSide;enhanceActorMaterial(c);return c;}):(()=>{const c=(m.material as THREE.Material).clone();if(twoSided)c.side=THREE.DoubleSide;enhanceActorMaterial(c);return c;})();m.castShadow=true;m.receiveShadow=true;}});
   return {root,clips:new Map(g.animations.map(c=>[c.name,c]))};
  }
 }

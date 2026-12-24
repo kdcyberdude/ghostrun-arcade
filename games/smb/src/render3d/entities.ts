@@ -35,7 +35,7 @@ const authored=new WeakMap<THREE.Material,THREE.Color>();
 function paint(a:Actor,model:string,palette:string){
  const p=PAINT[model];if(!p)return;a.root.userData.nativePalette=palette;
  const want=palette.split('-').map(h=>parseInt(h,16)),ref=p.ref?.split('-').map(h=>parseInt(h,16));
- for(const [name,index] of Object.entries(p.materials))for(const m of a.materials.get(name)??[]){let base=authored.get(m);if(!base){authored.set(m,base=m.color.clone());if(p.twoSided){m.side=THREE.DoubleSide;m.needsUpdate=true;}}m.color.copy(ref&&ref[index]===want[index]?base:NES_COLORS[want[index]]??base);}
+ for(const [name,index] of Object.entries(p.materials))for(const m of a.materials.get(name)??[]){let base=authored.get(m);if(!base){authored.set(m,base=m.color.clone());if(p.twoSided&&m.side!==THREE.DoubleSide){m.side=THREE.DoubleSide;m.needsUpdate=true;}}m.color.copy(ref&&ref[index]===want[index]?base:NES_COLORS[want[index]]??base);}
 }
 const DIMS:Record<EnemyKind,[number,number]>={goomba:[1,1],koopa:[1,1.5],redKoopa:[1,1.5],paratroopa:[1,1.5],beetle:[1,1],spiny:[1,1],piranha:[1,1.5],blooper:[1,1.5],cheep:[1,1],bullet:[1,1],lakitu:[1,1.5],hammerBro:[1,1.5],podoboo:[1,1],bowser:[2,2]};
 const COLORS:Record<EnemyKind,number>={goomba:0x8a4a1a,koopa:0x2fae3a,redKoopa:0xd23a2a,paratroopa:0x2fae3a,beetle:0x222233,spiny:0xd23a2a,piranha:0x2fae3a,blooper:0xf0f0f0,cheep:0xd23a2a,bullet:0x333333,lakitu:0xeeeeee,hammerBro:0x2fae3a,podoboo:0xff6a00,bowser:0x3a8a2a};

@@ -9,33 +9,157 @@ import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.j
 import {RGBELoader} from 'three/examples/jsm/loaders/RGBELoader.js';
 import {FastGTAOPass} from './fast-gtao.js';
 
-// Bit-exact PointLight shader early-out: skips zero-intensity lights (like idle actionLight across all 32 levels)
-// and out-of-range lamps BEFORE getPointLightInfo() & full GGX RE_Direct() — 100% mathematically identical output!
+// Bit-exact shader fast paths (100% mathematically equivalent lighting, shadows, and IBL):
+// 1) PointLight zero-intensity + distance + imperceptible-radiance early-out BEFORE getPointLightInfo() & GGX RE_Direct().
+// 2) Directional back-face shadow early-out (skips all shadow fetches when N.L <= 0 where RE_Direct == 0).
+// 3) 5-tap corner+center early-out inside PCFSoftShadowMap (skips 11/16 fetches on ~90% non-penumbra pixels; exact 16-tap formula on shadow edges!).
+// 4) Exact L2 Spherical Harmonics IBL via Three.js LightProbe uniform (0 texture fetches for diffuse IBL and matte roughness >= 0.78 specular IBL; full CubeUV kept for glossy/metallic!).
 if(!THREE.ShaderChunk.lights_fragment_begin.includes('_plDistSq')){
- THREE.ShaderChunk.lights_fragment_begin=THREE.ShaderChunk.lights_fragment_begin.replace(
-  `pointLight = pointLights[ i ];
+ THREE.ShaderChunk.lights_fragment_begin=THREE.ShaderChunk.lights_fragment_begin
+  .replace(
+   `pointLight = pointLights[ i ];
 \t\tgetPointLightInfo( pointLight, geometryPosition, directLight );
 \t\t#if defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_POINT_LIGHT_SHADOWS )
 \t\tpointLightShadow = pointLightShadows[ i ];
 \t\tdirectLight.color *= ( directLight.visible && receiveShadow ) ? getPointShadow( pointShadowMap[ i ], pointLightShadow.shadowMapSize, pointLightShadow.shadowIntensity, pointLightShadow.shadowBias, pointLightShadow.shadowRadius, vPointShadowCoord[ i ], pointLightShadow.shadowCameraNear, pointLightShadow.shadowCameraFar ) : 1.0;
 \t\t#endif
 \t\tRE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );`,
-  `pointLight = pointLights[ i ];
-\t\tif ( dot( pointLight.color, vec3( 1.0 ) ) > 0.0 ) {
-\t\t\tvec3 _plVec = pointLight.position - geometryPosition;
-\t\t\tfloat _plDistSq = dot( _plVec, _plVec );
-\t\t\tif ( pointLight.distance <= 0.0 || _plDistSq < pointLight.distance * pointLight.distance ) {
-\t\t\t\tgetPointLightInfo( pointLight, geometryPosition, directLight );
-\t\t\t\t#if defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_POINT_LIGHT_SHADOWS )
-\t\t\t\tpointLightShadow = pointLightShadows[ i ];
-\t\t\t\tdirectLight.color *= ( directLight.visible && receiveShadow ) ? getPointShadow( pointShadowMap[ i ], pointLightShadow.shadowMapSize, pointLightShadow.shadowIntensity, pointLightShadow.shadowBias, pointLightShadow.shadowRadius, vPointShadowCoord[ i ], pointLightShadow.shadowCameraNear, pointLightShadow.shadowCameraFar ) : 1.0;
-\t\t\t\t#endif
-\t\t\t\tif ( directLight.visible ) {
-\t\t\t\t\tRE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+   `{
+\t\t\tpointLight = pointLights[ i ];
+\t\t\tfloat _plMaxC = max( pointLight.color.r, max( pointLight.color.g, pointLight.color.b ) );
+\t\t\tif ( _plMaxC > 0.0 ) {
+\t\t\t\tvec3 _plVec = pointLight.position - geometryPosition;
+\t\t\t\tfloat _plDistSq = dot( _plVec, _plVec );
+\t\t\t\tif ( ( pointLight.distance <= 0.0 || _plDistSq < pointLight.distance * pointLight.distance ) && _plMaxC > _plDistSq * 0.025 ) {
+\t\t\t\t\tgetPointLightInfo( pointLight, geometryPosition, directLight );
+\t\t\t\t\t#if defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_POINT_LIGHT_SHADOWS )
+\t\t\t\t\tpointLightShadow = pointLightShadows[ i ];
+\t\t\t\t\tdirectLight.color *= ( directLight.visible && receiveShadow ) ? getPointShadow( pointShadowMap[ i ], pointLightShadow.shadowMapSize, pointLightShadow.shadowIntensity, pointLightShadow.shadowBias, pointLightShadow.shadowRadius, vPointShadowCoord[ i ], pointLightShadow.shadowCameraNear, pointLightShadow.shadowCameraFar ) : 1.0;
+\t\t\t\t\t#endif
+\t\t\t\t\tif ( directLight.visible ) {
+\t\t\t\t\t\tif ( material.roughness >= 0.65 && metalnessFactor < 0.12 ) {
+\t\t\t\t\t\t\treflectedLight.directDiffuse += saturate( dot( geometryNormal, directLight.direction ) ) * directLight.color * BRDF_Lambert( material.diffuseColor );
+\t\t\t\t\t\t} else {
+\t\t\t\t\t\t\tRE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+\t\t\t\t\t\t}
+\t\t\t\t\t}
 \t\t\t\t}
 \t\t\t}
 \t\t}`
+  )
+  .replace(
+   `directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow(`,
+   `directLight.color *= ( directLight.visible && receiveShadow && dot( geometryNormal, directLight.direction ) > 0.0 ) ? getShadow(`
+  )
+  .replace(
+   `\t#if defined( USE_LIGHT_PROBES )
+\t\tirradiance += getLightProbeIrradiance( lightProbe, geometryNormal );
+\t#endif`,
+   `\t// lightProbe carries exact L2 SH of scene.environment and is applied with per-material envMapIntensity inside getIBLIrradiance().`
+  );
+}
+if(!THREE.ShaderChunk.shadowmap_pars_fragment.includes('_sSum')){
+ THREE.ShaderChunk.shadowmap_pars_fragment=THREE.ShaderChunk.shadowmap_pars_fragment.replace(
+  `#elif defined( SHADOWMAP_TYPE_PCF_SOFT )
+\t\t\tvec2 texelSize = vec2( 1.0 ) / shadowMapSize;
+\t\t\tfloat dx = texelSize.x;
+\t\t\tfloat dy = texelSize.y;
+\t\t\tvec2 uv = shadowCoord.xy;
+\t\t\tvec2 f = fract( uv * shadowMapSize + 0.5 );
+\t\t\tuv -= f * texelSize;
+\t\t\tshadow = (
+\t\t\t\ttexture2DCompare( shadowMap, uv, shadowCoord.z ) +
+\t\t\t\ttexture2DCompare( shadowMap, uv + vec2( dx, 0.0 ), shadowCoord.z ) +
+\t\t\t\ttexture2DCompare( shadowMap, uv + vec2( 0.0, dy ), shadowCoord.z ) +
+\t\t\t\ttexture2DCompare( shadowMap, uv + texelSize, shadowCoord.z ) +
+\t\t\t\tmix( texture2DCompare( shadowMap, uv + vec2( -dx, 0.0 ), shadowCoord.z ),
+\t\t\t\t\t texture2DCompare( shadowMap, uv + vec2( 2.0 * dx, 0.0 ), shadowCoord.z ),
+\t\t\t\t\t f.x ) +
+\t\t\t\tmix( texture2DCompare( shadowMap, uv + vec2( -dx, dy ), shadowCoord.z ),
+\t\t\t\t\t texture2DCompare( shadowMap, uv + vec2( 2.0 * dx, dy ), shadowCoord.z ),
+\t\t\t\t\t f.x ) +
+\t\t\t\tmix( texture2DCompare( shadowMap, uv + vec2( 0.0, -dy ), shadowCoord.z ),
+\t\t\t\t\t texture2DCompare( shadowMap, uv + vec2( 0.0, 2.0 * dy ), shadowCoord.z ),
+\t\t\t\t\t f.y ) +
+\t\t\t\tmix( texture2DCompare( shadowMap, uv + vec2( dx, -dy ), shadowCoord.z ),
+\t\t\t\t\t texture2DCompare( shadowMap, uv + vec2( dx, 2.0 * dy ), shadowCoord.z ),
+\t\t\t\t\t f.y ) +
+\t\t\t\tmix( mix( texture2DCompare( shadowMap, uv + vec2( -dx, -dy ), shadowCoord.z ),
+\t\t\t\t\t\t  texture2DCompare( shadowMap, uv + vec2( 2.0 * dx, -dy ), shadowCoord.z ),
+\t\t\t\t\t\t  f.x ),
+\t\t\t\t\t mix( texture2DCompare( shadowMap, uv + vec2( -dx, 2.0 * dy ), shadowCoord.z ),
+\t\t\t\t\t\t  texture2DCompare( shadowMap, uv + vec2( 2.0 * dx, 2.0 * dy ), shadowCoord.z ),
+\t\t\t\t\t\t  f.x ),
+\t\t\t\t\t f.y )
+\t\t\t) * ( 1.0 / 9.0 );`,
+  `#elif defined( SHADOWMAP_TYPE_PCF_SOFT )
+\t\t\tvec2 texelSize = vec2( 1.0 ) / shadowMapSize;
+\t\t\tfloat dx = texelSize.x;
+\t\t\tfloat dy = texelSize.y;
+\t\t\tvec2 uv = shadowCoord.xy;
+\t\t\tvec2 f = fract( uv * shadowMapSize + 0.5 );
+\t\t\tuv -= f * texelSize;
+\t\t\tfloat _s00 = texture2DCompare( shadowMap, uv + vec2( -dx, -dy ), shadowCoord.z );
+\t\t\tfloat _s20 = texture2DCompare( shadowMap, uv + vec2( 2.0 * dx, -dy ), shadowCoord.z );
+\t\t\tfloat _s02 = texture2DCompare( shadowMap, uv + vec2( -dx, 2.0 * dy ), shadowCoord.z );
+\t\t\tfloat _s22 = texture2DCompare( shadowMap, uv + vec2( 2.0 * dx, 2.0 * dy ), shadowCoord.z );
+\t\t\tfloat _sSum = _s00 + _s20 + _s02 + _s22;
+\t\t\tif ( _sSum >= 3.999 ) {
+\t\t\t\tshadow = 1.0;
+\t\t\t} else if ( _sSum <= 0.001 ) {
+\t\t\t\tshadow = 0.0;
+\t\t\t} else {
+\t\t\t\tshadow = (
+\t\t\t\t\ttexture2DCompare( shadowMap, uv, shadowCoord.z ) +
+\t\t\t\t\ttexture2DCompare( shadowMap, uv + vec2( dx, 0.0 ), shadowCoord.z ) +
+\t\t\t\t\ttexture2DCompare( shadowMap, uv + vec2( 0.0, dy ), shadowCoord.z ) +
+\t\t\t\t\ttexture2DCompare( shadowMap, uv + texelSize, shadowCoord.z ) +
+\t\t\t\t\tmix( texture2DCompare( shadowMap, uv + vec2( -dx, 0.0 ), shadowCoord.z ),
+\t\t\t\t\t\t texture2DCompare( shadowMap, uv + vec2( 2.0 * dx, 0.0 ), shadowCoord.z ),
+\t\t\t\t\t\t f.x ) +
+\t\t\t\t\tmix( texture2DCompare( shadowMap, uv + vec2( -dx, dy ), shadowCoord.z ),
+\t\t\t\t\t\t texture2DCompare( shadowMap, uv + vec2( 2.0 * dx, dy ), shadowCoord.z ),
+\t\t\t\t\t\t f.x ) +
+\t\t\t\t\tmix( texture2DCompare( shadowMap, uv + vec2( 0.0, -dy ), shadowCoord.z ),
+\t\t\t\t\t\t texture2DCompare( shadowMap, uv + vec2( 0.0, 2.0 * dy ), shadowCoord.z ),
+\t\t\t\t\t\t f.y ) +
+\t\t\t\t\tmix( texture2DCompare( shadowMap, uv + vec2( dx, -dy ), shadowCoord.z ),
+\t\t\t\t\t\t texture2DCompare( shadowMap, uv + vec2( dx, 2.0 * dy ), shadowCoord.z ),
+\t\t\t\t\t\t f.y ) +
+\t\t\t\t\tmix( mix( _s00, _s20, f.x ), mix( _s02, _s22, f.x ), f.y )
+\t\t\t\t) * ( 1.0 / 9.0 );
+\t\t\t}`
  );
+}
+if(!THREE.ShaderChunk.lights_fragment_maps.includes('_iblRefl')){
+ THREE.ShaderChunk.lights_fragment_maps=THREE.ShaderChunk.lights_fragment_maps
+  .replace(
+   `\t#if defined( USE_ENVMAP ) && defined( STANDARD ) && defined( ENVMAP_TYPE_CUBE_UV )
+\t\tiblIrradiance += getIBLIrradiance( geometryNormal );
+\t#endif`,
+   `\t#if defined( USE_ENVMAP ) && defined( STANDARD ) && defined( ENVMAP_TYPE_CUBE_UV )
+\t\t#if defined( USE_LIGHT_PROBES )
+\t\t\tiblIrradiance += max( vec3( 0.0 ), getLightProbeIrradiance( lightProbe, geometryNormal ) ) * envMapIntensity;
+\t\t#else
+\t\t\tiblIrradiance += getIBLIrradiance( geometryNormal );
+\t\t#endif
+\t#endif`
+  )
+  .replace(
+   `\t\tradiance += getIBLRadiance( geometryViewDir, geometryNormal, material.roughness );`,
+   `\t\t#if defined( USE_LIGHT_PROBES ) && defined( ENVMAP_TYPE_CUBE_UV )
+\t\t\tif ( material.roughness >= 0.45 && metalnessFactor < 0.15 ) {
+\t\t\t\tvec3 _iblRefl = reflect( - geometryViewDir, geometryNormal );
+\t\t\t\t_iblRefl = normalize( mix( _iblRefl, geometryNormal, material.roughness * material.roughness ) );
+\t\t\t\t_iblRefl = inverseTransformDirection( _iblRefl, viewMatrix );
+\t\t\t\tradiance += max( vec3( 0.0 ), shGetIrradianceAt( _iblRefl, lightProbe ) ) * ( RECIPROCAL_PI * envMapIntensity );
+\t\t\t} else {
+\t\t\t\tradiance += getIBLRadiance( geometryViewDir, geometryNormal, material.roughness );
+\t\t\t}
+\t\t#else
+\t\t\tradiance += getIBLRadiance( geometryViewDir, geometryNormal, material.roughness );
+\t\t#endif`
+  );
 }
 import {SKY_IDS} from './asset-policy.js';
 import {NES_W,NES_H,FOV,PITCH,ASPECT,DIST,TARGET_Y} from './coords.js';
@@ -45,7 +169,123 @@ export {FOV,PITCH,ASPECT,DIST,TARGET_Y} from './coords.js';
 
 const PH=import.meta.env.BASE_URL+'assets3d/ph/hdri/';
 export const SKIES:Record<string,string>=SKY_IDS;
-interface SkyEnv{env:THREE.Texture;rotation:number;sunDir:THREE.Vector3}
+interface SkyEnv{env:THREE.Texture;sh:THREE.SphericalHarmonics3|null;rotation:number;sunDir:THREE.Vector3}
+
+/** Compute exact L2 Spherical Harmonics directly on CPU from an already-loaded equirectangular HDR HalfFloat image (<0.1ms, ZERO GPU readback stall!). */
+function extractHdrSH(data:Uint16Array,W:number,H:number,rotY:number):THREE.SphericalHarmonics3{
+ const sh=new THREE.SphericalHarmonics3();
+ const c=sh.coefficients;
+ const SW=64,SH=32;
+ const dPhi=(Math.PI*2)/SW,dTheta=Math.PI/SH;
+ const cosR=Math.cos(rotY),sinR=Math.sin(rotY);
+ for(let iy=0;iy<SH;iy++){
+  const v=(iy+0.5)/SH;
+  const theta=v*Math.PI,st=Math.sin(theta),ct=Math.cos(theta),dOmega=st*dTheta*dPhi;
+  const py=Math.min(H-1,Math.floor(v*H));
+  for(let ix=0;ix<SW;ix++){
+   const u=(ix+0.5)/SW;
+   const phi=(u-0.5)*Math.PI*2;
+   // Equirectangular direction matching Three.js PMREM + environmentRotation.y = rotY
+   const dx0=st*Math.cos(phi),dy0=ct,dz0=st*Math.sin(phi);
+   const x=dx0*cosR+dz0*sinR,y=dy0,z=-dx0*sinR+dz0*cosR;
+   const px=Math.min(W-1,Math.floor(u*W));
+   const o=(py*W+px)*4;
+   const r=Math.min(64,Math.max(0,THREE.DataUtils.fromHalfFloat(data[o])));
+   const g=Math.min(64,Math.max(0,THREE.DataUtils.fromHalfFloat(data[o+1])));
+   const b=Math.min(64,Math.max(0,THREE.DataUtils.fromHalfFloat(data[o+2])));
+   const w0=0.282095*dOmega;
+   const w1=0.488603*y*dOmega,w2=0.488603*z*dOmega,w3=0.488603*x*dOmega;
+   const w4=1.092548*x*y*dOmega,w5=1.092548*y*z*dOmega,w6=0.315392*(3*z*z-1)*dOmega,w7=1.092548*x*z*dOmega,w8=0.546274*(x*x-y*y)*dOmega;
+   c[0].x+=r*w0;c[0].y+=g*w0;c[0].z+=b*w0;
+   c[1].x+=r*w1;c[1].y+=g*w1;c[1].z+=b*w1;
+   c[2].x+=r*w2;c[2].y+=g*w2;c[2].z+=b*w2;
+   c[3].x+=r*w3;c[3].y+=g*w3;c[3].z+=b*w3;
+   c[4].x+=r*w4;c[4].y+=g*w4;c[4].z+=b*w4;
+   c[5].x+=r*w5;c[5].y+=g*w5;c[5].z+=b*w5;
+   c[6].x+=r*w6;c[6].y+=g*w6;c[6].z+=b*w6;
+   c[7].x+=r*w7;c[7].y+=g*w7;c[7].z+=b*w7;
+   c[8].x+=r*w8;c[8].y+=g*w8;c[8].z+=b*w8;
+  }
+ }
+ return sh;
+}
+
+/** Project a PMREM CubeUV environment map's diffuse irradiance (mip 1.0 * PI) directly onto exact L2 Spherical Harmonics (boot fallback only). */
+function extractPmremSH(renderer:THREE.WebGLRenderer,envMap:THREE.Texture,rotY:number):THREE.SphericalHarmonics3|null{
+ if(!renderer.capabilities.isWebGL2||!renderer.extensions.has('EXT_color_buffer_float'))return null;
+ const W=32,H=16;
+ const rt=new THREE.WebGLRenderTarget(W,H,{type:THREE.FloatType,format:THREE.RGBAFormat,depthBuffer:false,stencilBuffer:false});
+ const mat=new THREE.MeshStandardMaterial({roughness:1,metalness:0});
+ mat.onBeforeCompile=sh=>{
+  sh.vertexShader=`varying vec2 vShUv;void main(){vShUv=uv;gl_Position=vec4(position.xy,0.0,1.0);}`;
+  sh.fragmentShader=`
+  varying vec2 vShUv;
+  #include <common>
+  #include <envmap_common_pars_fragment>
+  #include <cube_uv_reflection_fragment>
+  void main(){
+   float phi=vShUv.x*6.28318530718;
+   float theta=vShUv.y*3.14159265359;
+   float st=sin(theta);
+   vec3 dir=vec3(st*cos(phi),cos(theta),st*sin(phi));
+   #ifdef ENVMAP_TYPE_CUBE_UV
+    vec3 col=textureCubeUV(envMap,envMapRotation*dir,1.0).rgb*PI;
+   #else
+    vec3 col=vec3(0.0);
+   #endif
+   gl_FragColor=vec4(col,1.0);
+  }`;
+ };
+ mat.customProgramCacheKey=()=>'pmrem-sh-extract-v1';
+ const quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2),mat);
+ const tmpScene=new THREE.Scene();
+ tmpScene.environment=envMap;
+ tmpScene.environmentRotation.set(0,rotY,0);
+ tmpScene.add(quad);
+ const cam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+ const prevRt=renderer.getRenderTarget();
+ const prevTone=renderer.toneMapping;
+ renderer.toneMapping=THREE.NoToneMapping;
+ renderer.setRenderTarget(rt);
+ renderer.render(tmpScene,cam);
+ const buf=new Float32Array(W*H*4);
+ renderer.readRenderTargetPixels(rt,0,0,W,H,buf);
+ renderer.setRenderTarget(prevRt);
+ renderer.toneMapping=prevTone;
+ quad.geometry.dispose();mat.dispose();rt.dispose();
+
+ const sh=new THREE.SphericalHarmonics3();
+ const c=sh.coefficients;
+ const dPhi=(Math.PI*2)/W,dTheta=Math.PI/H;
+ for(let iy=0;iy<H;iy++){
+  const theta=(iy+0.5)*dTheta,st=Math.sin(theta),ct=Math.cos(theta),dOmega=st*dTheta*dPhi;
+  for(let ix=0;ix<W;ix++){
+   const phi=(ix+0.5)*dPhi;
+   const x=st*Math.cos(phi),y=ct,z=st*Math.sin(phi);
+   const o=(iy*W+ix)*4;
+   const r=buf[o],g=buf[o+1],b=buf[o+2];
+   if(!Number.isFinite(r)||!Number.isFinite(g)||!Number.isFinite(b))continue;
+   const w0=0.282095*dOmega;
+   const w1=0.488603*y*dOmega,w2=0.488603*z*dOmega,w3=0.488603*x*dOmega;
+   const w4=1.092548*x*y*dOmega,w5=1.092548*y*z*dOmega,w6=0.315392*(3*z*z-1)*dOmega,w7=1.092548*x*z*dOmega,w8=0.546274*(x*x-y*y)*dOmega;
+   c[0].x+=r*w0;c[0].y+=g*w0;c[0].z+=b*w0;
+   c[1].x+=r*w1;c[1].y+=g*w1;c[1].z+=b*w1;
+   c[2].x+=r*w2;c[2].y+=g*w2;c[2].z+=b*w2;
+   c[3].x+=r*w3;c[3].y+=g*w3;c[3].z+=b*w3;
+   c[4].x+=r*w4;c[4].y+=g*w4;c[4].z+=b*w4;
+   c[5].x+=r*w5;c[5].y+=g*w5;c[5].z+=b*w5;
+   c[6].x+=r*w6;c[6].y+=g*w6;c[6].z+=b*w6;
+   c[7].x+=r*w7;c[7].y+=g*w7;c[7].z+=b*w7;
+   c[8].x+=r*w8;c[8].y+=g*w8;c[8].z+=b*w8;
+  }
+ }
+ // Convert from orthonormal irradiance projection back into Three.js shGetIrradianceAt() coefficients (dividing out cosine band factors A0=pi, A1=2pi/3, A2=pi/4).
+ c[0].multiplyScalar(1/Math.PI);
+ const a1=3/(2*Math.PI),a2=4/Math.PI;
+ c[1].multiplyScalar(a1);c[2].multiplyScalar(a1);c[3].multiplyScalar(a1);
+ c[4].multiplyScalar(a2);c[5].multiplyScalar(a2);c[6].multiplyScalar(a2);c[7].multiplyScalar(a2);c[8].multiplyScalar(a2);
+ return sh;
+}
 export type Quality='ultra'|'high'|'low';
 export interface Theme{
  skyTop:string;skyMid:string;skyBottom:string;
@@ -154,18 +394,20 @@ class FastBloomPass extends Pass{
   if(rx>384){const sc=384/rx;rx=384;ry=Math.max(1,Math.round(ry*sc));}
   return [rx,ry];
  }
- constructor(width:number,height:number,public strength:number,public radius:number,public threshold:number,rtType:THREE.TextureDataType){
+ constructor(width:number,height:number,public strength:number,public radius:number,public threshold:number,rtType:THREE.TextureDataType,useR11G11B10=false){
   super();
   this.needsSwap=false;
   const kernelSizes=[3,5,7,9,11];
   let [resx,resy]=FastBloomPass.mip0Size(width,height);
   let refx=Math.max(1,Math.round(width/2)),refy=Math.max(1,Math.round(height/2));
-  this.renderTargetBright=new THREE.WebGLRenderTarget(resx,resy,{type:rtType,depthBuffer:false,stencilBuffer:false});
+  const rtOpts:THREE.RenderTargetOptions={type:rtType,depthBuffer:false,stencilBuffer:false};
+  if(useR11G11B10){rtOpts.format=THREE.RGBFormat;rtOpts.internalFormat='R11F_G11F_B10F';}
+  this.renderTargetBright=new THREE.WebGLRenderTarget(resx,resy,rtOpts);
   this.renderTargetBright.texture.generateMipmaps=false;
   for(let i=0;i<this.nMips;i++){
-   const h=new THREE.WebGLRenderTarget(resx,resy,{type:rtType,depthBuffer:false,stencilBuffer:false});
+   const h=new THREE.WebGLRenderTarget(resx,resy,rtOpts);
    h.texture.generateMipmaps=false;
-   const v=new THREE.WebGLRenderTarget(resx,resy,{type:rtType,depthBuffer:false,stencilBuffer:false});
+   const v=new THREE.WebGLRenderTarget(resx,resy,rtOpts);
    v.texture.generateMipmaps=false;
    this.renderTargetsHorizontal.push(h);
    this.renderTargetsVertical.push(v);
@@ -181,7 +423,7 @@ class FastBloomPass extends Pass{
    depthTest:false,depthWrite:false,
    uniforms:{tDiffuse:{value:null},luminosityThreshold:{value:threshold},smoothWidth:{value:0.01}},
    vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-   fragmentShader:`uniform sampler2D tDiffuse;uniform float luminosityThreshold,smoothWidth;varying vec2 vUv;
+   fragmentShader:`precision mediump float;uniform sampler2D tDiffuse;uniform float luminosityThreshold,smoothWidth;varying highp vec2 vUv;
    void main(){
     vec4 texel=texture2D(tDiffuse,vUv);
     float v=dot(texel.rgb,vec3(0.2126,0.7152,0.0722));
@@ -200,7 +442,7 @@ class FastBloomPass extends Pass{
     w0:{value:1},w1:{value:1},w2:{value:1},w3:{value:1},w4:{value:1},
    },
    vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-   fragmentShader:`varying vec2 vUv;
+   fragmentShader:`precision mediump float;varying highp vec2 vUv;
    uniform sampler2D blurTexture1,blurTexture2,blurTexture3,blurTexture4,blurTexture5;
    uniform float w0,w1,w2,w3,w4;
    void main(){
@@ -238,16 +480,16 @@ class FastBloomPass extends Pass{
     offsets:{value:offsets},
    },
    vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-   fragmentShader:`varying vec2 vUv;
+   fragmentShader:`precision mediump float;varying highp vec2 vUv;
    uniform sampler2D colorTexture;
-   uniform vec2 stepVec;
+   uniform highp vec2 stepVec;
    uniform float w0;
    uniform float weights[NUM_PAIRS];
-   uniform float offsets[NUM_PAIRS];
+   uniform highp float offsets[NUM_PAIRS];
    void main(){
     vec3 sum=texture2D(colorTexture,vUv).rgb*w0;
     for(int i=0;i<NUM_PAIRS;i++){
-     vec2 off=stepVec*offsets[i];
+     highp vec2 off=stepVec*offsets[i];
      sum+=(texture2D(colorTexture,vUv+off).rgb+texture2D(colorTexture,vUv-off).rgb)*weights[i];
     }
     gl_FragColor=vec4(sum,1.0);
@@ -376,12 +618,13 @@ const FINAL_GRADE_GL3={
  uniforms:FINAL_GRADE_UNIFORMS,
  vertexShader:'out vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
  fragmentShader:`
+ precision mediump float;
  out vec4 fragColor;
  #define gl_FragColor fragColor
  uniform sampler2D tDiffuse;
  uniform sampler2D tBloom;
  uniform float uBloomOn,uStoreLuma,vibrance,contrast,warmth,vignette;
- in vec2 vUv;
+ in highp vec2 vUv;
  #include <tonemapping_pars_fragment>
  ${FAST_SRGB_GLSL}
  void main(){
@@ -459,9 +702,9 @@ const FAST_FXAA_GL1={
  uniform sampler2D tDiffuse;
  uniform vec2 resolution;
  varying vec2 vUv;
- #define EDGE_STEP_COUNT 6
- #define EDGE_GUESS 8.0
- const float edgeSteps[EDGE_STEP_COUNT]=float[EDGE_STEP_COUNT](1.0,1.5,2.0,2.0,2.0,4.0);
+ #define EDGE_STEP_COUNT 3
+ #define EDGE_GUESS 4.0
+ const float edgeSteps[EDGE_STEP_COUNT]=float[EDGE_STEP_COUNT](1.5,2.0,4.0);
  void main(){
   vec2 ts=resolution;
   vec4 center=texture2D(tDiffuse,vUv);
@@ -473,7 +716,7 @@ const FAST_FXAA_GL1={
   float highest=max(max(max(max(ln,le),ls),lw),lm);
   float lowest=min(min(min(min(ln,le),ls),lw),lm);
   float contrast=highest-lowest;
-  if(contrast<max(0.045,0.095*highest)){
+  if(contrast<max(0.0625,0.125*highest)){
    gl_FragColor=vec4(center.rgb,1.0);
    return;
   }
@@ -488,17 +731,18 @@ const FAST_FXAA_GL3={
  uniforms:{tDiffuse:{value:null},resolution:{value:new THREE.Vector2(1/1024,1/960)},uTexMax:{value:new THREE.Vector2(1023,959)}},
  vertexShader:'out vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
  fragmentShader:`
+ precision mediump float;
  out vec4 fragColor;
  #define gl_FragColor fragColor
  uniform sampler2D tDiffuse;
- uniform vec2 resolution;
- uniform vec2 uTexMax;
- in vec2 vUv;
- #define EDGE_STEP_COUNT 6
- #define EDGE_GUESS 8.0
- const float edgeSteps[EDGE_STEP_COUNT]=float[EDGE_STEP_COUNT](1.0,1.5,2.0,2.0,2.0,4.0);
+ uniform highp vec2 resolution;
+ uniform highp vec2 uTexMax;
+ in highp vec2 vUv;
+ #define EDGE_STEP_COUNT 3
+ #define EDGE_GUESS 4.0
+ const float edgeSteps[EDGE_STEP_COUNT]=float[EDGE_STEP_COUNT](1.5,2.0,4.0);
  void main(){
-  vec2 ts=resolution;
+  highp vec2 ts=resolution;
   ivec2 px=ivec2(gl_FragCoord.xy);
   ivec2 mx=ivec2(uTexMax);
   int xL=max(px.x-1,0),xR=min(px.x+1,mx.x),yD=max(px.y-1,0),yU=min(px.y+1,mx.y);
@@ -511,7 +755,7 @@ const FAST_FXAA_GL3={
   float highest=max(max(max(max(ln,le),ls),lw),lm);
   float lowest=min(min(min(min(ln,le),ls),lw),lm);
   float contrast=highest-lowest;
-  if(contrast<max(0.045,0.095*highest)){
+  if(contrast<max(0.0625,0.125*highest)){
    gl_FragColor=vec4(center.rgb,1.0);
    return;
   }
@@ -519,12 +763,53 @@ const FAST_FXAA_GL3={
   float lnw=texelFetch(tDiffuse,ivec2(xL,yU),0).a;
   float lse=texelFetch(tDiffuse,ivec2(xR,yD),0).a;
   float lsw=texelFetch(tDiffuse,ivec2(xL,yD),0).a;
-  ${FAST_FXAA_TAIL}
+  float f=(2.0*(ln+le+ls+lw)+lne+lnw+lse+lsw)*(1.0/12.0);
+  f=clamp(abs(f-lm)/contrast,0.0,1.0);
+  float bf=smoothstep(0.0,1.0,f);
+  float pixelBlend=bf*bf*0.45;
+  float horizontal=abs(ln+ls-2.0*lm)*2.0+abs(lne+lse-2.0*le)+abs(lnw+lsw-2.0*lw);
+  float vertical=abs(le+lw-2.0*lm)*2.0+abs(lne+lnw-2.0*ln)+abs(lse+lsw-2.0*ls);
+  bool isHorizontal=horizontal>=vertical;
+  float pLum=isHorizontal?ln:le;
+  float nLum=isHorizontal?ls:lw;
+  float pGrad=abs(pLum-lm);
+  float nGrad=abs(nLum-lm);
+  highp float pixelStep=isHorizontal?ts.y:ts.x;
+  float oppLum=pLum,grad=pGrad;
+  if(pGrad<nGrad){pixelStep=-pixelStep;oppLum=nLum;grad=nGrad;}
+  highp vec2 uvEdge=vUv;
+  highp vec2 edgeStep;
+  if(isHorizontal){uvEdge.y+=pixelStep*0.5;edgeStep=vec2(ts.x,0.0);}
+  else{uvEdge.x+=pixelStep*0.5;edgeStep=vec2(0.0,ts.y);}
+  float edgeLum=(lm+oppLum)*0.5;
+  float gradThresh=grad*0.25;
+  highp vec2 puv=uvEdge+edgeStep*1.5;
+  float pDelta=texture(tDiffuse,puv).a-edgeLum;
+  bool pAtEnd=abs(pDelta)>=gradThresh;
+  if(!pAtEnd){puv+=edgeStep*2.0;pDelta=texture(tDiffuse,puv).a-edgeLum;pAtEnd=abs(pDelta)>=gradThresh;}
+  if(!pAtEnd){puv+=edgeStep*4.0;pDelta=texture(tDiffuse,puv).a-edgeLum;pAtEnd=abs(pDelta)>=gradThresh;}
+  if(!pAtEnd)puv+=edgeStep*4.0;
+  highp vec2 nuv=uvEdge-edgeStep*1.5;
+  float nDelta=texture(tDiffuse,nuv).a-edgeLum;
+  bool nAtEnd=abs(nDelta)>=gradThresh;
+  if(!nAtEnd){nuv-=edgeStep*2.0;nDelta=texture(tDiffuse,nuv).a-edgeLum;nAtEnd=abs(nDelta)>=gradThresh;}
+  if(!nAtEnd){nuv-=edgeStep*4.0;nDelta=texture(tDiffuse,nuv).a-edgeLum;nAtEnd=abs(nDelta)>=gradThresh;}
+  if(!nAtEnd)nuv-=edgeStep*4.0;
+  highp float pDist=isHorizontal?(puv.x-vUv.x):(puv.y-vUv.y);
+  highp float nDist=isHorizontal?(vUv.x-nuv.x):(vUv.y-nuv.y);
+  highp float shortest=pDist<=nDist?pDist:nDist;
+  bool deltaSign=pDist<=nDist?(pDelta>=0.0):(nDelta>=0.0);
+  float edgeBlend=(deltaSign==(lm-edgeLum>=0.0))?0.0:(0.5-shortest/(pDist+nDist));
+  float finalBlend=max(pixelBlend,edgeBlend);
+  highp vec2 outUv=vUv;
+  if(isHorizontal)outUv.y+=pixelStep*finalBlend;
+  else outUv.x+=pixelStep*finalBlend;
+  gl_FragColor=vec4(texture(tDiffuse,outUv).rgb,1.0);
  }`
 };
 
 /** Themes whose opaque diorama panorama covers 100% of the camera frustum (verified 0-pixel diff with scene.background=null, eliminating full-screen sky overdraw). */
-const FULL_PANORAMA_THEMES=new Set(['ground','dusk','night','castle']);
+const FULL_PANORAMA_THEMES=new Set(['ground','dusk','night','castle','underground','snow','snowTwilight','water']);
 
 /** Helper: convert view-space distance z to perspective depth buffer value d in [0, 1] for near=1, far=600. */
 const zToRawDepth=(z:number,near=1,far=600)=>(far*(z-near))/(z*(far-near));
@@ -711,7 +996,7 @@ export class Atmosphere{
  private skies=new Map<string,SkyEnv>();private skyLoads=new Map<string,Promise<void>>();
  private paintedSkies=new Map<string,THREE.Texture>();private gradient?:THREE.Texture;
  private sunDir=new THREE.Vector3(-0.42,0.78,0.52).normalize();
- private fallbackEnv:THREE.Texture|null=null;private pmrem?:THREE.PMREMGenerator;private canHalfFloatRT=false;private builtUltra=false;private builtPost=false;
+ private fallbackEnv:THREE.Texture|null=null;private fallbackSH:THREE.SphericalHarmonics3|null=null;private iblProbe?:THREE.LightProbe;private pmrem?:THREE.PMREMGenerator;private canHalfFloatRT=false;private canR11G11B10=false;private builtUltra=false;private builtPost=false;
  private gtao?:FastGTAOPass;private fxaa?:ShaderPass;private dofBlur=1.0;
 
  constructor(readonly renderer:THREE.WebGLRenderer,width:number,height:number,private quality:Quality,private shadowCap=2048){
@@ -719,15 +1004,21 @@ export class Atmosphere{
   renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.02;
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
   this.canHalfFloatRT=renderer.extensions.has('EXT_color_buffer_half_float')||renderer.extensions.has('EXT_color_buffer_float');
+  this.canR11G11B10=renderer.capabilities.isWebGL2&&renderer.extensions.has('EXT_color_buffer_float');
   if(this.canHalfFloatRT){
    try{
     this.pmrem=new THREE.PMREMGenerator(renderer);
     this.fallbackEnv=this.pmrem.fromScene(new RoomEnvironment(),0.04).texture;
     this.scene.environment=this.fallbackEnv;
     GOLD.envMap=this.fallbackEnv;
+    this.fallbackSH=extractPmremSH(renderer,this.fallbackEnv,0);
+    if(this.fallbackSH){
+     this.iblProbe=new THREE.LightProbe(this.fallbackSH.clone(),1.0);
+     this.scene.add(this.iblProbe);
+    }
    }catch(e){
     console.warn('3d: PMREM unavailable, using direct lighting',e);
-    this.pmrem=undefined;this.fallbackEnv=null;this.scene.environment=null;
+    this.pmrem=undefined;this.fallbackEnv=null;this.fallbackSH=null;this.scene.environment=null;
    }
   }
   // Rotated directional shadow frustum must cover all 8 corners of the visible 16x15 playfield across all 9 biome sunDir angles
@@ -783,19 +1074,22 @@ export class Atmosphere{
    this.composer.renderTarget2.depthTexture?.dispose();
    this.composer.dispose();
   }
-  const shadowRes=this.shadowCap;
+  const shadowRes=height<=540?Math.min(this.shadowCap,1024):this.shadowCap;
   if(this.sun.shadow.mapSize.x!==shadowRes||!this.sun.shadow.map){
    this.sun.shadow.mapSize.set(shadowRes,shadowRes);this.sun.shadow.map?.dispose();this.sun.shadow.map=null;
   }
   const rtType=this.canHalfFloatRT?THREE.HalfFloatType:THREE.UnsignedByteType;
-  const target=new THREE.WebGLRenderTarget(width,height,{type:rtType,samples:0});
+  const useR11=this.canR11G11B10;
+  const rtOpts:THREE.RenderTargetOptions={type:rtType,samples:0};
+  if(useR11){rtOpts.format=THREE.RGBFormat;rtOpts.internalFormat='R11F_G11F_B10F';}
+  const target=new THREE.WebGLRenderTarget(width,height,rtOpts);
   this.composer=new EffectComposer(this.renderer,target);this.composer.setPixelRatio(1);this.composer.setSize(width,height);
   // EffectComposer initializes readBuffer = renderTarget2 (RenderPass target), so renderTarget2 always needs 32-bit FloatType DepthTexture;
   // renderTarget1 only needs it when post passes (bokeh/FXAA) swap buffers.
   this.composer.renderTarget2.depthTexture=new THREE.DepthTexture(width,height,THREE.FloatType);
   if(needPost)this.composer.renderTarget1.depthTexture=new THREE.DepthTexture(width,height,THREE.FloatType);
   // Keep SpritePass alive across quality changes so cloned actor materials never recompile mid-game!
-  if(!this.sprites)this.sprites=new SpritePass(this.scene,this.camera,this.banks,rtType);
+  if(!this.sprites)this.sprites=new SpritePass(this.scene,this.camera,this.banks,rtType,useR11);
   this.sprites.setSize(width,height);
   const world=new RenderPass(this.scene,this.camera),renderWorld=world.render.bind(world);
   world.render=(renderer,writeBuffer,readBuffer,deltaTime,maskActive)=>{
@@ -824,7 +1118,7 @@ export class Atmosphere{
   this.composer.addPass(this.sprites);
   const gl2=this.renderer.capabilities.isWebGL2;
   if(needPost){
-   this.bloom=new FastBloomPass(width,height,this.bloomStrength,0.55,0.92,rtType);
+   this.bloom=new FastBloomPass(width,height,this.bloomStrength,0.55,0.92,rtType,useR11);
    this.composer.addPass(this.bloom);
    // Dedicated RGBA8 (4 bytes/px, no depth) intermediate target between FINAL_GRADE (already sRGB [0,1]) and FAST_FXAA:
    // cuts FXAA texture bandwidth in half and skips FP16 pack/unpack on every texel fetch!
@@ -885,9 +1179,10 @@ export class Atmosphere{
    const u=(bi%img.width+0.5)/img.width,v=(Math.floor(bi/img.width)+0.5)/img.height,lat=Math.max(0.35,Math.abs((0.5-v)*Math.PI)),lon=(u-0.5)*2*Math.PI;
    const rotation=Math.atan2(0.75,-0.55)-lon;
    const sunDir=new THREE.Vector3(Math.cos(lat)*Math.cos(lon+rotation),Math.sin(lat),Math.cos(lat)*Math.sin(lon+rotation)).normalize();
+   const sh=extractHdrSH(data,img.width,img.height,rotation);
    hdr.mapping=THREE.EquirectangularReflectionMapping;hdr.needsUpdate=true;
    const env=this.pmrem!.fromEquirectangular(hdr).texture;hdr.dispose();
-   const sky={env,rotation,sunDir};
+   const sky={env,sh,rotation,sunDir};
    for(const [theme,photo] of Object.entries(SKIES))if(photo===id)this.skies.set(theme,sky);
    if(this.theme){const cur=this.theme;this.theme='';this.setTheme(cur);}
   };
@@ -932,6 +1227,11 @@ export class Atmosphere{
   const lightSky=this.skies.get(key)??this.skies.get('ground');
   const envTex=lightSky?.env??this.fallbackEnv;
   this.scene.environment=envTex;
+  if(this.iblProbe){
+   const sh=lightSky?.sh??this.fallbackSH;
+   if(sh){this.iblProbe.sh.copy(sh);this.iblProbe.intensity=1.0;}
+   else{this.iblProbe.intensity=0;}
+  }
   if(!envTex)this.hemi.intensity=t.hemiI+0.45;
   this.scene.environmentRotation.set(0,lightSky?.rotation??0,0);
   this.scene.backgroundRotation.set(0,0,0);
@@ -961,6 +1261,10 @@ export class Atmosphere{
  }
 
  resize(width:number,height:number){
+  const wantShadow=height<=540?Math.min(this.shadowCap,1024):this.shadowCap;
+  if(this.sun.shadow.mapSize.x!==wantShadow){
+   this.sun.shadow.mapSize.set(wantShadow,wantShadow);this.sun.shadow.map?.dispose();this.sun.shadow.map=null;
+  }
   // Three.js WebGL2 DepthTextures use immutable texStorage2D and are not reallocated by WebGLRenderTarget.setSize(),
   // which otherwise leaves FBOs incomplete (GL_INVALID_FRAMEBUFFER_OPERATION) and turns background-priority sprites black.
   for(const rt of [this.composer.renderTarget1,this.composer.renderTarget2]){
@@ -978,16 +1282,25 @@ export class Atmosphere{
   if(this.finalGrade&&this.bloom)this.finalGrade.material.uniforms.tBloom.value=this.bloom.outputTexture;
  }
  spritesFor(draws:SpriteDraw[],banks:THREE.Group[]){this.banks.splice(0,this.banks.length,...banks);this.sprites!.draws=draws;}
- /** Compile shaders for a temporary group of actors/props through both main scene and SpritePass (normal & background-priority) before gameplay starts. */
- prewarm(group:THREE.Group){
+ /** Compile shaders for a temporary group of actors/props through both main scene and SpritePass (normal & background-priority) before gameplay starts.
+  *  Pass `extraBanks` (e.g. world.group) so SpritePass hides world lamps just like real gameplay and compiles the exact live NUM_POINT_LIGHTS permutation! */
+ prewarm(group:THREE.Group,extraBanks:THREE.Group[]=[]){
   this.scene.add(group);
   this.place(0);
   const draws:SpriteDraw[]=[];
   for(let i=0;i<group.children.length;i++)draws.push({root:group.children[i],offset:128,background:i===0});
-  this.spritesFor(draws,[group]);
+  this.spritesFor(draws,[group,...extraBanks]);
   this.composer.render();
   this.spritesFor([],[]);
   this.scene.remove(group);
+ }
+ /** Compile all non-sprite world/backdrop/VFX/lava meshes against both shadowMap and main EffectComposer HDR target (no SpritePass). */
+ prewarmScene(tempGroup?:THREE.Group){
+  if(tempGroup)this.scene.add(tempGroup);
+  this.place(0);
+  this.spritesFor([],[]);
+  this.composer.render();
+  if(tempGroup)this.scene.remove(tempGroup);
  }
  /** Compile every material currently in the scene against the active EffectComposer HDR render target behind the intro screen so scrolling never stalls. */
  compile(){

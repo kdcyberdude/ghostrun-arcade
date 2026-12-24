@@ -8,6 +8,7 @@ import {Entities,ACTOR_MODELS} from './entities.js';
 import {Hud} from './hud.js';
 import {Props,fireballGroup,airBubbleMaterial} from './props.js';
 import {Actor} from './actors.js';
+import {framePiranha} from './piranha-frame.js';
 import {dressHammerBro} from './hammer-bro.js';
 import {LavaFx} from './lava-fx.js';
 import {ToyVfx} from './vfx.js';
@@ -25,35 +26,39 @@ const query=new URLSearchParams(location.search);
 /** Output heights (16:15 game frame): 0.5K (480p), 1K (960p), 2K (1440p), 4K (2160p). `?res=` picks one at load (older 960p/1080p links still work), `?scale=` too. */
 export const RESOLUTIONS:Record<string,number>={'0.5K':480,'1K':960,'960p':960,'1080p':1080,'2K':1440,'4K':2160};
 export type GpuTier='high'|'mid'|'legacy'|'low'|'software';
-function detectGpuTier(gl:WebGLRenderingContext|WebGL2RenderingContext):{tier:GpuTier;discrete:boolean;renderer:string;maxTextureSize:number}{
+function detectGpuTier(gl:WebGLRenderingContext|WebGL2RenderingContext):{tier:GpuTier;discrete:boolean;tablet:boolean;renderer:string;maxTextureSize:number}{
  const dbg=gl.getExtension('WEBGL_debug_renderer_info');
  const raw=String((dbg?gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL):null)??gl.getParameter(gl.RENDERER)??'');
  const maxTextureSize=Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)??4096);
  const mobile=typeof matchMedia==='function'&&matchMedia('(pointer: coarse)').matches;
  const cores=navigator.hardwareConcurrency||4;
  const mem=(navigator as Navigator&{deviceMemory?:number}).deviceMemory??8;
- if(/swiftshader|llvmpipe|softpipe|software|microsoft basic render/i.test(raw))return {tier:'software',discrete:false,renderer:raw,maxTextureSize};
+ if(/swiftshader|llvmpipe|softpipe|software|microsoft basic render/i.test(raw))return {tier:'software',discrete:false,tablet:false,renderer:raw,maxTextureSize};
  const discrete=!mobile&&/nvidia|geforce|\brtx\b|\bgtx\b|quadro|titan|radeon\s*(rx|pro|vii|vega\s*(56|64)|r9)|rdna|navi|intel.*arc/i.test(raw);
  const appleSilicon=!mobile&&(/apple\s*m\d/i.test(raw)||(/apple gpu/i.test(raw)&&/mac/i.test(navigator.platform||navigator.userAgent)));
- if(discrete||appleSilicon)return {tier:'high',discrete,renderer:raw,maxTextureSize};
- if(mobile||maxTextureSize<4096||/mali|adreno|powervr|immortalis|tegra|xclipse/i.test(raw))return {tier:'low',discrete:false,renderer:raw,maxTextureSize};
+ // Modern Retina Apple iPads (A14+/M1–M4) report Apple GPU + 16384 maxTextureSize + float render targets + tablet viewport (>=700 CSS px short side).
+ const minCssDim=typeof screen!=='undefined'?Math.min(screen.width,screen.height):0;
+ const hasFloatRT=Boolean(gl.getExtension('EXT_color_buffer_float'));
+ const appleTablet=mobile&&/apple gpu|apple\s*m\d/i.test(raw)&&minCssDim>=700&&maxTextureSize>=16384&&hasFloatRT;
+ if(discrete||appleSilicon||appleTablet)return {tier:'high',discrete,tablet:appleTablet,renderer:raw,maxTextureSize};
+ if(mobile||maxTextureSize<4096||/mali|adreno|powervr|immortalis|tegra|xclipse/i.test(raw))return {tier:'low',discrete:false,tablet:false,renderer:raw,maxTextureSize};
  // Older integrated GPUs (e.g. 2nd-10th gen Intel HD 2000-6300 / UHD 600-630 / Iris 540-655, AMD R2-R7, or any <=4-thread iGPU laptop like 5th-gen i5).
  const legacyIgpu=/intel.*\b(hd|uhd)\s*graphics(\s*\d{3,4})?\b|intel.*iris\s*(plus\s*)?graphics\s*(5\d\d|6\d\d|6100|6200)|\bradeon\s*(r[2-7]|vega\s*[3-8])\b/i.test(raw)&&!/iris\s*xe|arc/i.test(raw);
- if(legacyIgpu||cores<=4||mem<=4)return {tier:'legacy',discrete:false,renderer:raw,maxTextureSize};
- return {tier:'mid',discrete:false,renderer:raw,maxTextureSize};
+ if(legacyIgpu||cores<=4||mem<=4)return {tier:'legacy',discrete:false,tablet:false,renderer:raw,maxTextureSize};
+ return {tier:'mid',discrete:false,tablet:false,renderer:raw,maxTextureSize};
 }
 export class Renderer3D{
  private gl:THREE.WebGLRenderer;private atmosphere:Atmosphere;private kit=new Kit();private world!:World;private entities!:Entities;private hud:Hud;private props=new Props(this.kit);private lava=new LavaFx();private vfx=new ToyVfx();private avatar?:IntroAvatar;scale:number;private castleHeld=false;private hudShown=false;private warmedArea='';
  private spriteBanks:THREE.Group[]=[];private spritesBuf:import('./sprite-pass.js').SpriteDraw[]=[];private lastSim?:Simulation;
  private loopScrollPx=0;private prevLoopKey='';private prevLoopCam=0;private prevLoopFrame=-1;
- readonly gpuTier:GpuTier;readonly gpuDiscrete:boolean;readonly gpuRenderer:string;readonly maxTextureSize:number;
+ readonly gpuTier:GpuTier;readonly gpuDiscrete:boolean;readonly gpuTablet:boolean;readonly gpuRenderer:string;readonly maxTextureSize:number;
  /** True while the held castle picture is shown (read by tools/visual3d). */
  held=false;
  constructor(private canvas:HTMLCanvasElement){
   const res=RESOLUTIONS[query.get('res')??''];this.scale=res?res/NES_H:Number(query.get('scale')??4);
   this.gl=new THREE.WebGLRenderer({canvas,antialias:false,alpha:false,preserveDrawingBuffer:false,powerPreference:'high-performance'});
   canvas.addEventListener('webglcontextlost',e=>e.preventDefault(),false);
-  const gpu=detectGpuTier(this.gl.getContext());this.gpuTier=gpu.tier;this.gpuDiscrete=gpu.discrete;this.gpuRenderer=gpu.renderer;this.maxTextureSize=gpu.maxTextureSize;
+  const gpu=detectGpuTier(this.gl.getContext());this.gpuTier=gpu.tier;this.gpuDiscrete=gpu.discrete;this.gpuTablet=gpu.tablet;this.gpuRenderer=gpu.renderer;this.maxTextureSize=gpu.maxTextureSize;
   this.gl.info.autoReset=false;this.gl.localClippingEnabled=true;
   const shadowCap=this.gpuTier==='software'?512:(this.gpuTier==='low'||this.gpuTier==='legacy')?1024:2048;
   const askedQ=query.get('quality')??'';
@@ -93,7 +98,13 @@ export class Renderer3D{
   for(const name of ACTOR_MODELS){
    const inst=this.kit.instance(name);if(!inst)continue;
    if(name==='hammer_bro')dressHammerBro(new Actor(inst.root,inst.clips));
-   if(name==='piranha')inst.root.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh){const ms=Array.isArray(m.material)?m.material:[m.material];ms.forEach(mat=>{mat.side=THREE.DoubleSide;});}});
+   if(name==='piranha'){
+    const act=new Actor(inst.root,inst.clips);
+    inst.root.rotation.set(0,0.35,0);inst.root.position.set(0,0,0);inst.root.scale.set(1,1,1);
+    // Precompute exact 2D convex hulls for both Piranha poses once at boot -> 0ms during gameplay!
+    for(const ph of [0,0.5]){act.pose('idle',ph*act.duration('idle'),0);framePiranha(inst.root,ph,100);}
+    inst.root.scale.set(1,1,1);
+   }
    if(name==='mario')inst.root.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh){const ms=Array.isArray(m.material)?m.material:[m.material];ms.forEach(mat=>{mat.clippingPlanes=marioPrewarmClip;mat.clipShadows=true;});}});
    place(inst.root);
   }
@@ -105,6 +116,9 @@ export class Renderer3D{
   place(fireballGroup());
   const bubbleMesh=new THREE.Mesh(new THREE.SphereGeometry(0.16,12,8),airBubbleMaterial());
   bubbleMesh.castShadow=bubbleMesh.receiveShadow=false;place(bubbleMesh);
+  const spinyEgg=new THREE.Mesh(new THREE.SphereGeometry(0.34,12,8),new THREE.MeshStandardMaterial({color:0xd23a2a,roughness:0.55}));
+  spinyEgg.castShadow=spinyEgg.receiveShadow=true;spinyEgg.userData._prewarmMat=true;place(spinyEgg);
+  for(const propSample of this.props.prewarmSamples())place(propSample);
   const planes=[new THREE.Plane(new THREE.Vector3(1,0,0),100),new THREE.Plane(new THREE.Vector3(-1,0,0),100),new THREE.Plane(new THREE.Vector3(0,1,0),100),new THREE.Plane(new THREE.Vector3(0,-1,0),100)];
   for(const parts of [getDioramaUsedParts(),this.kit.parts('block_used'),this.kit.parts('block_brick'),this.kit.parts('block_brick_ug'),this.kit.parts('block_brick_castle'),this.kit.parts('block_brick_snow'),this.kit.parts('block_brick_water')]){
    if(!parts)continue;
@@ -113,15 +127,49 @@ export class Renderer3D{
    place(bg);
   }
   if(g.children.length){
-   // Prewarm ALL actors, dressed Hammer Bro, firebars, bubbles, and bump-blocks in BOTH light permutations:
-   // 1) Outdoor/Water (NUM_POINT_LIGHTS = 1) and 2) Castle/Underground (NUM_POINT_LIGHTS = 7) — zero mid-level shader compile freezes!
-   this.world.setPrewarmLights(false);this.lava.setPrewarmLights(false);
+   // 1) Prewarm ALL actors, props (lifts, clouds, springs, vines, castle flag, fireworks), firebars, fireballs, bubbles, debris, and clipped bump-blocks
+   //    through SpritePass with `this.spriteBanks` hidden (matching REAL gameplay where world.group is hidden during SpritePass -> exact NUM_POINT_LIGHTS = 1 & 3!).
+   this.world.setPrewarmLights(0);this.lava.setPrewarmLights(false);
    this.atmosphere.setTheme('ground');
-   this.atmosphere.prewarm(g);
-   this.world.setPrewarmLights(true);this.lava.setPrewarmLights(true);
+   this.atmosphere.prewarm(g,this.spriteBanks);
+   this.world.setPrewarmLights(4);this.lava.setPrewarmLights(true);
    this.atmosphere.setTheme('castle');
-   this.atmosphere.prewarm(g);
-   this.world.setPrewarmLights(false);this.lava.setPrewarmLights(false);
+   this.atmosphere.prewarm(g,this.spriteBanks);
+
+   // 2) Prewarm ALL core world tile pools + ToyVfx + LavaFx via fast shader compile (no redundant 2K bloom/FXAA renders!) across all 3 world light permutations.
+   this.vfx.prewarm();
+   this.lava.prewarm(true);
+   this.world.setPrewarmLights(0);this.lava.setPrewarmLights(false);
+   this.atmosphere.setTheme('ground');
+   this.world.prewarmThemePools('ground','ground',false,false);
+   this.atmosphere.compile();
+   this.atmosphere.setTheme('dusk');
+   this.world.prewarmThemePools('dusk','ground',false,false);
+   this.atmosphere.compile();
+   this.atmosphere.setTheme('snow');
+   this.world.prewarmThemePools('snow','ground',true,false);
+   this.atmosphere.compile();
+   this.atmosphere.setTheme('snowTwilight');
+   this.world.prewarmThemePools('snowTwilight','ground',true,false);
+   this.atmosphere.compile();
+   this.atmosphere.setTheme('water');
+   this.world.prewarmThemePools('water','water',false,false);
+   this.atmosphere.compile();
+   this.atmosphere.setTheme('night');
+   this.world.prewarmThemePools('night','ground',true,true);
+   this.atmosphere.compile();
+   this.world.setPrewarmLights(3);this.lava.setPrewarmLights(false);
+   this.atmosphere.setTheme('underground');
+   this.world.prewarmThemePools('underground','underground',false,false);
+   this.atmosphere.compile();
+   this.world.setPrewarmLights(4);this.lava.setPrewarmLights(true);
+   this.atmosphere.setTheme('castle');
+   this.world.prewarmThemePools('castle','castle',false,false);
+   this.atmosphere.compile();
+
+   this.world.clearPrewarmPools();
+   this.lava.clearPrewarm();
+   this.world.setPrewarmLights(0);this.lava.setPrewarmLights(false);
    this.atmosphere.setTheme('ground');
    g.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh&&m.userData._prewarmMat)(m.material as THREE.Material).dispose();});
   }

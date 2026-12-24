@@ -18,18 +18,31 @@ function floateyShown(s:Simulation,popup:Popup){
 }
 const HUD_STRIP_H=40; // Top HUD bar + drop-shadow sits strictly within rows 0..38 (1/6 of screen height).
 const POPUP_W=48,POPUP_H=20,POPUP_OX=16,POPUP_OY=6; // Tiny local quad around each floating score popup (avoids 20 MB full-screen HUD uploads mid-jump!).
+const PREWARM_POPUPS=['100','200','400','500','800','1000','2000','4000','5000','8000','1UP'];
+// Single pre-rendered digit glyph atlas (10 digits x 4 styles) -> ZERO 2D canvas redraws and ZERO texImage2D uploads during gameplay when score/coins/time tick!
+const GLYPH_COLS=10,GLYPH_ROWS=4,GLYPH_CW=11,GLYPH_CH=15,GLYPH_PAD_X=2,GLYPH_PAD_Y=2;
+const MAX_HUD_DIGITS=12; // 6 score + 2 coins + 4 time
+interface OverlayEntry{tex:THREE.CanvasTexture;w:number;h:number;ox:number;oy:number}
 export class Hud{
  private stripCanvas=document.createElement('canvas');private stripCtx:CanvasRenderingContext2D;private stripTex:THREE.CanvasTexture;private stripMat:THREE.MeshBasicMaterial;private stripMesh:THREE.Mesh;
+ private glyphCanvas=document.createElement('canvas');private glyphCtx:CanvasRenderingContext2D;private glyphTex!:THREE.CanvasTexture;private glyphMat!:THREE.MeshBasicMaterial;
+ private digitGeo!:THREE.BufferGeometry;private digitMesh!:THREE.Mesh;private digitPos!:Float32Array;private digitUv!:Float32Array;
+ private advScore=5.8;private advCoin=6.2;private advTime=5.8;
  private fullCanvas?:HTMLCanvasElement;private fullCtx?:CanvasRenderingContext2D;private fullTex?:THREE.CanvasTexture;private fullMat?:THREE.MeshBasicMaterial;private fullMesh?:THREE.Mesh;
  private popupTextures=new Map<string,THREE.CanvasTexture>();
  private popupGeo=new THREE.PlaneGeometry(2*POPUP_W/NES_W,2*POPUP_H/NES_H);
  private popupPool:THREE.Mesh[]=[];
+ private overlayTextures=new Map<string,OverlayEntry>();
+ private overlayGeo=new THREE.PlaneGeometry(1,1);
+ private overlayPool:THREE.Mesh[]=[];
  private ctx:CanvasRenderingContext2D;
- readonly scene=new THREE.Scene();readonly camera=new THREE.OrthographicCamera(-1,1,1,-1,0,1);private last='';private lastBar='';
+ readonly scene=new THREE.Scene();readonly camera=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+ private last='';private lastStaticBar='';private lastDynamicBar='';private lastTitleKey='';
  /** Score popups drawn this frame (index into Simulation.popups), read by the placement check. */
  popups:{index:number;value:number|string;x:number;y:number}[]=[];
  constructor(private scale:number){
   this.stripCtx=this.stripCanvas.getContext('2d')!;
+  this.glyphCtx=this.glyphCanvas.getContext('2d')!;
   this.ctx=this.stripCtx;
   this.stripTex=this.makeStripTexture();
   this.stripMat=new THREE.MeshBasicMaterial({map:this.stripTex,transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
@@ -39,11 +52,78 @@ export class Hud{
   this.stripMesh=new THREE.Mesh(stripGeo,this.stripMat);
   this.stripMesh.matrixAutoUpdate=false;this.stripMesh.updateMatrix();
   this.scene.add(this.stripMesh);
+
+  // Single batched quad mesh for all dynamic HUD digits (score, coins, time) -> 1 draw call, 0 texture uploads per frame!
+  this.digitPos=new Float32Array(MAX_HUD_DIGITS*4*3);
+  this.digitUv=new Float32Array(MAX_HUD_DIGITS*4*2);
+  const idx:number[]=[];
+  // Counter-clockwise (front-facing in +Y-up NDC): top-left(b) -> bottom-left(b+3) -> bottom-right(b+2), top-left(b) -> bottom-right(b+2) -> top-right(b+1)
+  for(let i=0;i<MAX_HUD_DIGITS;i++){const b=i*4;idx.push(b,b+3,b+2,b,b+2,b+1);}
+  this.digitGeo=new THREE.BufferGeometry();
+  this.digitGeo.setAttribute('position',new THREE.BufferAttribute(this.digitPos,3));
+  this.digitGeo.setAttribute('uv',new THREE.BufferAttribute(this.digitUv,2));
+  this.digitGeo.setIndex(idx);
+  this.glyphTex=this.buildGlyphAtlas();
+  this.glyphMat=new THREE.MeshBasicMaterial({map:this.glyphTex,transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
+  this.digitMesh=new THREE.Mesh(this.digitGeo,this.glyphMat);
+  this.digitMesh.renderOrder=1;
+  this.digitMesh.frustumCulled=false;
+  this.digitMesh.matrixAutoUpdate=false;this.digitMesh.updateMatrix();
+  this.digitMesh.visible=false;
+  this.scene.add(this.digitMesh);
+
+  // Pre-allocate popup pool & standard popup textures so mid-jump stomps/coins never allocate or upload canvases!
+  this.prewarmPopups();
  }
  private makeStripTexture(){
   this.stripCanvas.width=Math.round(NES_W*this.scale);
   this.stripCanvas.height=Math.round(HUD_STRIP_H*this.scale);
   const t=new THREE.CanvasTexture(this.stripCanvas);t.colorSpace=THREE.SRGBColorSpace;t.minFilter=THREE.LinearFilter;t.generateMipmaps=false;return t;
+ }
+ private buildGlyphAtlas():THREE.CanvasTexture{
+  const s=this.scale;
+  this.glyphCanvas.width=Math.max(1,Math.round(GLYPH_COLS*GLYPH_CW*s));
+  this.glyphCanvas.height=Math.max(1,Math.round(GLYPH_ROWS*GLYPH_CH*s));
+  const c=this.glyphCtx;
+  const prevCtx=this.ctx;
+  this.ctx=c;
+  c.setTransform(1,0,0,1,0,0);
+  c.clearRect(0,0,this.glyphCanvas.width,this.glyphCanvas.height);
+  c.setTransform(s,0,0,s,0,0);
+  // Measure exact advance widths for each HUD font size
+  c.font=`900 9.2px ${UI_FONT}`;this.advScore=this.advTime=c.measureText('0').width;
+  c.font=`900 9.8px ${UI_FONT}`;this.advCoin=c.measureText('0').width;
+  for(let d=0;d<10;d++){
+   const ch=String(d),gx=d*GLYPH_CW+GLYPH_PAD_X;
+   // Row 0: Score (9.2px white->ice-blue vertical gradient)
+   const y0=0*GLYPH_CH+GLYPH_PAD_Y;
+   this.drawText(ch,gx,y0,{size:9.2,weight:900,fill:this.verticalGrad(y0,y0+9,[[0,'#ffffff'],[1,'#e4ecfa']]),strokeWidth:1.3});
+   // Row 1: Coins (9.8px cream->gold vertical gradient)
+   const y1=1*GLYPH_CH+GLYPH_PAD_Y;
+   this.drawText(ch,gx,y1,{size:9.8,weight:900,fill:this.verticalGrad(y1+0.4,y1+9.4,[[0,'#fff8d6'],[1,'#ffd966']]),strokeWidth:1.3});
+   // Row 2: Time normal (9.2px crisp white)
+   const y2=2*GLYPH_CH+GLYPH_PAD_Y;
+   this.drawText(ch,gx,y2,{size:9.2,weight:900,fill:'#ffffff',strokeWidth:1.3});
+   // Row 3: Time low warning (<100: peach->red gradient)
+   const y3=3*GLYPH_CH+GLYPH_PAD_Y;
+   this.drawText(ch,gx,y3,{size:9.2,weight:900,fill:this.verticalGrad(y3,y3+9,[[0,'#ffe0a3'],[1,'#ff694a']]),strokeWidth:1.3});
+  }
+  this.ctx=prevCtx;
+  const t=new THREE.CanvasTexture(this.glyphCanvas);
+  t.colorSpace=THREE.SRGBColorSpace;t.minFilter=THREE.LinearFilter;t.magFilter=THREE.LinearFilter;t.generateMipmaps=false;
+  return t;
+ }
+ private prewarmPopups(){
+  for(let i=0;i<PREWARM_POPUPS.length;i++)this.getPopupTexture(PREWARM_POPUPS[i]);
+  const defTex=this.popupTextures.get(PREWARM_POPUPS[0])!;
+  while(this.popupPool.length<8){
+   const mat=new THREE.MeshBasicMaterial({map:defTex,transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
+   const mesh=new THREE.Mesh(this.popupGeo,mat);
+   mesh.renderOrder=2;mesh.visible=false;
+   this.scene.add(mesh);
+   this.popupPool.push(mesh);
+  }
+  for(const ov of ['WELCOME TO WARP ZONE!','2','3','4','5','6','7','8'])this.getOverlayEntry(ov);
  }
  private ensureFull(){
   if(this.fullCanvas)return;
@@ -52,7 +132,6 @@ export class Hud{
   this.fullTex=this.makeFullTexture();
   this.fullMat=new THREE.MeshBasicMaterial({map:this.fullTex,transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
   this.fullMesh=new THREE.Mesh(new THREE.PlaneGeometry(2,2),this.fullMat);
-  this.fullMesh.matrixAutoUpdate=false;this.fullMesh.updateMatrix();
   this.fullMesh.visible=false;
   this.scene.add(this.fullMesh);
  }
@@ -65,11 +144,16 @@ export class Hud{
  resize(scale:number){
   this.scale=scale;
   this.stripTex.dispose();this.stripTex=this.makeStripTexture();this.stripMat.map=this.stripTex;
+  this.glyphTex.dispose();this.glyphTex=this.buildGlyphAtlas();this.glyphMat.map=this.glyphTex;
   if(this.fullTex&&this.fullMat){this.fullTex.dispose();this.fullTex=this.makeFullTexture();this.fullMat.map=this.fullTex;}
   for(const t of this.popupTextures.values())t.dispose();
   this.popupTextures.clear();
+  for(const o of this.overlayTextures.values())o.tex.dispose();
+  this.overlayTextures.clear();
   for(const m of this.popupPool)m.visible=false;
-  this.last='';this.lastBar='';
+  for(const m of this.overlayPool)m.visible=false;
+  this.prewarmPopups();
+  this.last='';this.lastStaticBar='';this.lastDynamicBar='';this.lastTitleKey='';
  }
  private getPopupTexture(raw:string):THREE.CanvasTexture{
   let tex=this.popupTextures.get(raw);
@@ -90,7 +174,41 @@ export class Hud{
   this.popupTextures.set(raw,tex);
   return tex;
  }
+ /** Cache each scrolling world overlay (Warp Zone banner / pipe numbers 1-8) as a tiny local quad -> ZERO full-canvas redraws while scrolling! */
+ private getOverlayEntry(text:string):OverlayEntry{
+  let entry=this.overlayTextures.get(text);
+  if(entry)return entry;
+  const trimmed=text.trim();
+  const isDigit=/^[1-8]$/.test(trimmed);
+  let w:number,h:number,ox:number,oy:number;
+  if(isDigit){
+   w=28;h=28;ox=6;oy=10; // drawWarpOverlay draws circle centered at (x+8, y+4) -> lands at (14, 14)
+  }else{
+   const centerOff=trimmed==='WELCOME TO WARP ZONE!'?80:text.length*4;
+   w=Math.max(196,Math.ceil(text.length*10)+48);
+   h=32;
+   ox=w/2-centerOff;
+   oy=12;
+  }
+  const c=document.createElement('canvas');
+  c.width=Math.max(1,Math.round(w*this.scale));
+  c.height=Math.max(1,Math.round(h*this.scale));
+  const ctx=c.getContext('2d')!;
+  const prevCtx=this.ctx;
+  this.ctx=ctx;
+  ctx.setTransform(this.scale,0,0,this.scale,0,0);
+  this.drawWarpOverlay(text,ox,oy);
+  this.ctx=prevCtx;
+  const tex=new THREE.CanvasTexture(c);
+  tex.colorSpace=THREE.SRGBColorSpace;
+  tex.minFilter=THREE.LinearFilter;
+  tex.generateMipmaps=false;
+  entry={tex,w,h,ox,oy};
+  this.overlayTextures.set(text,entry);
+  return entry;
+ }
  private hidePopups(){for(let i=0;i<this.popupPool.length;i++)this.popupPool[i].visible=false;}
+ private hideOverlays(){for(let i=0;i<this.overlayPool.length;i++)this.overlayPool[i].visible=false;}
  async load(){/* Vector system typography renders natively at every 3D resolution without waiting on a pixel-font download. */}
  private roundedRect(x:number,y:number,w:number,h:number,r:number){
   const c=this.ctx,rr=Math.min(r,w/2,h/2);
@@ -117,35 +235,90 @@ export class Hud{
   c.fillStyle='rgba(255,255,255,0.65)';c.beginPath();c.ellipse(cx-0.9,cy-1.4,0.65,1.15,-0.25,0,Math.PI*2);c.fill();
   c.restore();
  }
- private drawHudBar(player:string,score:string,coins:string,worldId:string,time:string){
+ /** Static portion of the top HUD bar (pill, dividers, MARIO/LUIGI, coin icon, ×, WORLD + id, TIME label) — rendered ONCE per level, never on score/time ticks! */
+ private drawHudBarStatic(player:string,worldId:string){
   const c=this.ctx;
-  // Sleek translucent top HUD bar inside rows 7..29 so it stays completely clear of the playfield below row 32.
   c.save();
   const barBg=this.verticalGrad(7,29,[[0,'rgba(12,17,28,0.56)'],[1,'rgba(12,17,28,0.36)']]);
   c.shadowColor='rgba(0,0,0,0.28)';c.shadowBlur=5;c.shadowOffsetY=1.5;
   this.roundedRect(10,7,236,22,7);c.fillStyle=barBg;c.fill();
   c.shadowColor='transparent';
   c.strokeStyle='rgba(255,255,255,0.22)';c.lineWidth=0.7;c.stroke();
-  // Subtle inner vertical separators between the four HUD groups.
   c.strokeStyle='rgba(255,255,255,0.12)';c.lineWidth=0.5;
   for(const sx of [78,134,190]){c.beginPath();c.moveTo(sx,11);c.lineTo(sx,25);c.stroke();}
   c.restore();
   const labelY=9.5,valY=16.2;
   const playerTint=player==='LUIGI'?'#8bf59b':'#ff9382';
   this.drawText(player,19,labelY,{size:5.2,weight:800,fill:playerTint,strokeWidth:0.9,shadow:false});
-  this.drawText(score.trim()||'000000',19,valY,{size:9.2,weight:900,fill:this.verticalGrad(valY,valY+9,[[0,'#ffffff'],[1,'#e4ecfa']]),strokeWidth:1.3});
   this.coin(91,18.2);
   this.drawText('×',98.5,14.8,{size:7.2,weight:800,fill:'#ffd966',strokeWidth:1.1});
-  this.drawText(coins.trim()||'00',106,13.6,{size:9.8,weight:900,fill:this.verticalGrad(14,23,[[0,'#fff8d6'],[1,'#ffd966']]),strokeWidth:1.3});
   this.drawText('WORLD',162,labelY,{size:5.2,weight:800,fill:'#b8d6ff',align:'center',strokeWidth:0.9,shadow:false});
   this.drawText(worldId.trim(),162,valY,{size:9.2,weight:900,fill:'#ffffff',align:'center',strokeWidth:1.3});
   this.drawText('TIME',218,labelY,{size:5.2,weight:800,fill:'#ffe099',align:'center',strokeWidth:0.9,shadow:false});
-  const tTrim=time.trim();
-  if(tTrim){
-   const low=Number(tTrim)>0&&Number(tTrim)<100;
-   const tFill=low?this.verticalGrad(valY,valY+9,[[0,'#ffe0a3'],[1,'#ff694a']]):'#ffffff';
-   this.drawText(tTrim,218,valY,{size:9.2,weight:900,fill:tFill,align:'center',strokeWidth:1.3});
+ }
+ /** Update dynamic HUD digits (score, coins, time) directly in vertex/UV buffers — 0 canvas calls, 0 texImage2D uploads! */
+ private updateHudDigits(score:string,coins:string,time:string){
+  const sStr=score.trim()||'000000';
+  const cStr=coins.trim()||'00';
+  const tStr=time.trim();
+  const dynKey=`${sStr}|${cStr}|${tStr}`;
+  if(dynKey===this.lastDynamicBar)return;
+  this.lastDynamicBar=dynKey;
+
+  const pos=this.digitPos,uv=this.digitUv;
+  let n=0;
+  const emit=(chCode:number,row:number,nx:number,ny:number)=>{
+   if(n>=MAX_HUD_DIGITS)return;
+   const d=chCode-48;
+   if(d<0||d>9)return;
+   // Quad in NES pixel coordinates covering [nx - GLYPH_PAD_X .. nx - GLYPH_PAD_X + GLYPH_CW] x [ny - GLYPH_PAD_Y .. ny - GLYPH_PAD_Y + GLYPH_CH]
+   const x0=((nx-GLYPH_PAD_X)/NES_W)*2-1;
+   const x1=((nx-GLYPH_PAD_X+GLYPH_CW)/NES_W)*2-1;
+   const y0=1-((ny-GLYPH_PAD_Y)/NES_H)*2;
+   const y1=1-((ny-GLYPH_PAD_Y+GLYPH_CH)/NES_H)*2;
+   const pOff=n*12;
+   pos[pOff]=x0;pos[pOff+1]=y0;pos[pOff+2]=0;
+   pos[pOff+3]=x1;pos[pOff+4]=y0;pos[pOff+5]=0;
+   pos[pOff+6]=x1;pos[pOff+7]=y1;pos[pOff+8]=0;
+   pos[pOff+9]=x0;pos[pOff+10]=y1;pos[pOff+11]=0;
+   // CanvasTexture has flipY=true: canvas row 0 is at v=1, row GLYPH_ROWS is at v=0
+   const u0=d/GLYPH_COLS,u1=(d+1)/GLYPH_COLS;
+   const vTop=1-row/GLYPH_ROWS,vBot=1-(row+1)/GLYPH_ROWS;
+   const uOff=n*8;
+   uv[uOff]=u0;uv[uOff+1]=vTop;
+   uv[uOff+2]=u1;uv[uOff+3]=vTop;
+   uv[uOff+4]=u1;uv[uOff+5]=vBot;
+   uv[uOff+6]=u0;uv[uOff+7]=vBot;
+   n++;
+  };
+  for(let i=0;i<sStr.length;i++)emit(sStr.charCodeAt(i),0,19+i*this.advScore,16.2);
+  for(let i=0;i<cStr.length;i++)emit(cStr.charCodeAt(i),1,106+i*this.advCoin,13.6);
+  if(tStr.length){
+   const low=Number(tStr)>0&&Number(tStr)<100;
+   const row=low?3:2;
+   const startX=218-(tStr.length*this.advTime)*0.5;
+   for(let i=0;i<tStr.length;i++)emit(tStr.charCodeAt(i),row,startX+i*this.advTime,16.2);
   }
+  this.digitGeo.setDrawRange(0,n*6);
+  (this.digitGeo.attributes.position as THREE.BufferAttribute).needsUpdate=true;
+  (this.digitGeo.attributes.uv as THREE.BufferAttribute).needsUpdate=true;
+ }
+ private syncBar(barLine:string){
+  if(!barLine){this.stripMesh.visible=false;this.digitMesh.visible=false;return;}
+  const [,player,score,coins,worldId,time]=barLine.split('|');
+  const staticKey=`${player}|${worldId}`;
+  if(staticKey!==this.lastStaticBar){
+   this.lastStaticBar=staticKey;
+   this.ctx=this.stripCtx;
+   this.stripCtx.setTransform(1,0,0,1,0,0);
+   this.stripCtx.clearRect(0,0,this.stripCanvas.width,this.stripCanvas.height);
+   this.stripCtx.setTransform(this.scale,0,0,this.scale,0,0);
+   this.drawHudBarStatic(player,worldId);
+   this.stripTex.needsUpdate=true;
+  }
+  this.updateHudDigits(score,coins,time??'');
+  this.stripMesh.visible=true;
+  this.digitMesh.visible=true;
  }
  private drawTitle(twoPlayer:boolean,topScore:string,shiftX:number){
   const c=this.ctx;c.save();c.translate(shiftX,0);
@@ -158,7 +331,6 @@ export class Hud{
   c.restore();
   this.roundedRect(px,py,pw,ph,9);c.strokeStyle='#f5c94c';c.lineWidth=2;c.stroke();
   this.roundedRect(px+3,py+3,pw-6,ph-6,6.5);c.strokeStyle='rgba(255,234,160,0.45)';c.lineWidth=0.75;c.stroke();
-  // Corner gold rivets.
   for(const [rx,ry] of [[px+7,py+7],[px+pw-7,py+7],[px+7,py+ph-7],[px+pw-7,py+ph-7]]){
    c.fillStyle='#ffe28a';c.beginPath();c.arc(rx,ry,2,0,Math.PI*2);c.fill();
    c.strokeStyle='#6d2b0a';c.lineWidth=0.5;c.stroke();
@@ -166,7 +338,6 @@ export class Hud{
   this.drawText('SUPER',128,55.5,{size:11.5,weight:900,font:DISPLAY_FONT,align:'center',fill:this.verticalGrad(55,67,[[0,'#ffffff'],[1,'#ffe8a6']]),stroke:'#3e1107',strokeWidth:2.6});
   this.drawText('MARIO BROS.',128,71.5,{size:20.5,weight:900,font:DISPLAY_FONT,align:'center',fill:this.verticalGrad(71,94,[[0,'#fff8d6'],[0.5,'#ffd54f'],[1,'#f29b18']]),stroke:'#3a0e06',strokeWidth:3.4});
   this.drawText('© 1985 NINTENDO',128,111,{size:6,weight:800,align:'center',fill:'#fff4d4',stroke:'rgba(10,14,24,0.85)',strokeWidth:1.6});
-  // Menu card for 1P / 2P selection.
   const mx=54,my=132,mw=148,mh=42;
   c.save();c.shadowColor='rgba(0,0,0,0.38)';c.shadowBlur=6;c.shadowOffsetY=2;
   this.roundedRect(mx,my,mw,mh,8);c.fillStyle='rgba(10,15,26,0.62)';c.fill();c.restore();
@@ -177,7 +348,6 @@ export class Hud{
   this.drawText('▶',67,twoPlayer?157.5:139.5,{size:7.5,weight:900,fill:'#ffd84a',strokeWidth:1.4});
   this.drawText('1 PLAYER GAME',132,139,{size:8.4,weight:800,font:DISPLAY_FONT,align:'center',fill:twoPlayer?'rgba(240,245,255,0.78)':'#ffe478',strokeWidth:1.6});
   this.drawText('2 PLAYER GAME',132,157,{size:8.4,weight:800,font:DISPLAY_FONT,align:'center',fill:twoPlayer?'#ffe478':'rgba(240,245,255,0.78)',strokeWidth:1.6});
-  // Top score badge.
   this.roundedRect(70,181,116,16,8);c.fillStyle='rgba(10,15,26,0.54)';c.fill();
   c.strokeStyle='rgba(255,220,115,0.32)';c.lineWidth=0.65;c.stroke();
   this.drawText(`TOP SCORE  ${topScore.trim()}`,128,185.2,{size:7,weight:800,align:'center',fill:'#ffdf80',strokeWidth:1.3});
@@ -210,8 +380,6 @@ export class Hud{
  }
  private drawWarpOverlay(text:string,x:number,y:number){
   const c=this.ctx,trimmed=text.trim();
-  // Single-digit world numbers over warp pipes: crisp circular medallion badge centered squarely over the 2-tile (16 px) warp pipe!
-  // NES places the 8px digit at pipeLeft + 8 (i.e. pipeCenter - 8), so x + 8 aligns dead-center over every warp pipe (4/3/2, 8/7/6, and 5).
   if(/^[1-8]$/.test(trimmed)){
    const cx=x+8,cy=y+4;
    c.save();c.shadowColor='rgba(0,0,0,0.45)';c.shadowBlur=4;c.shadowOffsetY=1.5;
@@ -220,7 +388,6 @@ export class Hud{
    this.drawText(trimmed,cx,cy+0.5,{size:10.5,weight:900,font:DISPLAY_FONT,align:'center',baseline:'middle',fill:this.verticalGrad(cy-5,cy+5,[[0,'#fff8d6'],[1,'#ffd24c']]),stroke:'#101422',strokeWidth:1.6,shadow:false});
    return;
   }
-  // Warp Zone welcome banner: NES places the 21-char string at middlePipeCenter - 80, so x + 80 centers symmetrically over the warp pipes!
   const centerX=trimmed==='WELCOME TO WARP ZONE!'?x+80:x+text.length*4,padX=11;
   c.save();c.font=`900 8.2px ${DISPLAY_FONT}`;const w=c.measureText(trimmed).width+padX*2;c.restore();
   c.save();c.shadowColor='rgba(0,0,0,0.45)';c.shadowBlur=6;c.shadowOffsetY=2;
@@ -259,7 +426,7 @@ export class Hud{
   const over=s.gameOverScreen,hudOn=showHud&&(over?over.text:screen?screen.hud:!s.pipeLoading&&!s.pipeClearing&&!introLoading&&!s.gameoverClosing);
   const timeOn=!(screen&&s.nativeScreen!.engine<8)&&!s.onTitle&&s.phase!=='intro'&&s.phase!=='gameover'&&!s.vineEntryStage&&!s.area.autoWalk&&!s.entryTimerHidden&&!s.pipePreviewArea;
   if(hudOn)lines.push(`H|${player}|${s.hud.draw.score}|${s.hud.draw.coins}|${s.hudLevelId}|${timeOn?s.hud.draw.time:''}`);
-  if(s.onTitle)lines.push(`T|${s.twoPlayer?1:0}|${s.topScoreText}|${-Math.floor(s.camera)}`); // the demo scrolls the title away with the world
+  if(s.onTitle)lines.push(`T|${s.twoPlayer?1:0}|${s.topScoreText}|${-Math.floor(s.camera)}`);
   if(screen?screen.message==='lives':s.phase==='intro'&&!introLoading)lines.push(`I|${s.level.id}|${s.lives}`);
   if(screen?.message==='time-up')lines.push('U');
   if(over?over.text:!screen&&s.phase==='gameover'&&!s.gameoverClosing)lines.push(`G|${s.twoPlayer?player:''}`);
@@ -272,7 +439,6 @@ export class Hud{
    if(!(s.phase==='ending'&&elapsed===0)&&elapsed>=0)rescue=`R|${player}|${elapsed>=CASTLE_COMPLETION.secondMessageFrames?(s.level.id==='8-4'?2:1):0}`;
   }
   if(rescue)lines.push(rescue);
-  // Level text that scrolls with the world (WELCOME TO WARP ZONE! and the world numbers over the warp pipes), as the 2D picture draws it.
   const world=screen?screen.world:!['title','intro','gameover'].includes(s.phase)&&!s.pipeLoading&&!s.pipeClearing,cam=Math.floor(s.camera);
   if(world){
    const ov1=s.area.overlays,ov2=s.warpZoneActive?s.area.warpZone?.overlays:undefined;
@@ -283,62 +449,94 @@ export class Hud{
   if(world&&s.spritePictureOwner==='engine')for(const item of s.items)if(item.kind==='coin'&&(item.nativeCoin?.state??0)>=2)lines.push(`P|200|${Math.floor(item.x-cam)&255}|${(Math.floor(item.y)&255)+1}`);
   this.popups.length=0;if((hudOn||s.phase==='flag')&&s.spritePictureOwner==='engine')s.popups.forEach((pu,index)=>{if(!floateyShown(s,pu))return;const x=Math.round(pu.x),y=Math.round(pu.y);lines.push(`P|${pu.value}|${x}|${y}`);this.popups.push({index,value:pu.value,x,y});});
   const key=lines.join('~');if(key===this.last)return key!=='';this.last=key;
-  if(!key){this.stripMesh.visible=false;if(this.fullMesh)this.fullMesh.visible=false;this.hidePopups();return false;}
-  // Fast zero-upload gameplay path: top HUD strip + cached tiny sprite quads for floating score popups ('H|' and 'P|' only).
-  let barLine='',onlyBarAndPopups=true;
+  if(!key){this.stripMesh.visible=false;this.digitMesh.visible=false;if(this.fullMesh)this.fullMesh.visible=false;this.hidePopups();this.hideOverlays();return false;}
+
+  // Zero-upload gameplay fast path: top HUD bar (static pill + glyph atlas digits), cached popup quads, and cached scrolling world overlays (Warp Zone)!
+  let barLine='',titleLine='',fastGameplay=true;
   for(let i=0;i<lines.length;i++){
    const c0=lines[i].charCodeAt(0);
    if(c0===72)barLine=lines[i]; // 'H'
-   else if(c0!==80){onlyBarAndPopups=false;break;} // not 'P'
+   else if(c0===80)continue; // 'P'
+   else if(c0===79&&!(inCastleDialogue&&s.castleText))continue; // 'O' (Warp Zone / world overlay)
+   else if(c0===84){titleLine=lines[i];continue;} // 'T' (Title plaque cached + slid via mesh.position.x)
+   else{fastGameplay=false;break;}
   }
-  if(onlyBarAndPopups){
-   if(barLine){
-    if(barLine!==this.lastBar){
-     this.lastBar=barLine;
-     this.ctx=this.stripCtx;
-     this.stripCtx.setTransform(1,0,0,1,0,0);this.stripCtx.clearRect(0,0,this.stripCanvas.width,this.stripCanvas.height);this.stripCtx.setTransform(this.scale,0,0,this.scale,0,0);
-     const [,a0,a1,a2,a3,a4]=barLine.split('|');
-     this.drawHudBar(a0,a1,a2,a3,a4??'');
-     this.stripTex.needsUpdate=true;
-    }
-    this.stripMesh.visible=true;
-   }else{
-    this.stripMesh.visible=false;
-   }
-   let pi=0;
+  if(fastGameplay){
+   this.syncBar(barLine);
+   let pi=0,oi=0;
    for(let i=0;i<lines.length;i++){
-    if(lines[i].charCodeAt(0)!==80)continue;
-    const [,val,xs,ys]=lines[i].split('|');
-    const x=Number(xs),y=Number(ys);
-    let mesh=this.popupPool[pi];
-    if(!mesh){
-     const mat=new THREE.MeshBasicMaterial({transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
-     mesh=new THREE.Mesh(this.popupGeo,mat);
-     mesh.renderOrder=1;
-     this.scene.add(mesh);
-     this.popupPool.push(mesh);
+    const c0=lines[i].charCodeAt(0);
+    if(c0===80){
+     const [,val,xs,ys]=lines[i].split('|');
+     const x=Number(xs),y=Number(ys);
+     let mesh=this.popupPool[pi];
+     if(!mesh){
+      const mat=new THREE.MeshBasicMaterial({map:this.getPopupTexture(val),transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
+      mesh=new THREE.Mesh(this.popupGeo,mat);
+      mesh.renderOrder=2;
+      this.scene.add(mesh);
+      this.popupPool.push(mesh);
+     }
+     const mat=mesh.material as THREE.MeshBasicMaterial;
+     const tex=this.getPopupTexture(val);
+     if(mat.map!==tex)mat.map=tex;
+     const cx=x-POPUP_OX+POPUP_W/2,cy=y-POPUP_OY+POPUP_H/2;
+     mesh.position.set(cx/NES_W*2-1,1-cy/NES_H*2,0);
+     mesh.visible=true;
+     pi++;
+    }else if(c0===79){
+     const [,text,xs,ys]=lines[i].split('|');
+     const x=Number(xs),y=Number(ys);
+     const entry=this.getOverlayEntry(text);
+     let mesh=this.overlayPool[oi];
+     if(!mesh){
+      const mat=new THREE.MeshBasicMaterial({map:entry.tex,transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
+      mesh=new THREE.Mesh(this.overlayGeo,mat);
+      mesh.renderOrder=1;
+      this.scene.add(mesh);
+      this.overlayPool.push(mesh);
+     }
+     const mat=mesh.material as THREE.MeshBasicMaterial;
+     if(mat.map!==entry.tex)mat.map=entry.tex;
+     mesh.scale.set(2*entry.w/NES_W,2*entry.h/NES_H,1);
+     const cx=x-entry.ox+entry.w/2,cy=y-entry.oy+entry.h/2;
+     mesh.position.set(cx/NES_W*2-1,1-cy/NES_H*2,0);
+     mesh.visible=true;
+     oi++;
     }
-    const mat=mesh.material as THREE.MeshBasicMaterial;
-    const tex=this.getPopupTexture(val);
-    if(mat.map!==tex){mat.map=tex;mat.needsUpdate=true;}
-    // Center the POPUP_W x POPUP_H quad so (POPUP_OX, POPUP_OY) inside the texture lands at exact NES pixel (x, y).
-    const cx=x-POPUP_OX+POPUP_W/2,cy=y-POPUP_OY+POPUP_H/2;
-    mesh.position.set(cx/NES_W*2-1,1-cy/NES_H*2,0);
-    mesh.visible=true;
-    pi++;
    }
    for(let i=pi;i<this.popupPool.length;i++)this.popupPool[i].visible=false;
-   if(this.fullMesh)this.fullMesh.visible=false;
+   for(let i=oi;i<this.overlayPool.length;i++)this.overlayPool[i].visible=false;
+
+   if(titleLine){
+    const [,tp,topScore,sxStr]=titleLine.split('|');
+    const titleKey=`${tp}|${topScore}`;
+    this.ensureFull();
+    if(titleKey!==this.lastTitleKey){
+     this.lastTitleKey=titleKey;
+     this.ctx=this.fullCtx!;
+     const c=this.fullCtx!;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,this.fullCanvas!.width,this.fullCanvas!.height);c.setTransform(this.scale,0,0,this.scale,0,0);
+     this.drawTitle(tp==='1',topScore,0);
+     this.fullTex!.needsUpdate=true;
+    }
+    this.fullMesh!.position.set((Number(sxStr)/NES_W)*2,0,0);
+    this.fullMesh!.visible=true;
+   }else if(this.fullMesh){
+    this.fullMesh.visible=false;
+   }
    return true;
   }
+
+  // Rare static screens: Intro, Time Up, Game Over, Castle Dialogue (top HUD bar still stays on zero-upload stripMesh + digitMesh!).
+  this.syncBar(barLine);
   this.hidePopups();
+  this.hideOverlays();
+  this.lastTitleKey='';
   this.ensureFull();
   this.ctx=this.fullCtx!;
   const c=this.fullCtx!;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,this.fullCanvas!.width,this.fullCanvas!.height);c.setTransform(this.scale,0,0,this.scale,0,0);
   const castleRows:{text:string;y:number}[]=[];
   for(const l of lines){const [t,...a]=l.split('|');
-   if(t==='H')this.drawHudBar(a[0],a[1],a[2],a[3],a[4]??'');
-   if(t==='T')this.drawTitle(a[0]==='1',a[1],Number(a[2]));
    if(t==='I')this.drawIntro(a[0],a[1]);
    if(t==='U')this.drawTimeUp();
    if(t==='G')this.drawGameOver(a[0]??'');
@@ -355,7 +553,7 @@ export class Hud{
   }
   if(castleRows.length)this.drawCastleDialogue(castleRows);
   this.fullTex!.needsUpdate=true;
-  this.stripMesh.visible=false;
+  this.fullMesh!.position.set(0,0,0);
   this.fullMesh!.visible=true;
   return true;
  }

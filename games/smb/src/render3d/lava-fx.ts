@@ -55,10 +55,10 @@ export class LavaFx{
    if(!sameAreaLoop){
     this.areaKey=nextKey;
     this.hasLava=s.area.theme==='castle'&&[...s.tiles.values()].includes(LAVA_TOP);
-    const indoor=s.area.theme==='castle'||s.area.theme==='underground';
+    const isCastle=s.area.theme==='castle';
     this.activeLights=this.hasLava?this.lights.length:0;
-    // Keep both lava lights visible (intensity=0 when idle) in all castle & underground rooms so NUM_POINT_LIGHTS is ALWAYS 7 indoors (zero room-to-room shader recompiles!).
-    for(let i=0;i<this.lights.length;i++){this.lights[i].intensity=0;this.lights[i].visible=indoor;}
+    // Keep lava lights visible ONLY in castle rooms (never in underground caves, avoiding 2 dead PointLight iterations & shader register bloat in caves!).
+    for(let i=0;i<this.lights.length;i++){this.lights[i].intensity=0;this.lights[i].visible=isCastle;}
     this.splashes=[];this.bottoms.clear();
    }
   }
@@ -140,12 +140,15 @@ export class LavaFx{
    }
   }
  }
- /** Ensure lava InstancedMeshes compile behind the intro screen in castle levels. */
- prewarm(){
-  if(!this.hasLava)return;
+ /** Ensure lava InstancedMeshes compile upfront at boot or behind the intro screen in castle levels. */
+ prewarm(force=false){
+  if(!force&&!this.hasLava)return;
   const hidden=new THREE.Matrix4().makeScale(0,0,0).setPosition(0,-100,0);
   for(const mesh of [this.blobs,this.embers,this.puffs]){
    if(mesh.count===0){mesh.setMatrixAt(0,hidden);mesh.count=1;mesh.visible=true;mesh.instanceMatrix.needsUpdate=true;}
   }
+ }
+ clearPrewarm(){
+  for(const mesh of [this.blobs,this.embers,this.puffs]){mesh.count=0;mesh.visible=false;}
  }
 }
